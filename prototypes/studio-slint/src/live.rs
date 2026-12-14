@@ -1,5 +1,11 @@
 // Production adapter for the exact approved Studio component.
 // No second playback engine, no network requests on the UI thread.
+mod timeline {
+    include!("timeline.rs");
+}
+mod lyrics {
+    include!("lyrics.rs");
+}
 mod live_art {
     include!("live_art.rs");
 }
@@ -161,6 +167,7 @@ fn read_items(v: &serde_json::Value, cap: usize) -> Vec<Item> {
 }
 
 struct State {
+    lyrics: lyrics::Panel,
     list: Playlist,
     playback: Option<GuiPlayback>,
     snapshot: Option<PlaybackSnapshot>,
@@ -224,6 +231,7 @@ impl State {
                 .map(|p| PathBuf::from(p).join("Sondle").join("library.json"))
         };
         let mut state = Self {
+            lyrics: lyrics::Panel::default(),
             list: Playlist::from_entries(entries),
             playback: None,
             snapshot: None,
@@ -451,9 +459,9 @@ impl State {
                 self.list.current.is_some()
                     && s.list.current.as_ref().map(|i| &i.entry)
                         == self.list.current.as_ref().map(|i| &i.entry)
-                    && s.decoded_ms > 0
+                    && s.played_ms > 0
             })
-            .map_or(self.resume_ms, |s| s.decoded_ms)
+            .map_or(self.resume_ms, |s| s.played_ms)
     }
 
     fn checkpoint(&mut self) -> crate::Result<()> {
@@ -2151,6 +2159,7 @@ impl State {
             self.launch_search();
         }
         self.poll_suggestions(ui);
+        self.tick_lyrics(ui);
         dirty |= self.poll_cover(ui);
         dirty |= self.poll_remote(ui);
         if !self.fixture {
@@ -2200,6 +2209,9 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
             });
         }};
     }
+    action!(on_lyric_action, |s, w, action| {
+        s.lyric_action(&w, action);
+    });
     action!(on_navigate, |s, w, page| {
         if page != w.get_page() {
             s.remember_page(&w);
@@ -2827,7 +2839,9 @@ pub fn snapshots(folder: OsString) -> crate::Result<()> {
             window.set_notice("".into());
             save("Queue.png")?;
             window.invoke_navigate(8);
-            save("Open-audio.png")
+            save("Open-audio.png")?;
+            window.invoke_lyric_action(-1);
+            save("Lyrics.png")
         };
         *output.borrow_mut() = Some(capture());
         let _ = slint::quit_event_loop();

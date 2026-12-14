@@ -32,6 +32,8 @@ struct State {
     track: usize,
     cancel: Option<Cancel>,
     decoded_ms: u64,
+    #[cfg(studio_frontend)]
+    played: Arc<std::sync::atomic::AtomicU64>,
     pending_seek: Option<u64>,
     duration_ms: Option<u64>,
     phase: &'static str,
@@ -362,6 +364,10 @@ fn play_track(
             }
             let mut state = control.state.lock().unwrap();
             state.decoded_ms = count * 1000 / (u64::from(rate) * u64::from(channels));
+            #[cfg(studio_frontend)]
+            {
+                state.played = Arc::new(std::sync::atomic::AtomicU64::new(landed));
+            }
             state.phase = "playing";
             eof = false;
             continue;
@@ -413,7 +419,21 @@ fn play_track(
                 count += len as u64;
                 continue;
             }
-            sink.append(SamplesBuffer::new(channels, rate, samples));
+            let buffer = SamplesBuffer::new(channels, rate, samples);
+            #[cfg(studio_frontend)]
+            let buffer = {
+                let clock = state.played.clone();
+                let base = count * 1000 / (u64::from(rate) * u64::from(channels));
+                buffer
+                    .track_position()
+                    .periodic_access(Duration::from_millis(20), move |audio| {
+                        clock.store(
+                            base + audio.get_pos().as_millis() as u64,
+                            std::sync::atomic::Ordering::Relaxed,
+                        );
+                    })
+            };
+            sink.append(buffer);
             let first = first_pcm;
             first_pcm = false;
             count += len as u64;
@@ -653,6 +673,8 @@ pub enum PlaybackPhase {
 pub struct PlaybackSnapshot {
     pub list: Arc<Playlist>,
     pub decoded_ms: u64,
+    #[cfg(studio_frontend)]
+    pub played_ms: u64,
     pub duration_ms: Option<u64>,
     pub phase: PlaybackPhase,
     pub skipped: u64,
@@ -797,6 +819,8 @@ impl GuiPlayback {
         PlaybackSnapshot {
             list: queue.list.clone(),
             decoded_ms: state.decoded_ms,
+            #[cfg(studio_frontend)]
+            played_ms: state.played.load(std::sync::atomic::Ordering::Relaxed),
             duration_ms: state.duration_ms,
             phase,
             skipped: queue.skipped,
