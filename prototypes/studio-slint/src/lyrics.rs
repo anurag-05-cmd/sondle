@@ -5,6 +5,7 @@ use super::{
 };
 use std::io::Read;
 use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 
 pub(super) fn client() -> Option<&'static reqwest::blocking::Client> {
     static CLIENT: OnceLock<Option<reqwest::blocking::Client>> = OnceLock::new();

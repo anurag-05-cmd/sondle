@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io::Read;
 
-const SERVICE: Option<&str> = option_env!("SONDLE_SYNC_URL");
+pub(super) const SERVICE: Option<&str> = option_env!("SONDLE_SYNC_URL");
 type Result<T> = std::result::Result<T, &'static str>;
 type Rows = BTreeMap<String, Value>;
 

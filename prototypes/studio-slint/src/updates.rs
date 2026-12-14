@@ -15,7 +15,7 @@ use std::{
 };
 
 const REPO: &str = "anurag-05-cmd/sondle";
-const KEY: Option<&str> = match option_env!("SONDLE_UPDATE_KEY") {
+pub(super) const KEY: Option<&str> = match option_env!("SONDLE_UPDATE_KEY") {
     Some(k) if !k.is_empty() => Some(k),
     _ => None,
 };

@@ -343,6 +343,8 @@ export component Studio inherits Window {
     in property <bool> preview-channel;
     in property <bool> has-update;
     in property <bool> update-ready;
+    in property <bool> update-configured;
+    in property <bool> cloud-configured;
     in property <string> update-status: "Check for signed releases";
     in property <string> release-notes;
     in property <bool> hidden-track;
@@ -413,7 +415,7 @@ export component Studio inherits Window {
     property <bool> compact: self.width < (760px * Theme.ui-scale);
     property <length> rail-w: compact ? (62px * Theme.ui-scale) : self.width <= (900px * Theme.ui-scale) ? (186px * Theme.ui-scale) : (210px * Theme.ui-scale);
     property <bool> overlay-side: self.width < (1120px * Theme.ui-scale);
-    property <length> side-w: drawer && !overlay-side ? (278px * Theme.ui-scale) : 0px;
+    property <length> side-w: !overlay-side && show-lyrics ? 350px * Theme.ui-scale : drawer && !overlay-side ? (278px * Theme.ui-scale) : 0px;
     property <length> main-w: self.width - rail-w - side-w;
     property <length> body-h: self.height - (150px * Theme.ui-scale);
     property <length> main-pad: compact ? (14px * Theme.ui-scale) : self.width <= (900px * Theme.ui-scale) ? (18px * Theme.ui-scale) : (24px * Theme.ui-scale);
@@ -701,7 +703,7 @@ export component Studio inherits Window {
         }
     }
     // SIDECAR: compact current-track strip, independently scrolling lineup.
-    if root.drawer: Rectangle { x: parent.width - (root.overlay-side ? (286px * Theme.ui-scale) : (278px * Theme.ui-scale)); y: root.overlay-side ? (66px * Theme.ui-scale) : (58px * Theme.ui-scale); width: (278px * Theme.ui-scale); height: root.body-h - (root.overlay-side ? (16px * Theme.ui-scale) : 0px); background: Theme.rail; border-width: (1px * Theme.ui-scale); border-color: Theme.line; border-radius: root.overlay-side ? (12px * Theme.ui-scale) : 0px;
+    if root.drawer && !root.show-lyrics: Rectangle { x: parent.width - (root.overlay-side ? (286px * Theme.ui-scale) : (278px * Theme.ui-scale)); y: root.overlay-side ? (66px * Theme.ui-scale) : (58px * Theme.ui-scale); width: (278px * Theme.ui-scale); height: root.body-h - (root.overlay-side ? (16px * Theme.ui-scale) : 0px); background: Theme.rail; border-width: (1px * Theme.ui-scale); border-color: Theme.line; border-radius: root.overlay-side ? (12px * Theme.ui-scale) : 0px;
         Kicker { x: (13px * Theme.ui-scale); y: (15px * Theme.ui-scale); width: (210px * Theme.ui-scale); height: (16px * Theme.ui-scale); text: "THIS SESSION"; }
         Label { x: (13px * Theme.ui-scale); y: (34px * Theme.ui-scale); width: (200px * Theme.ui-scale); height: (32px * Theme.ui-scale); text: root.history-tab ? "History" : "Queue"; font-size: (22px * Theme.ui-scale); font-weight: 700; }
         IconButton { label: "Close queue"; x: parent.width - (46px * Theme.ui-scale); y: (17px * Theme.ui-scale); width: (34px * Theme.ui-scale); height: (34px * Theme.ui-scale); glyph: @image-url("assets/close.svg"); clicked => { root.drawer = false; } }
@@ -798,7 +800,7 @@ export component Studio inherits Window {
         }
         for action[i] in ["Look up","Back","More","Follow","-100","+100"]: Rectangle {
             x: i*parent.width/6; width: parent.width/6; height: 34px; y: parent.height - 38px;
-            visible: i == 0 || (root.verse.length > 0 && (i < 3 || root.timed));
+            visible: (i == 0 && root.current.id >= 0) || (root.verse.length > 0 && (i < 3 || root.timed));
             background: verse-hit.has-hover ? Theme.hover : Theme.panel;
             Label { width: parent.width; height: parent.height; text: action; horizontal-alignment: center; font-size: 12px; }
             verse-hit := TouchArea { mouse-cursor: pointer; clicked => { root.lyric-action(i == 0 ? -3 : i == 1 ? -6 : i == 2 ? -7 : i == 3 ? -8 : i == 4 ? -4 : -5); } }
@@ -809,7 +811,7 @@ export component Studio inherits Window {
         width: parent.width; height: parent.height; background: #00000088;
         TouchArea { clicked => { root.settings-open = false; root.confirm-deletion = false; } }
         Rectangle {
-            width: min(570px * Theme.ui-scale, parent.width - 32px); height: min(parent.height - 32px, 620px * Theme.ui-scale);
+            width: min(570px * Theme.ui-scale, parent.width - 32px); height: min(parent.height - 32px, root.update-configured || root.cloud-configured ? 545px * Theme.ui-scale : 335px);
             x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
             background: Theme.rail; border-radius: 14px; border-width: 1px; border-color: Theme.line;
             TouchArea {}
@@ -817,18 +819,18 @@ export component Studio inherits Window {
             IconButton { x: parent.width - 55px; y: 14px; label: "Close settings"; glyph: @image-url("assets/close.svg"); clicked => { root.settings-open = false; } }
             Flickable {
                 x: 24px; width: parent.width - 48px; y: 65px; height: parent.height - 85px;
-                content-width: self.width; content-height: 830px;
-                Kicker { y: 4px; height: 22px; text: "SOFTWARE UPDATES"; }
-                Label { y: 31px; width: parent.width; height: 35px; text: root.update-status; color: Theme.accent; }
-                Nav { y: 72px; width: parent.width/2; glyph: @image-url("assets/history.svg"); label: root.update-mode == 0 ? "Manual only" : root.update-mode == 1 ? "Daily checks" : "Auto-download"; clicked => { root.preferences(2); } }
-                Nav { y: 72px; x: parent.width/2; width: parent.width/2; glyph: @image-url("assets/panel.svg"); label: root.preview-channel ? "Prereleases" : "Stable only"; clicked => { root.preferences(3); } }
-                Primary { y: 130px; width: 214px; glyph: @image-url("assets/down.svg"); label: root.update-ready ? "Restart and install" : root.has-update ? "Download update" : "Check for updates"; clicked => { root.preferences(root.has-update ? 1 : 0); } }
-                if root.can-hide: Nav { y: 192px; width: parent.width; glyph: @image-url("assets/disc.svg"); label: root.hidden-track ? "Include this track in mixes" : "Hide this track from mixes"; clicked => { root.preferences(4); } }
-                Kicker { y: 246px; height: 22px; text: root.account-name == "" ? "OPTIONAL CLOUD BACKUP" : "GITHUB  /  " + root.account-name; }
-                Label { y: 273px; width: parent.width; height: 44px; font-size: 15px; wrap: word-wrap; text: root.cloud-status; color: Theme.accent; }
-                if root.account-name == "": Primary { y: 330px; width: 220px; label: "Sign in with GitHub"; glyph: @image-url("assets/forward.svg"); clicked => { root.preferences(10); } }
+                content-width: self.width; content-height: root.release-notes == "" ? (root.update-configured || root.cloud-configured ? 490px : 235px) : 850px;
+                Kicker { x: 0px; y: 4px; height: 22px; text: "SOFTWARE UPDATES"; }
+                Label { y: 31px; width: parent.width; height: 35px; text: root.update-configured ? root.update-status : "This build has no publisher key. Updates are disabled."; color: Theme.accent; }
+                if root.update-configured: Nav { x: 0px; y: 72px; width: parent.width/2; glyph: @image-url("assets/history.svg"); label: root.update-mode == 0 ? "Manual only" : root.update-mode == 1 ? "Daily checks" : "Auto-download"; clicked => { root.preferences(2); } }
+                if root.update-configured: Nav { y: 72px; x: parent.width/2; width: parent.width/2; glyph: @image-url("assets/panel.svg"); label: root.preview-channel ? "Prereleases" : "Stable only"; clicked => { root.preferences(3); } }
+                if root.update-configured: Primary { x: 0px; y: 130px; width: 214px; glyph: @image-url("assets/down.svg"); label: root.update-ready ? "Restart and install" : root.has-update ? "Download update" : "Check for updates"; clicked => { root.preferences(root.has-update ? 1 : 0); } }
+                if root.can-hide: Nav { y: root.update-configured ? 192px : 76px; width: parent.width; glyph: @image-url("assets/disc.svg"); label: root.hidden-track ? "Include this track in mixes" : "Hide this track from mixes"; clicked => { root.preferences(4); } }
+                Kicker { x: 0px; y: root.update-configured ? 246px : 152px; height: 22px; text: root.account-name == "" ? "OPTIONAL CLOUD BACKUP" : "GITHUB  /  " + root.account-name; }
+                Label { y: root.update-configured ? 273px : 179px; width: parent.width; height: 44px; font-size: 15px; wrap: word-wrap; text: root.cloud-configured ? root.cloud-status : "Local library only. Cloud backup is not configured in this build."; color: Theme.accent; }
+                if root.cloud-configured && root.account-name == "": Primary { x: 0px; y: root.update-configured ? 330px : 236px; width: 220px; label: "Sign in with GitHub"; glyph: @image-url("assets/forward.svg"); clicked => { root.preferences(10); } }
                 if root.account-name != "": Rectangle {
-                    y: 326px; width: parent.width; height: 105px;
+                    y: root.update-configured ? 326px : 232px; width: parent.width; height: 105px;
                     for option[i] in ["Sync now","Export","Sign out",root.confirm-deletion ? "Confirm deletion" : "Delete account"]: Nav {
                         x: mod(i,2)*parent.width/2; y: floor(i/2.0)*48px; width: parent.width/2; label: option;
                         glyph: i == 3 ? @image-url("assets/trash.svg") : @image-url("assets/forward.svg");
@@ -838,7 +840,7 @@ export component Studio inherits Window {
                         }
                     }
                 }
-                Nav { y: 430px; width: parent.width; glyph: @image-url("assets/history.svg"); active: root.sync-history; label: root.sync-history ? "History & statistics sync on" : "History & statistics sync off"; clicked => { root.preferences(15); } }
+                if root.cloud-configured: Nav { y: root.update-configured ? 430px : 336px; width: parent.width; glyph: @image-url("assets/history.svg"); active: root.sync-history; label: root.sync-history ? "History & statistics sync on" : "History & statistics sync off"; clicked => { root.preferences(15); } }
                 Label { y: 485px; width: parent.width; height: 350px; wrap: word-wrap; vertical-alignment: top; font-size: 14px; text: root.release-notes; }
             }
         }

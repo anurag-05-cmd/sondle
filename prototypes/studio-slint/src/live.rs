@@ -2848,6 +2848,8 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
 fn setup(entries: Vec<Entry>, fixture: bool) -> crate::Result<(Studio, Rc<RefCell<State>>)> {
     let ui = Studio::new()?;
     ui.set_live(true);
+    ui.set_update_configured(updates::KEY.is_some());
+    ui.set_cloud_configured(cloud::SERVICE.is_some_and(|s| s.starts_with("https://")));
     ui.set_playing(false);
     ui.set_position(0.0);
     let state = Rc::new(RefCell::new(State::new(entries, fixture)));
@@ -2954,6 +2956,30 @@ pub fn snapshots(folder: OsString) -> crate::Result<()> {
             window.invoke_navigate(8);
             save("Open-audio.png")?;
             window.invoke_lyric_action(-1);
+            save("Lyrics-empty.png")?;
+            // The snapshot profile uses original multilingual test text only.
+            window.set_lyric_status("Local LRC   /   Timing sample".into());
+            window.set_timed(true);
+            let lines: Vec<SharedString> = [
+                "The streetlights fade",
+                "One last tram crosses the square",
+                "\u{0986}\u{09b2}\u{09cb}",
+                "\u{0930}\u{094b}\u{0936}\u{0928}\u{0940}",
+                "Morning finds the river",
+                "A city wakes",
+                "And we start again",
+            ]
+            .into_iter()
+            .map(Into::into)
+            .collect();
+            window.set_verse(ModelRc::new(VecModel::from(lines)));
+            window.set_active_line(2);
+            window.set_current(Track {
+                id: 0,
+                title: "Timing sample".into(),
+                artist: "Local audio".into(),
+                ..Default::default()
+            });
             save("Lyrics.png")?;
             window.invoke_lyric_action(-1);
             window.set_settings_open(true);
