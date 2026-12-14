@@ -167,7 +167,7 @@ fn download(r: Release, progress: Arc<AtomicU64>) -> Outcome<Event> {
             .headers()
             .get("content-range")
             .and_then(|v| v.to_str().ok())
-            != Some(&format!("bytes {n}-{}/{}", r.size - 1, r.size))
+            != Some(format!("bytes {n}-{}/{}", r.size - 1, r.size).as_str())
     {
         return Err("Invalid range");
     }
@@ -257,7 +257,7 @@ impl Updates {
         }
         let r = self.offer.as_ref().ok_or("No release")?;
         let app = std::env::current_exe().map_err(|_| "App path unavailable")?;
-        let backup = app.with_extension("previous");
+        let backup = app.with_extension(format!("{}.previous", env!("CARGO_PKG_VERSION")));
         let part = stage(r)?;
         verify(&part, r)?;
         if backup.exists() {

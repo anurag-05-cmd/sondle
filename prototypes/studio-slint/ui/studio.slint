@@ -816,7 +816,7 @@ export component Studio inherits Window {
             Label { x: 24px; y: 12px; height: 45px; text: "Settings"; font-size: 24px; font-weight: 700; }
             IconButton { x: parent.width - 55px; y: 14px; label: "Close settings"; glyph: @image-url("assets/close.svg"); clicked => { root.settings-open = false; } }
             Flickable {
-                x: 24px; width: parent.width - 48px; y: 65px; height: parent.height - 85px; clip: true;
+                x: 24px; width: parent.width - 48px; y: 65px; height: parent.height - 85px;
                 content-width: self.width; content-height: 830px;
                 Kicker { y: 4px; height: 22px; text: "SOFTWARE UPDATES"; }
                 Label { y: 31px; width: parent.width; height: 35px; text: root.update-status; color: Theme.accent; }
