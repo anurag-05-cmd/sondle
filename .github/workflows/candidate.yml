@@ -4,6 +4,11 @@
     "push": {
       "branches": [
         "sondle-upgrades"
+      ],
+      "paths-ignore": [
+        "docs/**",
+        "cloud/README.md",
+        "README.md"
       ]
     },
     "workflow_dispatch": {}
@@ -38,6 +43,15 @@
           "run": "python -m unittest discover -s ci -p test_bundle.py"
         },
         {
+          "run": "node ci/test-sign.mjs"
+        },
+        {
+          "run": "python -m unittest discover -s ci -p test_budget.py"
+        },
+        {
+          "run": "python ci/check_budget.py veloce.exe --combined | Tee-Object -FilePath budget.jsonl"
+        },
+        {
           "run": "./ci/package.ps1",
           "env": {
             "GH_TOKEN": "${{ github.token }}"
@@ -54,7 +68,7 @@
           "uses": "actions/upload-artifact@v7.0.2",
           "with": {
             "name": "Sondle-candidate",
-            "path": "dist/*\nnative/*.png",
+            "path": "dist/*\nnative/*.png\nbudget.jsonl",
             "if-no-files-found": "error"
           }
         }

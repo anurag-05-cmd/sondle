@@ -61,7 +61,7 @@ pub fn rank(rows: &[Signal<'_>], lens: Lens, seed: &str, day: u64) -> Vec<usize>
             .clamp(-20, 48);
         let mut score = scores[i] + artist / 2 + album / 3;
         match lens {
-            Lens::Daily => {
+            Lens::Daily if score > 0 => {
                 if s.recent.is_some_and(|n| n < 3) {
                     score -= 24;
                 }
@@ -104,6 +104,15 @@ pub fn rank(rows: &[Signal<'_>], lens: Lens, seed: &str, day: u64) -> Vec<usize>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_search_result_alone_is_not_affinity() {
+        let rows = [Signal {
+            artist: "Unheard",
+            ..Default::default()
+        }];
+        assert!(rank(&rows, Lens::Daily, "", 1).is_empty());
+        assert!(rank(&rows, Lens::Unheard, "", 1).is_empty());
+    }
     #[test]
     fn affinity_and_diversity() {
         let a = Signal {

@@ -3209,6 +3209,68 @@ fn session_restore_smoke(path: &OsString) -> crate::Result<()> {
     Ok(())
 }
 
+pub fn feature_probe(path: OsString) -> crate::Result<()> {
+    use slint::Model;
+    let (ui, state) = setup(Vec::new(), true)?;
+    let mut tracks = Vec::new();
+    {
+        let mut s = state.borrow_mut();
+        for n in 0..1000 {
+            let item = Item {
+                entry: Entry::External(format!("{n:011}")),
+                title: format!("Recording {n}"),
+                subtitle: format!("Artist {}", n % 64),
+                duration_ms: Some(210000),
+                artwork: None,
+            };
+            tracks.push(to_json(&item).ok_or("fixture conversion failed")?);
+            s.likes.push(item);
+        }
+        s.play_item(Entry::File(path).into());
+        s.render(&ui);
+    }
+    ui.invoke_lyric_action(-1);
+    ui.set_query("fixture".into());
+    ui.invoke_search("fixture".into());
+    let worker = std::thread::spawn(move || {
+        let mut doc = serde_json::json!({"volume":0.5,"autoplay":true});
+        doc["likes"] = serde_json::Value::Array(tracks);
+        cloud::probe(doc)
+    });
+    let started = Instant::now();
+    let mut saw_first = false;
+    let mut saw_second = false;
+    let mut ranked = false;
+    loop {
+        state.borrow_mut().poll(&ui);
+        let s = state.borrow();
+        if !ranked && s.playback.is_some() {
+            ranked = !mixes::shelf(&s).is_empty();
+        }
+        if ui.get_timed() && ui.get_verse().row_count() >= 2 {
+            saw_first |= ui.get_active_line() == 0;
+            saw_second |= ui.get_active_line() == 1;
+        }
+        if s.playback.is_none() && s.search.is_none() {
+            break;
+        }
+        if started.elapsed() > Duration::from_secs(20) {
+            return Err("feature test timed out".into());
+        }
+        drop(s);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    if !saw_first
+        || !saw_second
+        || !ranked
+        || worker.join().ok() != Some(16)
+        || state.borrow().results.is_empty()
+    {
+        return Err("playback, LRC, ranking, sync batch or search failed".into());
+    }
+    Ok(())
+}
+
 pub fn smoke(path: OsString) -> crate::Result<()> {
     use slint::Model;
     let (ui, state) = setup(Vec::new(), true)?;

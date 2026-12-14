@@ -4,7 +4,7 @@ use super::{
     timeline::{Timeline, matches},
 };
 use std::io::Read;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 pub(super) fn client() -> Option<&'static reqwest::blocking::Client> {
     static CLIENT: OnceLock<Option<reqwest::blocking::Client>> = OnceLock::new();
@@ -58,12 +58,28 @@ fn lookup(item: Item, album: String, duration: u64, online: bool) -> Lookup {
         .append_pair("artist_name", &item.subtitle)
         .append_pair("album_name", &album)
         .append_pair("duration", &((duration + 500) / 1000).to_string());
+    static RETRY: Mutex<Option<Instant>> = Mutex::new(None);
+    if RETRY
+        .lock()
+        .map_err(|_| "Provider unavailable")?
+        .is_some_and(|at| at > Instant::now())
+    {
+        return Err("LRCLIB busy. Try later.");
+    }
     let response = client()
         .ok_or("Network unavailable")?
         .get(url)
         .send()
         .map_err(|_| "Offline or timed out")?;
     if response.status().as_u16() == 429 {
+        let seconds = response
+            .headers()
+            .get("Retry-After")
+            .and_then(|x| x.to_str().ok())
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(60);
+        *RETRY.lock().map_err(|_| "Provider unavailable")? =
+            Instant::now().checked_add(Duration::from_secs(seconds.max(1)));
         return Err("LRCLIB busy. Try later.");
     }
     let missing = "No exact LRCLIB match";
@@ -120,6 +136,12 @@ impl Panel {
         ui.set_timed(t.synced);
     }
 }
+fn lookup_finished(panel: &Panel) -> bool {
+    panel
+        .job
+        .as_ref()
+        .is_some_and(|(_, rx)| !matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)))
+}
 impl State {
     pub(super) fn lyric_action(&mut self, ui: &Studio, action: i32) {
         let now = self.position_ms();
@@ -130,7 +152,11 @@ impl State {
                 if !ui.get_show_lyrics() {
                     ui.window().set_fullscreen(false);
                     ui.set_wide_lyrics(false);
-                    *p = Panel::default();
+                    let pending = p.job.take();
+                    *p = Panel {
+                        job: pending,
+                        ..Panel::default()
+                    };
                     ui.set_lyric_status("Choose a song first".into());
                 }
             }
@@ -167,6 +193,9 @@ impl State {
     }
     pub(super) fn tick_lyrics(&mut self, ui: &Studio) {
         if !ui.get_show_lyrics() {
+            if lookup_finished(&self.lyrics) {
+                self.lyrics.job = None;
+            }
             return;
         }
         let now = self.position_ms();

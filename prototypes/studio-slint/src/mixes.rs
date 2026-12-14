@@ -107,7 +107,13 @@ pub(super) fn shelf(s: &State) -> Vec<Group> {
         .chain(lists)
         .filter(|i| matches!(i.entry, Entry::External(_)) && seen.insert(&i.entry))
         .collect();
-    if items.is_empty() {
+    if items.is_empty()
+        || (likes.is_empty()
+            && saved.is_empty()
+            && followed.is_empty()
+            && s.list.history.is_empty()
+            && s.taste.stats.is_empty())
+    {
         return discovery::open_music()
             .ok()
             .filter(|i| !i.is_empty())
@@ -139,7 +145,11 @@ pub(super) fn shelf(s: &State) -> Vec<Group> {
                 plays: stats[0],
                 finishes: stats[1],
                 skips: stats[2],
-                age_days: today.saturating_sub(stats[3]),
+                age_days: if stats[3] == 0 {
+                    0
+                } else {
+                    today.saturating_sub(stats[3])
+                },
                 hidden: !s.taste.allows(i),
             }
         })

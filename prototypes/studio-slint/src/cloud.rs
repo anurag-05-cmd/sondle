@@ -172,6 +172,12 @@ fn changes(mut rows: Rows, mirror: &Value, history: bool) -> Vec<Value> {
         .collect()
 }
 
+pub(super) fn probe(doc: Value) -> usize {
+    records(&doc, false)
+        .map(|rows| changes(rows, &Value::Null, false).len())
+        .unwrap_or(0)
+}
+
 enum Reply {
     Device(Value),
     Session(Value),
@@ -332,12 +338,15 @@ impl State {
         }
         if action == 15 {
             self.cloud.history = !self.cloud.history;
-            self.cloud.metadata["cursor"] = json!(0);
+            if self.cloud.history {
+                self.cloud.metadata["cursor"] = json!(0);
+            }
             ui.set_sync_history(self.cloud.history);
             self.save(ui);
             return;
         }
         if action == 11 && self.save_library().is_err() {
+            self.cloud.due = None;
             ui.set_cloud_status("Could not save before syncing".into());
             return;
         }
@@ -396,11 +405,22 @@ impl State {
                 };
                 c.start(move || {
                     let mut cursor = 0;
-                    let mut rows = Vec::new();
+                    use std::io::Write;
+                    let file = std::fs::File::create_new(&path)
+                        .map_err(|_| "Choose a new export filename")?;
+                    let mut out = std::io::BufWriter::new(file);
+                    out.write_all(b"[").map_err(|_| "Export failed")?;
+                    let mut first = true;
                     loop {
                         let doc = call("sync", &token, json!({"cursor":cursor,"changes":[]}))?;
                         let page = doc["page"].as_array().ok_or("Missing page")?;
-                        rows.extend(page.iter().cloned());
+                        for row in page {
+                            if !first {
+                                out.write_all(b",").map_err(|_| "Export failed")?;
+                            }
+                            first = false;
+                            serde_json::to_writer(&mut out, row).map_err(|_| "Export failed")?;
+                        }
                         if doc["more"] != true {
                             break;
                         }
@@ -408,10 +428,11 @@ impl State {
                             .as_u64()
                             .filter(|v| *v > cursor)
                             .ok_or("Invalid cursor")?;
+                        std::thread::sleep(Duration::from_millis(1200));
                     }
-                    let file = std::fs::File::create_new(path)
-                        .map_err(|_| "Choose a new export filename")?;
-                    serde_json::to_writer(file, &rows).map_err(|_| "Export failed")?;
+                    out.write_all(b"]")
+                        .and_then(|()| out.flush())
+                        .map_err(|_| "Export failed")?;
                     Ok(Reply::Exported)
                 });
             }
@@ -494,6 +515,12 @@ impl State {
                     };
                     let seq = row["seq"].as_u64().unwrap_or(0);
                     if !self.cloud.history && private(key) {
+                        continue;
+                    }
+                    if self.cloud.metadata["mirror"][key][0]
+                        .as_u64()
+                        .is_some_and(|previous| seq <= previous)
+                    {
                         continue;
                     }
                     self.merge_cloud(row);

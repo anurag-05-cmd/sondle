@@ -260,30 +260,36 @@ impl Updates {
         let backup = app.with_extension(format!("{}.previous", env!("CARGO_PKG_VERSION")));
         let part = stage(r)?;
         verify(&part, r)?;
-        if backup.exists() {
-            return Err("A previous recovery file still exists");
-        }
-        fs::rename(&app, &backup).map_err(|_| "Could not preserve current version")?;
-        if fs::rename(&part, &app).is_err() {
-            fs::rename(&backup, &app).map_err(|_| "Restore failed")?;
-            return Err("Could not replace app");
-        }
-        if verify(&app, r).is_err()
-            || !Command::new(&app)
-                .arg("--version")
-                .status()
-                .is_ok_and(|s| s.success())
-            || Command::new(&app).spawn().is_err()
-        {
-            fs::rename(&app, &part)
-                .and_then(|()| fs::rename(&backup, &app))
-                .map_err(|_| "Restore failed")?;
-            return Err("Update failed. Previous version restored.");
-        }
-        let _ = fs::remove_file(backup);
-        Ok(())
+        replace(&app, &part, &backup, || {
+            verify(&app, r).is_ok()
+                && Command::new(&app)
+                    .arg("--version")
+                    .status()
+                    .is_ok_and(|s| s.success())
+                && Command::new(&app).spawn().is_ok()
+        })
     }
 }
+
+fn replace(app: &Path, part: &Path, backup: &Path, launch: impl FnOnce() -> bool) -> Outcome<()> {
+    if backup.exists() {
+        return Err("A previous recovery file still exists");
+    }
+    fs::rename(app, backup).map_err(|_| "Could not preserve current version")?;
+    if fs::rename(part, app).is_err() {
+        fs::rename(backup, app).map_err(|_| "Restore failed")?;
+        return Err("Could not replace app");
+    }
+    if !launch() {
+        fs::rename(app, part)
+            .and_then(|()| fs::rename(backup, app))
+            .map_err(|_| "Restore failed")?;
+        return Err("Update failed. Previous version restored.");
+    }
+    let _ = fs::remove_file(backup);
+    Ok(())
+}
+
 impl State {
     pub(super) fn poll_updates(&mut self, ui: &Studio) {
         if self.fixture {
@@ -339,5 +345,48 @@ impl State {
         }
         ui.set_update_ready(u.ready);
         ui.set_has_update(u.offer.is_some());
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rollback_preserves_data_and_recovers_after_failed_launch() -> std::io::Result<()> {
+        let dir = std::env::temp_dir().join(format!(
+            "sondle-rollback-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        fs::create_dir(&dir)?;
+        let (app, part, backup, data) = (
+            dir.join("app"),
+            dir.join("part"),
+            dir.join("old"),
+            dir.join("library"),
+        );
+        fs::write(&app, b"old")?;
+        fs::write(&data, b"preferences")?;
+        assert!(replace(&app, &part, &backup, || true).is_err());
+        assert_eq!(fs::read(&app)?, b"old");
+        fs::write(&part, b"new")?;
+        let r = Release {
+            version: Version::new(1, 0, 0),
+            size: 3,
+            digest: format!("{:x}", Sha256::digest(b"new")),
+            notes: String::new(),
+        };
+        assert!(verify(&part, &r).is_ok());
+        assert!(verify(&app, &r).is_err());
+        assert!(replace(&app, &part, &backup, || false).is_err());
+        assert_eq!(fs::read(&app)?, b"old");
+        assert!(replace(&app, &part, &backup, || true).is_ok());
+        assert_eq!(fs::read(&app)?, b"new");
+        assert_eq!(fs::read(&data)?, b"preferences");
+        fs::remove_file(app)?;
+        fs::remove_file(data)?;
+        fs::remove_dir(dir)
     }
 }

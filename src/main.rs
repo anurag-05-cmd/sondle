@@ -83,6 +83,10 @@ fn run() -> Result<()> {
         return studio::drag_probe(path);
     }
     #[cfg(all(windows, studio_frontend))]
+    if command.as_deref() == Some(OsStr::new("studio-feature-probe")) {
+        return studio::feature_probe(args.next().ok_or("missing local audio fixture")?);
+    }
+    #[cfg(all(windows, studio_frontend))]
     if command.as_deref() == Some(OsStr::new("studio-transition-device")) {
         let path = args.next().ok_or("missing local audio fixture")?;
         return studio::transition_smoke(path, false);
