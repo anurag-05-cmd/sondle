@@ -130,16 +130,16 @@ jobs:
           path: prototypes/studio-slint/snapshots/
           if-no-files-found: ignore
 
-      # Only exercise the additional checks on manually dispatched candidates.
+      # Run the additional checks on manual builds and the upgrade candidate.
       # Keep the PR and release paths unchanged until these checks are proven.
       - name: Check desktop formatting and Rust tests
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/sondle-upgrades'
         working-directory: prototypes/studio-slint
         run: |
           cargo fmt --all -- --check
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --release --locked --bins --features live,catalog
       - name: Lint desktop release targets
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/sondle-upgrades'
         working-directory: prototypes/studio-slint
         run: cargo clippy --release --locked --all-targets --features live,catalog -- -D warnings

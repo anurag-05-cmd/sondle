@@ -1,5 +1,11 @@
 // Production adapter for the exact approved Studio component.
 // No second playback engine, no network requests on the UI thread.
+mod ranking {
+    include!("ranking.rs");
+}
+mod mixes {
+    include!("mixes.rs");
+}
 mod timeline {
     include!("timeline.rs");
 }
@@ -79,7 +85,11 @@ impl Group {
         Self {
             name: self.name.clone(),
             subtitle: self.subtitle.clone(),
-            items: Vec::new(),
+            items: if self.saved.is_none() && self.remote.is_none() {
+                self.items.clone()
+            } else {
+                Vec::new()
+            },
             saved: self.saved,
             remote: self.remote.clone(),
         }
@@ -167,6 +177,7 @@ fn read_items(v: &serde_json::Value, cap: usize) -> Vec<Item> {
 }
 
 struct State {
+    taste: mixes::Taste,
     lyrics: lyrics::Panel,
     list: Playlist,
     playback: Option<GuiPlayback>,
@@ -231,6 +242,7 @@ impl State {
                 .map(|p| PathBuf::from(p).join("Sondle").join("library.json"))
         };
         let mut state = Self {
+            taste: mixes::Taste::default(),
             lyrics: lyrics::Panel::default(),
             list: Playlist::from_entries(entries),
             playback: None,
@@ -302,6 +314,24 @@ impl State {
                 return;
             }
         };
+        if let Some(stats) = v["listening"].as_object() {
+            for (key, value) in stats.iter().take(2048) {
+                if catalog::valid_id(key)
+                    && let Ok(row) = serde_json::from_value(value.clone())
+                {
+                    self.taste.stats.insert(key.clone(), row);
+                }
+            }
+        }
+        self.taste.hidden = v["hidden"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str())
+            .filter(|id| catalog::valid_id(id))
+            .take(2048)
+            .map(str::to_owned)
+            .collect();
         self.likes = read_items(&v["likes"], MAX_LIKES);
         self.list.history = read_items(&v["history"], crate::playlist::LIMIT).into();
         self.saved_collections = v["collections"]
@@ -370,6 +400,7 @@ impl State {
             "ui_zoom": self.ui_zoom,
             "autoplay": self.autoplay,
             "recent_searches": self.recent_searches,
+            "listening":self.taste.stats,"hidden":self.taste.hidden,
         });
         document["likes"] = Value::Array(self.likes.iter().filter_map(to_json).collect());
         document["history"] = Value::Array(self.list.history.iter().filter_map(to_json).collect());
@@ -596,6 +627,14 @@ impl State {
     }
 
     fn command(&mut self, command: PlaybackCommand) {
+        if command == PlaybackCommand::Next {
+            self.taste.observe(
+                self.list.current.as_ref(),
+                self.position_ms(),
+                self.duration().unwrap_or(0),
+                true,
+            );
+        }
         if matches!(command, PlaybackCommand::Next | PlaybackCommand::Previous) {
             self.resume_ms = 0;
             self.snapshot = None;
@@ -1813,8 +1852,9 @@ impl State {
             .collect();
         ui.set_shortcuts(ModelRc::new(VecModel::from(shortcut_rows)));
         self.shelf_groups = if page == 0 {
-            (0..self.playlists.len())
-                .filter_map(|i| self.local_summary(i))
+            mixes::shelf(self)
+                .into_iter()
+                .chain((0..self.playlists.len()).filter_map(|i| self.local_summary(i)))
                 .chain(self.saved_collections.iter().map(Self::remote_group))
                 .take(6)
                 .collect()
@@ -2159,6 +2199,14 @@ impl State {
             self.launch_search();
         }
         self.poll_suggestions(ui);
+        if self.playback.is_some() {
+            self.taste.observe(
+                self.list.current.as_ref(),
+                self.position_ms(),
+                self.duration().unwrap_or(0),
+                false,
+            );
+        }
         self.tick_lyrics(ui);
         dirty |= self.poll_cover(ui);
         dirty |= self.poll_remote(ui);

@@ -91,7 +91,9 @@ pub(super) fn next(state: &State) -> Option<Item> {
     liked
         .chain(known)
         .filter(|(item, _)| {
-            !recent.contains(&item.entry) && !state.autoplay_seen.contains(&item.entry)
+            state.taste.allows(item)
+                && !recent.contains(&item.entry)
+                && !state.autoplay_seen.contains(&item.entry)
         })
         .enumerate()
         .max_by_key(|(index, (item, base))| {

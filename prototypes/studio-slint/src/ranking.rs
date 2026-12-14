@@ -1,0 +1,145 @@
+use std::collections::HashMap;
+
+#[derive(Default, Clone)]
+pub struct Signal<'a> {
+    pub artist: &'a str,
+    pub album: &'a str,
+    pub liked: bool,
+    pub playlist: bool,
+    pub followed: bool,
+    pub recent: Option<usize>,
+    pub plays: u64,
+    pub finishes: u64,
+    pub skips: u64,
+    pub age_days: u64,
+    pub hidden: bool,
+}
+
+#[derive(Clone, Copy)]
+pub enum Lens {
+    Daily,
+    Unheard,
+    Returns,
+    Archive,
+    Radio,
+}
+
+pub fn rank(rows: &[Signal<'_>], lens: Lens, seed: &str, day: u64) -> Vec<usize> {
+    let mut artists = HashMap::new();
+    let mut albums = HashMap::new();
+    let mut scores = Vec::with_capacity(rows.len());
+    for s in rows {
+        let recency = s
+            .recent
+            .map_or(0, |n| 12_i32.saturating_sub(n.min(12) as i32));
+        let base = 24 * i32::from(s.liked)
+            + 10 * i32::from(s.playlist)
+            + 16 * i32::from(s.followed)
+            + recency
+            + 3 * s.plays.min(8) as i32
+            + 5 * s.finishes.min(8) as i32
+            - 14 * s.skips.min(8) as i32;
+        let points = if s.hidden { -8 } else { base.max(-12) };
+        if !s.artist.is_empty() {
+            *artists.entry(s.artist).or_insert(0_i32) += points;
+        }
+        if !s.album.is_empty() {
+            *albums.entry((s.artist, s.album)).or_insert(0_i32) += points;
+        }
+        scores.push(base);
+    }
+    let mut pool = Vec::new();
+    for (i, s) in rows.iter().enumerate() {
+        if s.hidden || s.skips > s.finishes.saturating_add(1) {
+            continue;
+        }
+        let artist = artists.get(s.artist).copied().unwrap_or(0).clamp(-40, 64);
+        let album = albums
+            .get(&(s.artist, s.album))
+            .copied()
+            .unwrap_or(0)
+            .clamp(-20, 48);
+        let mut score = scores[i] + artist / 2 + album / 3;
+        match lens {
+            Lens::Daily => {
+                if s.recent.is_some_and(|n| n < 3) {
+                    score -= 24;
+                }
+            }
+            Lens::Unheard
+                if s.plays == 0 && s.recent.is_none() && !s.liked && !s.playlist && score > 0 => {}
+            Lens::Returns if s.plays >= 2 && s.age_days <= 30 => {
+                score += s.finishes.min(20) as i32 * 4;
+            }
+            Lens::Archive
+                if (s.liked || s.finishes >= 2) && s.recent.is_none() && s.age_days >= 30 => {}
+            Lens::Radio if !seed.is_empty() && s.artist == seed => {}
+            _ => continue,
+        }
+        let period = if matches!(lens, Lens::Unheard) {
+            day / 7
+        } else {
+            day
+        };
+        let shift = ((period.wrapping_mul(7) + i as u64) % rows.len() as u64) as usize;
+        pool.push((score, shift, i));
+    }
+    pool.sort_unstable_by(|a, b| b.cmp(a));
+    let mut picks = Vec::new();
+    let mut count = HashMap::new();
+    for (_, _, i) in pool {
+        let n = count.entry(rows[i].artist).or_insert(0);
+        if *n >= 2 && !matches!(lens, Lens::Radio) {
+            continue;
+        }
+        *n += 1;
+        picks.push(i);
+        if picks.len() == 20 {
+            break;
+        }
+    }
+    picks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn affinity_and_diversity() {
+        let a = Signal {
+            artist: "A",
+            album: "I",
+            ..Default::default()
+        };
+        let rows = [
+            Signal {
+                liked: true,
+                plays: 3,
+                finishes: 3,
+                ..a.clone()
+            },
+            a.clone(),
+            a.clone(),
+            Signal {
+                artist: "B",
+                playlist: true,
+                ..Default::default()
+            },
+            Signal {
+                hidden: true,
+                ..a.clone()
+            },
+            Signal { skips: 3, ..a },
+        ];
+        let r = rank(&rows, Lens::Daily, "", 4);
+        assert_eq!(r.len(), 3);
+        assert_eq!(r[0], 0);
+        assert!(r.contains(&3));
+        let unheard = rank(&rows, Lens::Unheard, "", 4);
+        assert_eq!(unheard.len(), 2);
+        assert!(unheard.iter().all(|i| matches!(i, 1 | 2)));
+        assert_eq!(rank(&rows, Lens::Returns, "", 4), [0]);
+        assert_eq!(rank(&rows, Lens::Radio, "A", 4).len(), 3);
+        assert!(rank(&rows, Lens::Archive, "", 4).is_empty());
+    }
+}
