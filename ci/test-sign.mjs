@@ -1,0 +1,16 @@
+import assert from "node:assert/strict";
+import {generateKeyPairSync,verify} from "node:crypto";
+import {envelope} from "./sign-release.mjs";
+const {publicKey,privateKey}=generateKeyPairSync("ed25519");
+const key=privateKey.export({format:"pem",type:"pkcs8"});
+const pin=Buffer.from(publicKey.export({format:"jwk"}).x,"base64url").toString("hex");
+const data=Buffer.from("test");
+const row=envelope(data,"1.0.0-rc.1",key,pin);
+const body=Buffer.from(`sondle-windows-x64\n${row.version}\n${row.size}\n${row.sha256}\n`);
+const signature=Buffer.from(row.signature,"hex");
+assert.ok(verify(null,body,publicKey,signature));
+body[0]^=1;
+assert.ok(!verify(null,body,publicKey,signature));
+assert.throws(()=>envelope(data,"1.0.0",key,"other"));
+assert.throws(()=>envelope(data,"../file",key,pin));
+console.log("Signature, tamper, pin mismatch and invalid version checks passed");

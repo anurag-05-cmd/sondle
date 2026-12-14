@@ -18,6 +18,8 @@ jobs:
       SLINT_STYLE: fluent-dark
       SLINT_SCALE_FACTOR: '1'
       CARGO_INCREMENTAL: '0'
+      SONDLE_UPDATE_KEY: ${{ vars.SONDLE_UPDATE_KEY }}
+      SONDLE_SYNC_URL: ${{ vars.SONDLE_SYNC_URL }}
     steps:
       - uses: actions/checkout@v7
         with:

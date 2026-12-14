@@ -1,5 +1,8 @@
 // Production adapter for the exact approved Studio component.
 // No second playback engine, no network requests on the UI thread.
+mod updates {
+    include!("updates.rs");
+}
 mod ranking {
     include!("ranking.rs");
 }
@@ -177,6 +180,7 @@ fn read_items(v: &serde_json::Value, cap: usize) -> Vec<Item> {
 }
 
 struct State {
+    updates: updates::Updates,
     taste: mixes::Taste,
     lyrics: lyrics::Panel,
     list: Playlist,
@@ -242,6 +246,7 @@ impl State {
                 .map(|p| PathBuf::from(p).join("Sondle").join("library.json"))
         };
         let mut state = Self {
+            updates: updates::Updates::default(),
             taste: mixes::Taste::default(),
             lyrics: lyrics::Panel::default(),
             list: Playlist::from_entries(entries),
@@ -332,6 +337,8 @@ impl State {
             .take(2048)
             .map(str::to_owned)
             .collect();
+        self.updates.mode = v["update_mode"].as_u64().unwrap_or(1).min(2) as u8;
+        self.updates.preview = v["preview"].as_bool().unwrap_or(false);
         self.likes = read_items(&v["likes"], MAX_LIKES);
         self.list.history = read_items(&v["history"], crate::playlist::LIMIT).into();
         self.saved_collections = v["collections"]
@@ -399,6 +406,7 @@ impl State {
             "volume": self.volume,
             "ui_zoom": self.ui_zoom,
             "autoplay": self.autoplay,
+            "update_mode":self.updates.mode,"preview":self.updates.preview,
             "recent_searches": self.recent_searches,
             "listening":self.taste.stats,"hidden":self.taste.hidden,
         });
@@ -1670,6 +1678,13 @@ impl State {
             },
             |item| self.row(item, 256),
         );
+        ui.set_update_mode(i32::from(self.updates.mode));
+        ui.set_preview_channel(self.updates.preview);
+        ui.set_can_hide(matches!(
+            current_item.as_ref().map(|i| &i.entry),
+            Some(Entry::External(_))
+        ));
+        ui.set_hidden_track(current_item.as_ref().is_some_and(|i| !self.taste.allows(i)));
         ui.set_current(current);
         let recent = current_item
             .clone()
@@ -2208,6 +2223,7 @@ impl State {
             );
         }
         self.tick_lyrics(ui);
+        self.poll_updates(ui);
         dirty |= self.poll_cover(ui);
         dirty |= self.poll_remote(ui);
         if !self.fixture {
@@ -2257,6 +2273,38 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
             });
         }};
     }
+    action!(on_preferences, |s, w, action| {
+        match action {
+            0 => s.updates.begin(&w, false),
+            1 if s.updates.ready() => {
+                s.updates.install = true;
+                let _ = slint::quit_event_loop();
+            }
+            1 => s.updates.begin(&w, true),
+            2 => {
+                s.updates.mode = (s.updates.mode + 1) % 3;
+                s.save(&w);
+            }
+            3 => {
+                if s.updates.switch_channel() {
+                    s.save(&w);
+                    w.set_has_update(false);
+                    w.set_release_notes("".into());
+                    w.set_update_status("Channel changed".into());
+                }
+            }
+            4 => {
+                if let Some(Entry::External(id)) = s.list.current.as_ref().map(|i| i.entry.clone())
+                {
+                    if !s.taste.hidden.remove(&id) {
+                        s.taste.hidden.insert(id);
+                    }
+                    s.save(&w);
+                }
+            }
+            _ => {}
+        }
+    });
     action!(on_lyric_action, |s, w, action| {
         s.lyric_action(&w, action);
     });
@@ -2843,6 +2891,7 @@ pub fn run(entries: Vec<Entry>) -> crate::Result<()> {
         s.save_library()?;
     }
     session?;
+    s.updates.finish()?;
     Ok(())
 }
 
@@ -2889,7 +2938,10 @@ pub fn snapshots(folder: OsString) -> crate::Result<()> {
             window.invoke_navigate(8);
             save("Open-audio.png")?;
             window.invoke_lyric_action(-1);
-            save("Lyrics.png")
+            save("Lyrics.png")?;
+            window.invoke_lyric_action(-1);
+            window.set_settings_open(true);
+            save("Settings.png")
         };
         *output.borrow_mut() = Some(capture());
         let _ = slint::quit_event_loop();

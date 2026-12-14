@@ -333,6 +333,16 @@ export component Studio inherits Window {
     in property <int> lyric-offset;
     in property <string> lyric-status: "Choose a song first";
     callback lyric-action(int);
+    callback preferences(int);
+    in-out property <bool> settings-open;
+    in property <int> update-mode;
+    in property <bool> preview-channel;
+    in property <bool> has-update;
+    in property <bool> update-ready;
+    in property <string> update-status: "Check for signed releases";
+    in property <string> release-notes;
+    in property <bool> hidden-track;
+    in property <bool> can-hide;
     callback seek(float);
     callback seek-relative(int);
     callback create-playlist();
@@ -507,6 +517,7 @@ export component Studio inherits Window {
             Kicker { x: parent.width - (43px * Theme.ui-scale); y: 0px; width: (41px * Theme.ui-scale); height: parent.height; text: input.has-focus ? "Enter" : "Ctrl+K"; letter-spacing: 0px; }
         }
         if root.width >= (1120px * Theme.ui-scale) && !root.live: Kicker { x: parent.width - (172px * Theme.ui-scale); y: 0px; width: (112px * Theme.ui-scale); height: parent.height; text: "DESIGN PREVIEW"; }
+        if root.live: IconButton { label: "Account and settings"; x: parent.width - 192px * Theme.ui-scale; y: 12px * Theme.ui-scale; glyph: @image-url("assets/more.svg"); active: root.settings-open; clicked => { root.dismiss-search(); root.settings-open = !root.settings-open; } }
         if root.live: IconButton { label: "Lyrics"; x: parent.width - 152px * Theme.ui-scale; y: 12px * Theme.ui-scale; glyph: @image-url("assets/wave.svg"); active: root.show-lyrics; clicked => { root.dismiss-search(); root.lyric-action(-1); } }
         if root.live: Rectangle { x: parent.width - (113px * Theme.ui-scale); y: (12px * Theme.ui-scale); width: (52px * Theme.ui-scale); height: (34px * Theme.ui-scale); border-radius: (8px * Theme.ui-scale); background: zoom-hit.has-hover ? Theme.hover : transparent;
             Label { x: 0px; y: 0px; width: parent.width; height: parent.height; horizontal-alignment: center; text: "\{root.ui-zoom}%"; color: Theme.muted; font-size: (12px * Theme.ui-scale); }
@@ -789,6 +800,29 @@ export component Studio inherits Window {
             verse-hit := TouchArea { mouse-cursor: pointer; clicked => { root.lyric-action(i == 0 ? -3 : i == 1 ? -6 : i == 2 ? -7 : i == 3 ? -8 : i == 4 ? -4 : -5); } }
         }
         if root.timed: Label { x: parent.width - 106px; y: 65px; width: 95px; height: 40px; text: "\{root.lyric-offset} ms"; color: Theme.accent; font-size: 13px; }
+    }
+    if root.settings-open: Rectangle {
+        width: parent.width; height: parent.height; background: #00000088;
+        TouchArea { clicked => { root.settings-open = false; } }
+        Rectangle {
+            width: min(570px * Theme.ui-scale, parent.width - 32px); height: min(parent.height - 32px, 620px * Theme.ui-scale);
+            x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
+            background: Theme.rail; border-radius: 14px; border-width: 1px; border-color: Theme.line;
+            TouchArea {}
+            Label { x: 24px; y: 12px; height: 45px; text: "Settings"; font-size: 24px; font-weight: 700; }
+            IconButton { x: parent.width - 55px; y: 14px; label: "Close settings"; glyph: @image-url("assets/close.svg"); clicked => { root.settings-open = false; } }
+            Flickable {
+                x: 24px; width: parent.width - 48px; y: 65px; height: parent.height - 85px; clip: true;
+                content-width: self.width; content-height: 830px;
+                Kicker { y: 4px; height: 22px; text: "SOFTWARE UPDATES"; }
+                Label { y: 31px; width: parent.width; height: 35px; text: root.update-status; color: Theme.accent; }
+                Nav { y: 72px; width: parent.width/2; glyph: @image-url("assets/history.svg"); label: root.update-mode == 0 ? "Manual only" : root.update-mode == 1 ? "Daily checks" : "Auto-download"; clicked => { root.preferences(2); } }
+                Nav { y: 72px; x: parent.width/2; width: parent.width/2; glyph: @image-url("assets/panel.svg"); label: root.preview-channel ? "Prereleases" : "Stable only"; clicked => { root.preferences(3); } }
+                Primary { y: 130px; width: 214px; glyph: @image-url("assets/down.svg"); label: root.update-ready ? "Restart and install" : root.has-update ? "Download update" : "Check for updates"; clicked => { root.preferences(root.has-update ? 1 : 0); } }
+                if root.can-hide: Nav { y: 192px; width: parent.width; glyph: @image-url("assets/disc.svg"); label: root.hidden-track ? "Include this track in mixes" : "Hide this track from mixes"; clicked => { root.preferences(4); } }
+                Label { y: 470px; width: parent.width; height: 350px; wrap: word-wrap; vertical-alignment: top; font-size: 14px; text: root.release-notes; }
+            }
+        }
     }
     if root.song-menu: Rectangle { x: 0px; y: 0px; width: parent.width; height: parent.height; background: #00000066;
         TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; clicked => { root.song-menu = false; } }

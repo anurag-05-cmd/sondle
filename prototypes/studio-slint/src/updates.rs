@@ -1,0 +1,340 @@
+use super::{Duration, Instant, State, Studio, lyrics::client, mpsc};
+use ed25519_dalek::{Signature, VerifyingKey};
+use semver::Version;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+const REPO: &str = "anurag-05-cmd/sondle";
+const KEY: Option<&str> = option_env!("SONDLE_UPDATE_KEY");
+const MAX: u64 = 96 * 1024 * 1024;
+type Outcome<T> = Result<T, &'static str>;
+#[derive(Clone)]
+struct Release {
+    version: Version,
+    size: u64,
+    digest: String,
+    notes: String,
+}
+enum Event {
+    Current,
+    Available(Release),
+    Ready(Release),
+}
+pub(super) struct Updates {
+    pub mode: u8,
+    pub preview: bool,
+    checked: Option<Instant>,
+    task: Option<mpsc::Receiver<Outcome<Event>>>,
+    bytes: Arc<AtomicU64>,
+    offer: Option<Release>,
+    ready: bool,
+    pub install: bool,
+}
+fn decode<const N: usize>(s: &str) -> Outcome<[u8; N]> {
+    if s.len() != 2 * N || !s.is_ascii() {
+        return Err("Invalid signing data");
+    }
+    let mut bytes = [0; N];
+    for (i, b) in bytes.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).map_err(|_| "Invalid hex")?;
+    }
+    Ok(bytes)
+}
+fn url(v: &Version, file: &str) -> String {
+    format!("https://github.com/{REPO}/releases/download/v{v}/{file}")
+}
+fn json(url: &str, limit: u64) -> Outcome<Value> {
+    let mut data = Vec::new();
+    client()
+        .ok_or("No network")?
+        .get(url)
+        .send()
+        .and_then(|r| r.error_for_status())
+        .map_err(|_| "Release service unavailable")?
+        .take(limit + 1)
+        .read_to_end(&mut data)
+        .map_err(|_| "Read failed")?;
+    if data.len() as u64 > limit {
+        return Err("Release response too large");
+    }
+    serde_json::from_slice(&data).map_err(|_| "Invalid release data")
+}
+fn check(preview: bool) -> Outcome<Event> {
+    let key = VerifyingKey::from_bytes(&decode(KEY.ok_or("Publisher key not configured")?)?)
+        .map_err(|_| "Invalid publisher key")?;
+    let rows = json(
+        &format!("https://api.github.com/repos/{REPO}/releases?per_page=10"),
+        512 * 1024,
+    )?;
+    let current = Version::parse(env!("CARGO_PKG_VERSION")).map_err(|_| "Invalid app version")?;
+    let Some((version, row)) = rows
+        .as_array()
+        .ok_or("No release list")?
+        .iter()
+        .filter_map(|r| {
+            let v = Version::parse(r["tag_name"].as_str()?.strip_prefix('v')?).ok()?;
+            (v > current
+                && v.build.is_empty()
+                && r["draft"] == false
+                && (preview || (r["prerelease"] == false && v.pre.is_empty())))
+            .then_some((v, r))
+        })
+        .max_by(|a, b| a.0.cmp(&b.0))
+    else {
+        return Ok(Event::Current);
+    };
+    let doc = json(&url(&version, "sondle-update.json"), 2048)?;
+    let size = doc["size"]
+        .as_u64()
+        .filter(|n| (1..=MAX).contains(n))
+        .ok_or("Invalid file size")?;
+    let digest = doc["sha256"].as_str().ok_or("Missing hash")?;
+    decode::<32>(digest)?;
+    let signature = Signature::from_bytes(&decode(
+        doc["signature"].as_str().ok_or("Missing signature")?,
+    )?);
+    let body = format!("sondle-windows-x64\n{version}\n{size}\n{digest}\n");
+    key.verify_strict(body.as_bytes(), &signature)
+        .map_err(|_| "Release signature rejected")?;
+    let notes = row["body"]
+        .as_str()
+        .unwrap_or_default()
+        .chars()
+        .take(1000)
+        .collect();
+    Ok(Event::Available(Release {
+        version,
+        size,
+        digest: digest.into(),
+        notes,
+    }))
+}
+fn stage(r: &Release) -> Outcome<PathBuf> {
+    Ok(std::env::current_exe()
+        .map_err(|_| "No app path")?
+        .with_file_name(format!(".sondle-{}.part", r.digest)))
+}
+fn verify(path: &Path, r: &Release) -> Outcome<()> {
+    let file = fs::File::open(path).map_err(|_| "Missing download")?;
+    let mut hash = Sha256::new();
+    let count = std::io::copy(&mut file.take(r.size + 1), &mut hash)
+        .map_err(|_| "Verification read failed")?;
+    if count != r.size || format!("{:x}", hash.finalize()) != r.digest {
+        return Err("Download failed verification");
+    }
+    Ok(())
+}
+fn download(r: Release, progress: Arc<AtomicU64>) -> Outcome<Event> {
+    let path = stage(&r)?;
+    let mut n = fs::metadata(&path).map_or(0, |m| m.len());
+    if n == r.size && verify(&path, &r).is_ok() {
+        return Ok(Event::Ready(r));
+    }
+    if n >= r.size {
+        fs::remove_file(&path).map_err(|_| "Cannot reset partial file")?;
+        n = 0;
+    }
+    let mut request = client()
+        .ok_or("Offline")?
+        .get(url(&r.version, "veloce.exe"))
+        .timeout(Duration::from_secs(600));
+    if n > 0 {
+        request = request.header("Range", format!("bytes={n}-"));
+    }
+    let mut response = request
+        .send()
+        .and_then(|r| r.error_for_status())
+        .map_err(|_| "Download interrupted. Retry to resume.")?;
+    if response.status().as_u16() == 200 && n != 0 {
+        fs::remove_file(&path).map_err(|_| "Cannot restart download")?;
+        n = 0;
+    }
+    if n > 0
+        && response
+            .headers()
+            .get("content-range")
+            .and_then(|v| v.to_str().ok())
+            != Some(&format!("bytes {n}-{}/{}", r.size - 1, r.size))
+    {
+        return Err("Invalid range");
+    }
+    let mut file = fs::OpenOptions::new()
+        .create_new(n == 0)
+        .append(true)
+        .open(&path)
+        .map_err(|_| "App folder is not writable")?;
+    let mut block = [0; 32768];
+    while n < r.size {
+        let count = response
+            .read(&mut block)
+            .map_err(|_| "Interrupted. Retry to resume.")?;
+        if count == 0 || n + count as u64 > r.size {
+            return Err("Incomplete release file");
+        }
+        file.write_all(&block[..count])
+            .map_err(|_| "Disk write failed")?;
+        n += count as u64;
+        progress.store(n, Ordering::Relaxed);
+    }
+    file.sync_all().map_err(|_| "Disk sync failed")?;
+    drop(file);
+    verify(&path, &r)?;
+    Ok(Event::Ready(r))
+}
+
+impl Default for Updates {
+    fn default() -> Self {
+        Self {
+            mode: 1,
+            preview: false,
+            checked: None,
+            task: None,
+            bytes: Arc::default(),
+            offer: None,
+            ready: false,
+            install: false,
+        }
+    }
+}
+impl Updates {
+    pub fn ready(&self) -> bool {
+        self.ready
+    }
+    pub fn switch_channel(&mut self) -> bool {
+        if self.task.is_some() || self.ready {
+            return false;
+        }
+        self.preview = !self.preview;
+        self.offer = None;
+        self.checked = None;
+        true
+    }
+    pub fn begin(&mut self, ui: &Studio, fetch: bool) {
+        if self.task.is_some() || self.ready {
+            return;
+        }
+        if KEY.is_none() {
+            ui.set_update_status("No publisher key in this build".into());
+            return;
+        }
+        let offer = if fetch {
+            self.offer.clone()
+        } else {
+            self.ready = false;
+            self.offer = None;
+            None
+        };
+        let preview = self.preview;
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.task = Some(rx);
+        self.checked = Some(Instant::now());
+        ui.set_update_status("Checking GitHub Releases…".into());
+        self.bytes.store(0, Ordering::Relaxed);
+        let progress = self.bytes.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(match offer {
+                Some(r) => download(r, progress),
+                None => check(preview),
+            });
+        });
+    }
+    pub fn finish(&self) -> Outcome<()> {
+        if !self.install || !self.ready {
+            return Ok(());
+        }
+        let r = self.offer.as_ref().ok_or("No release")?;
+        let app = std::env::current_exe().map_err(|_| "App path unavailable")?;
+        let backup = app.with_extension("previous");
+        let part = stage(r)?;
+        verify(&part, r)?;
+        if backup.exists() {
+            return Err("A previous recovery file still exists");
+        }
+        fs::rename(&app, &backup).map_err(|_| "Could not preserve current version")?;
+        if fs::rename(&part, &app).is_err() {
+            fs::rename(&backup, &app).map_err(|_| "Restore failed")?;
+            return Err("Could not replace app");
+        }
+        if verify(&app, r).is_err()
+            || !Command::new(&app)
+                .arg("--version")
+                .status()
+                .is_ok_and(|s| s.success())
+            || Command::new(&app).spawn().is_err()
+        {
+            fs::rename(&app, &part)
+                .and_then(|()| fs::rename(&backup, &app))
+                .map_err(|_| "Restore failed")?;
+            return Err("Update failed. Previous version restored.");
+        }
+        let _ = fs::remove_file(backup);
+        Ok(())
+    }
+}
+impl State {
+    pub(super) fn poll_updates(&mut self, ui: &Studio) {
+        if self.fixture {
+            return;
+        }
+        let u = &mut self.updates;
+        let Some(task) = &u.task else {
+            if KEY.is_some()
+                && u.mode > 0
+                && !u.ready
+                && self.playback.is_none()
+                && self.search.is_none()
+                && u.checked
+                    .is_none_or(|t| t.elapsed() > Duration::from_secs(86400))
+            {
+                u.begin(ui, false);
+            }
+            return;
+        };
+        let event = match task.try_recv() {
+            Ok(r) => r,
+            Err(mpsc::TryRecvError::Disconnected) => Err("Update worker stopped"),
+            Err(mpsc::TryRecvError::Empty) => {
+                if let Some(r) = &u.offer {
+                    ui.set_update_status(
+                        format!(
+                            "Downloading {}%",
+                            u.bytes.load(Ordering::Relaxed) * 100 / r.size
+                        )
+                        .into(),
+                    );
+                }
+                return;
+            }
+        };
+        u.task = None;
+        match event {
+            Ok(Event::Current) => ui.set_update_status("Up to date".into()),
+            Ok(Event::Available(r)) => {
+                ui.set_update_status(format!("Version {} available", r.version).into());
+                ui.set_release_notes(r.notes.as_str().into());
+                u.offer = Some(r);
+                if u.mode == 2 {
+                    u.begin(ui, true);
+                }
+            }
+            Ok(Event::Ready(r)) => {
+                ui.set_update_status(format!("{} verified • restart to apply", r.version).into());
+                u.offer = Some(r);
+                u.ready = true;
+            }
+            Err(e) => ui.set_update_status(e.into()),
+        }
+        ui.set_update_ready(u.ready);
+        ui.set_has_update(u.offer.is_some());
+    }
+}
