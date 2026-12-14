@@ -1,0 +1,64 @@
+{
+  "name": "Sondle candidate checks",
+  "on": {
+    "push": {
+      "branches": [
+        "sondle-upgrades"
+      ]
+    },
+    "workflow_dispatch": {}
+  },
+  "permissions": {
+    "contents": "read"
+  },
+  "jobs": {
+    "studio": {
+      "uses": "./.github/workflows/studio-prototype.yml"
+    },
+    "package": {
+      "needs": "studio",
+      "runs-on": "windows-2025",
+      "steps": [
+        {
+          "uses": "actions/checkout@v7",
+          "with": {
+            "persist-credentials": false
+          }
+        },
+        {
+          "uses": "actions/download-artifact@v8.0.2",
+          "with": {
+            "name": "veloce.exe"
+          }
+        },
+        {
+          "run": "node --experimental-sqlite --test cloud/test.mjs"
+        },
+        {
+          "run": "python -m unittest discover -s ci -p test_bundle.py"
+        },
+        {
+          "run": "./ci/package.ps1",
+          "env": {
+            "GH_TOKEN": "${{ github.token }}"
+          }
+        },
+        {
+          "run": "python -c \"import subprocess; subprocess.run(['./veloce.exe','studio-snapshots','native'],check=True,timeout=60)\"",
+          "env": {
+            "SLINT_BACKEND": "winit-software",
+            "SLINT_SCALE_FACTOR": "1"
+          }
+        },
+        {
+          "uses": "actions/upload-artifact@v7.0.2",
+          "with": {
+            "name": "Sondle-candidate",
+            "path": "dist/*\nnative/*.png",
+            "if-no-files-found": "error"
+          }
+        }
+      ]
+    }
+  }
+}
