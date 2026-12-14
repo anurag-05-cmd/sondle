@@ -62,7 +62,7 @@ test("isolation, stale writes, retries, tombstones, sessions and deletion",async
 });
 test("pagination, duplicate keys, SQL metacharacters, expiry",async()=>{
   const {token}=await login();
-  const changes=Array.from({length:16},(_,i)=>({base:0,key:"album:"+i,value:"O'Neil"}));
+  const changes=Array.from({length:16},(_,i)=>({base:0,key:"album:"+i,value:{title:"O'Neil",artist:"Name"}}));
   await call("sync",{cursor:0,changes:[changes[0],changes[0]]},token,400);
   await call("sync",{cursor:0,changes},token);
   const r=await call("sync",{cursor:0,changes:[{...changes[0],key:"artist:b"}]},token);

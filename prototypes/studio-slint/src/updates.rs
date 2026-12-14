@@ -15,7 +15,10 @@ use std::{
 };
 
 const REPO: &str = "anurag-05-cmd/sondle";
-const KEY: Option<&str> = option_env!("SONDLE_UPDATE_KEY");
+const KEY: Option<&str> = match option_env!("SONDLE_UPDATE_KEY") {
+    Some(k) if !k.is_empty() => Some(k),
+    _ => None,
+};
 const MAX: u64 = 96 * 1024 * 1024;
 type Outcome<T> = Result<T, &'static str>;
 #[derive(Clone)]

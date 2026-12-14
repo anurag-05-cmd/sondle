@@ -1,0 +1,592 @@
+use super::{
+    CollectionRef, Document, Duration, Entry, Instant, Item, MAX_LIKES, MAX_PLAYLIST_TRACKS,
+    MAX_PLAYLISTS, MAX_SAVED_COLLECTIONS, SavedList, State, Studio, catalog, from_json,
+    lyrics::client, mpsc,
+};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::io::Read;
+
+const SERVICE: Option<&str> = option_env!("SONDLE_SYNC_URL");
+type Result<T> = std::result::Result<T, &'static str>;
+type Rows = BTreeMap<String, Value>;
+
+fn call(route: &str, token: &str, body: Value) -> Result<Value> {
+    let base = SERVICE
+        .filter(|s| s.starts_with("https://") && !s.contains('@'))
+        .ok_or("Sync service is not configured")?;
+    let mut req = client()
+        .ok_or("No network")?
+        .post(format!("{base}/v1/{route}"))
+        .header("Content-Type", "application/json")
+        .body(body.to_string());
+    if !token.is_empty() {
+        req = req.bearer_auth(token);
+    }
+    let response = req.send().map_err(|_| "Offline")?;
+    let status = response.status();
+    let mut bytes = Vec::new();
+    response
+        .take(512 * 1024)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "Interrupted")?;
+    let row: Value = serde_json::from_slice(&bytes).map_err(|_| "Invalid response")?;
+    if !status.is_success() {
+        return Err(match row["error"].as_str() {
+            Some("authorization_pending") => "Pending",
+            Some("slow_down") => "Slow down",
+            _ if status.as_u16() == 401 => "Sign in again",
+            _ if status.as_u16() == 429 => "Rate limited",
+            _ if status.as_u16() == 413 => "Storage limit",
+            _ if status.is_server_error() => "Server unavailable",
+            _ => "Request rejected",
+        });
+    }
+    Ok(row)
+}
+fn fingerprint(v: &Value) -> String {
+    format!("{:x}", Sha256::digest(v.to_string().as_bytes()))
+}
+fn playlist_key(name: &str) -> String {
+    format!("list:{:x}", Sha256::digest(name.as_bytes()))
+}
+fn encode(item: &Item) -> Option<Value> {
+    let Entry::External(id) = &item.entry else {
+        return None;
+    };
+    Some(
+        json!({"id":id,"title":item.title,"artist":item.subtitle,"ms":item.duration_ms.unwrap_or(0)}),
+    )
+}
+fn decode(v: &Value) -> Option<Item> {
+    let mut item = from_json(v)?;
+    item.duration_ms = v["ms"].as_u64().filter(|x| (1..=86400000).contains(x));
+    Some(item)
+}
+fn records(v: &Value, history: bool) -> Result<Rows> {
+    let mut rows = Rows::new();
+    for (field, key) in [("likes", "like"), ("history", "history")] {
+        if key == "history" && !history {
+            continue;
+        }
+        for item in v[field]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .rev()
+            .filter_map(from_json)
+        {
+            if let Some(value) = encode(&item) {
+                rows.insert(
+                    format!("{key}:{}", value["id"].as_str().unwrap_or_default()),
+                    value,
+                );
+            }
+        }
+    }
+    for list in v["playlists"].as_array().into_iter().flatten() {
+        let Some(name) = list["name"].as_str() else {
+            continue;
+        };
+        let mut items = Vec::new();
+        for item in list["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(from_json)
+        {
+            if let Some(track) = encode(&item) {
+                items.push(track);
+            }
+            if items.len() > 256 {
+                return Err("Playlist exceeds cloud record limit");
+            }
+        }
+        let value = json!({"name":name,"items":items});
+        if value.to_string().len() > 16384 {
+            return Err("Playlist exceeds cloud record limit");
+        }
+        rows.insert(playlist_key(name), value);
+    }
+    for c in v["collections"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(CollectionRef::from_json)
+    {
+        if c.album || c.is_artist() {
+            let kind = if c.album { "album" } else { "artist" };
+            rows.insert(
+                format!("{kind}:{}", c.id),
+                json!({"title":c.title,"artist":c.artist}),
+            );
+        }
+    }
+    for id in v["hidden"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        rows.insert(format!("hidden:{id}"), json!(true));
+    }
+    if history && let Some(stats) = v["listening"].as_object() {
+        for (id, s) in stats {
+            rows.insert(format!("stats:{id}"), s.clone());
+        }
+    }
+    for key in ["volume", "autoplay"] {
+        rows.insert(format!("settings:{key}"), v[key].clone());
+    }
+    Ok(rows)
+}
+
+fn private(key: &str) -> bool {
+    key.starts_with("history:") || key.starts_with("stats:")
+}
+
+fn changes(mut rows: Rows, mirror: &Value, history: bool) -> Vec<Value> {
+    if let Some(values) = mirror.as_object() {
+        for (key, old) in values {
+            if !old[1].is_null() && (history || !private(key)) {
+                rows.entry(key.clone()).or_insert(Value::Null);
+            }
+        }
+    }
+    let mut size = 0;
+    rows.into_iter()
+        .filter_map(|(key, value)| {
+            let prior = &mirror[key.as_str()];
+            if prior[1].as_str() == Some(fingerprint(&value).as_str()) {
+                return None;
+            }
+            let base = prior[0].as_u64().unwrap_or(0);
+            Some(json!({"key":key,"value":value,"base":base}))
+        })
+        .take(16)
+        .take_while(|v| {
+            size += v.to_string().len() + 1;
+            size < 63000
+        })
+        .collect()
+}
+
+enum Reply {
+    Device(Value),
+    Session(Value),
+    Batch(Value),
+    Logout,
+    Deleted,
+    Exported,
+}
+#[derive(Default)]
+pub(super) struct Cloud {
+    token: String,
+    account: String,
+    device: String,
+    interval: u64,
+    expires: Option<Instant>,
+    job: Option<mpsc::Receiver<Result<Reply>>>,
+    due: Option<Instant>,
+    failures: u8,
+    pub history: bool,
+    pub metadata: Value,
+    revision: u64,
+    submitted: u64,
+}
+impl Cloud {
+    pub fn changed(&mut self) {
+        self.revision += 1;
+        if !self.token.is_empty() {
+            self.due = Some(Instant::now() + Duration::from_secs(15));
+        }
+    }
+    fn start(&mut self, task: impl FnOnce() -> Result<Reply> + Send + 'static) {
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.job = Some(rx);
+        self.submitted = self.revision;
+        self.due = None;
+        std::thread::spawn(move || {
+            let _ = tx.send(task());
+        });
+    }
+    fn remember(&mut self, key: &str, seq: u64, value: &Value) {
+        self.metadata["mirror"][key] = json!([
+            seq,
+            if value.is_null() {
+                None
+            } else {
+                Some(fingerprint(value))
+            }
+        ]);
+    }
+}
+
+impl State {
+    fn merge_cloud(&mut self, row: &Value) {
+        let Some((kind, id)) = row["key"].as_str().and_then(|s| s.split_once(':')) else {
+            return;
+        };
+        let v = &row["value"];
+        if !self.cloud.history && private(row["key"].as_str().unwrap_or_default()) {
+            return;
+        }
+        match kind {
+            "like" | "history" if catalog::valid_id(id) => {
+                let e = Entry::External(id.into());
+                if kind == "like" {
+                    if v.is_null() {
+                        self.likes.retain(|i| i.entry != e);
+                    } else if !self.likes.iter().any(|i| i.entry == e)
+                        && self.likes.len() < MAX_LIKES
+                        && let Some(i) = decode(v)
+                    {
+                        self.likes.push(i);
+                    }
+                } else {
+                    self.list.history.retain(|i| i.entry != e);
+                    if let Some(i) = decode(v) {
+                        self.list.history.push_front(i);
+                        self.list.history.truncate(crate::playlist::LIMIT);
+                    }
+                }
+            }
+            "list" => {
+                let key = format!("list:{id}");
+                let index = self
+                    .playlists
+                    .iter()
+                    .position(|l| playlist_key(&l.name) == key);
+                if v.is_null() {
+                    if let Some(n) = index {
+                        self.playlists.remove(n);
+                        self.detail = None;
+                    }
+                    return;
+                }
+                let Some(name) = v["name"].as_str().filter(|s| playlist_key(s) == key) else {
+                    return;
+                };
+                let items = v["items"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(decode)
+                    .take(MAX_PLAYLIST_TRACKS)
+                    .collect();
+                if let Some(n) = index {
+                    self.playlists[n].items = items;
+                } else if self.playlists.len() < MAX_PLAYLISTS {
+                    self.playlists.push(SavedList {
+                        name: name.into(),
+                        description: String::new(),
+                        cover: None,
+                        items,
+                    });
+                }
+            }
+            "album" | "artist" => {
+                self.saved_collections.retain(|r| r.id != id);
+                if self.saved_collections.len() < MAX_SAVED_COLLECTIONS
+                    && let Some(c) = CollectionRef::from_json(&json!({
+                    "id":id,"album":kind=="album","title":v["title"],"artist":v["artist"]}))
+                {
+                    self.saved_collections.push(c);
+                }
+            }
+            "stats" if catalog::valid_id(id) => {
+                if v.is_null() {
+                    self.taste.stats.remove(id);
+                } else if let Ok(stats) = serde_json::from_value(v.clone()) {
+                    self.taste.stats.insert(id.into(), stats);
+                }
+            }
+            "hidden" if catalog::valid_id(id) => {
+                if v == true {
+                    self.taste.hidden.insert(id.into());
+                } else {
+                    self.taste.hidden.remove(id);
+                }
+            }
+            "settings" if id == "volume" => {
+                if let Some(n) = v.as_f64() {
+                    self.volume = n.clamp(0., 1.) as f32;
+                }
+            }
+            "settings" if id == "autoplay" => {
+                if let Some(b) = v.as_bool() {
+                    self.autoplay = b;
+                }
+            }
+            _ => {}
+        }
+    }
+    pub(super) fn cloud_action(&mut self, ui: &Studio, action: i32) {
+        if self.cloud.job.is_some() || self.fixture {
+            return;
+        }
+        if self.library_blocked {
+            ui.set_cloud_status("Library is read-only".into());
+            return;
+        }
+        if action == 15 {
+            self.cloud.history = !self.cloud.history;
+            self.cloud.metadata["cursor"] = json!(0);
+            ui.set_sync_history(self.cloud.history);
+            self.save(ui);
+            return;
+        }
+        if action == 11 && self.save_library().is_err() {
+            ui.set_cloud_status("Could not save before syncing".into());
+            return;
+        }
+        let c = &mut self.cloud;
+        let token = c.token.clone();
+        let account = c.account.clone();
+        match action {
+            10 if token.is_empty() => {
+                c.device.clear();
+                ui.set_cloud_status("Requesting device code…".into());
+                c.start(|| call("login", "", json!({})).map(Reply::Device));
+            }
+            16 if !c.device.is_empty() => {
+                let code = c.device.clone();
+                c.start(move || call("login", "", json!({"code":code})).map(Reply::Session));
+            }
+            11 if !token.is_empty() => {
+                let Some(path) = self.library_path.clone() else {
+                    return;
+                };
+                let history = c.history;
+                ui.set_cloud_status("Syncing library…".into());
+                c.start(move || {
+                    if std::fs::metadata(&path).map_err(|_| "Storage error")?.len()
+                        > 4 * 1024 * 1024
+                    {
+                        return Err("Library exceeds local sync limit");
+                    }
+                    let doc = Document::Library
+                        .load(&path, false)
+                        .ok()
+                        .flatten()
+                        .ok_or("Storage error")?;
+                    let metadata = &doc["cloud"];
+                    let cursor = metadata["cursor"].as_u64().unwrap_or(0);
+                    let batch = changes(records(&doc, history)?, &metadata["mirror"], history);
+                    let sent = batch.len();
+                    drop(doc);
+                    let mut reply = call("sync", &token, json!({"cursor":cursor,"changes":batch}))?;
+                    reply["sent"] = json!(sent);
+                    Ok(Reply::Batch(reply))
+                });
+            }
+            12 if !token.is_empty() => {
+                c.start(move || call("logout", &token, json!({})).map(|_| Reply::Logout))
+            }
+            13 if !token.is_empty() => c.start(move || {
+                call("delete", &token, json!({"confirm":account})).map(|_| Reply::Deleted)
+            }),
+            14 if !token.is_empty() => {
+                let Some(path) = rfd::FileDialog::new()
+                    .set_file_name("Sondle-export.json")
+                    .save_file()
+                else {
+                    return;
+                };
+                c.start(move || {
+                    let mut cursor = 0;
+                    let mut rows = Vec::new();
+                    loop {
+                        let doc = call("sync", &token, json!({"cursor":cursor,"changes":[]}))?;
+                        let page = doc["page"].as_array().ok_or("Missing page")?;
+                        rows.extend(page.iter().cloned());
+                        if doc["more"] != true {
+                            break;
+                        }
+                        cursor = doc["cursor"]
+                            .as_u64()
+                            .filter(|v| *v > cursor)
+                            .ok_or("Invalid cursor")?;
+                    }
+                    let file = std::fs::File::create_new(path)
+                        .map_err(|_| "Choose a new export filename")?;
+                    serde_json::to_writer(file, &rows).map_err(|_| "Export failed")?;
+                    Ok(Reply::Exported)
+                });
+            }
+            _ => {}
+        }
+    }
+    pub(super) fn poll_cloud(&mut self, ui: &Studio) {
+        let c = &mut self.cloud;
+        let Some(rx) = &c.job else {
+            if c.due.is_some_and(|t| Instant::now() >= t) {
+                if !c.device.is_empty() {
+                    if c.expires.is_some_and(|t| Instant::now() >= t) {
+                        c.device.clear();
+                        c.due = None;
+                        ui.set_cloud_status("Code expired".into());
+                    } else {
+                        self.cloud_action(ui, 16);
+                    }
+                } else if !c.token.is_empty() && self.search.is_none() && self.remote_job.is_none()
+                {
+                    self.cloud_action(ui, 11);
+                }
+            }
+            return;
+        };
+        let answer = match rx.try_recv() {
+            Ok(r) => r,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(_) => Err("Sync worker stopped"),
+        };
+        c.job = None;
+        if answer.is_ok() {
+            c.failures = 0;
+        }
+        match answer {
+            Ok(Reply::Device(v)) => {
+                c.interval = v["interval"].as_u64().unwrap_or(5).clamp(5, 60);
+                c.device = v["code"].as_str().unwrap_or_default().into();
+                c.expires = Some(
+                    Instant::now()
+                        + Duration::from_secs(v["expires"].as_u64().unwrap_or(900).min(900)),
+                );
+                c.due = Some(Instant::now() + Duration::from_secs(c.interval));
+                ui.set_cloud_status(
+                    format!(
+                        "github.com/login/device   {}",
+                        v["display"].as_str().unwrap_or_default()
+                    )
+                    .into(),
+                );
+            }
+            Ok(Reply::Session(v)) => {
+                c.device.clear();
+                c.account = v["account"].as_str().unwrap_or_default().into();
+                if c.metadata["account"]
+                    .as_str()
+                    .is_some_and(|id| id != c.account)
+                {
+                    ui.set_cloud_status("This library is linked to a different account".into());
+                    return;
+                }
+                c.token = v["token"].as_str().unwrap_or_default().into();
+                c.metadata["account"] = json!(c.account);
+                ui.set_account_name(v["login"].as_str().unwrap_or_default().into());
+                c.due = Some(Instant::now());
+            }
+            Ok(Reply::Batch(v)) => {
+                if c.revision != c.submitted {
+                    c.due = Some(Instant::now() + Duration::from_secs(2));
+                    return;
+                }
+                let mut again = v["more"] == true || v["sent"].as_u64().unwrap_or(0) > 0;
+                let mut conflict = false;
+                if let Some(accepted) = v["accepted"].as_array() {
+                    conflict = accepted.iter().any(Value::is_null);
+                }
+                for row in v["page"].as_array().into_iter().flatten() {
+                    let Some(key) = row["key"].as_str() else {
+                        return;
+                    };
+                    let seq = row["seq"].as_u64().unwrap_or(0);
+                    if !self.cloud.history && private(key) {
+                        continue;
+                    }
+                    self.merge_cloud(row);
+                    self.cloud.remember(key, seq, &row["value"]);
+                }
+                self.cloud.metadata["cursor"] = v["cursor"].clone();
+                if conflict && v["more"] != true && v["page"].as_array().is_some_and(Vec::is_empty)
+                {
+                    again = false;
+                    ui.set_cloud_status("Conflict. Check library before retrying".into());
+                } else {
+                    ui.set_cloud_status(
+                        if again {
+                            "Syncing changes…"
+                        } else {
+                            "Library synced"
+                        }
+                        .into(),
+                    );
+                }
+                if self.save_library().is_err() {
+                    ui.set_cloud_status("Could not save sync state".into());
+                    return;
+                }
+                if again {
+                    self.cloud.due = Some(Instant::now() + Duration::from_millis(1200));
+                }
+                ui.set_volume(self.volume);
+                self.deferred_render = true;
+            }
+            Ok(result @ (Reply::Logout | Reply::Deleted)) => {
+                if matches!(result, Reply::Deleted) {
+                    c.metadata = Value::Null;
+                }
+                c.token.clear();
+                c.account.clear();
+                c.due = None;
+                ui.set_account_name("".into());
+                ui.set_cloud_status("Signed out".into());
+                self.save(ui);
+            }
+            Ok(Reply::Exported) => ui.set_cloud_status("Export saved".into()),
+            Err(msg @ ("Pending" | "Slow down")) => {
+                if msg == "Slow down" {
+                    c.interval += 5;
+                }
+                c.due = Some(Instant::now() + Duration::from_secs(c.interval));
+            }
+            Err(e) => {
+                if e == "Sign in again" {
+                    c.token.clear();
+                    c.device.clear();
+                    ui.set_account_name("".into());
+                }
+                if matches!(
+                    e,
+                    "Rate limited" | "Offline" | "Interrupted" | "Server unavailable"
+                ) && !c.token.is_empty()
+                {
+                    c.failures = (c.failures + 1).min(8);
+                    c.due = Some(
+                        Instant::now()
+                            + Duration::from_secs(if e == "Rate limited" {
+                                65
+                            } else {
+                                5 << c.failures
+                            }),
+                    );
+                }
+                ui.set_cloud_status(e.into());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn incremental_diff_handles_opt_out_and_delete() {
+        let mirror = json!({"settings:volume":[1,fingerprint(&json!(0.5))],"like:AAAAAAAAAAA":[2,"old"],"history:BBBBBBBBBBB":[3,"old"]});
+        let rows = Rows::from([("settings:volume".into(), json!(0.5))]);
+        assert_eq!(
+            changes(rows.clone(), &mirror, false),
+            vec![json!({"key":"like:AAAAAAAAAAA","base":2,"value":null})]
+        );
+        assert_eq!(changes(rows, &mirror, true).len(), 2);
+    }
+    #[test]
+    fn excludes_urls_and_local_files() {
+        let doc = json!({"likes":[{"id":"AAAAAAAAAAA","title":"Song","artist":"Artist","artwork":"https://example.org/private"},{"path":"C:/local"}],"history":[{"id":"BBBBBBBBBBB","title":"Other"}],"autoplay":true,"volume":0.5});
+        let rows = records(&doc, false).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert!(!format!("{rows:?}").contains("private"));
+    }
+}

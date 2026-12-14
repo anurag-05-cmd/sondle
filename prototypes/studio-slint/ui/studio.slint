@@ -334,6 +334,10 @@ export component Studio inherits Window {
     in property <string> lyric-status: "Choose a song first";
     callback lyric-action(int);
     callback preferences(int);
+    in property <string> account-name;
+    in property <string> cloud-status: "Sign in with GitHub to sync online library metadata";
+    in property <bool> sync-history;
+    in-out property <bool> confirm-deletion;
     in-out property <bool> settings-open;
     in property <int> update-mode;
     in property <bool> preview-channel;
@@ -803,7 +807,7 @@ export component Studio inherits Window {
     }
     if root.settings-open: Rectangle {
         width: parent.width; height: parent.height; background: #00000088;
-        TouchArea { clicked => { root.settings-open = false; } }
+        TouchArea { clicked => { root.settings-open = false; root.confirm-deletion = false; } }
         Rectangle {
             width: min(570px * Theme.ui-scale, parent.width - 32px); height: min(parent.height - 32px, 620px * Theme.ui-scale);
             x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
@@ -820,7 +824,22 @@ export component Studio inherits Window {
                 Nav { y: 72px; x: parent.width/2; width: parent.width/2; glyph: @image-url("assets/panel.svg"); label: root.preview-channel ? "Prereleases" : "Stable only"; clicked => { root.preferences(3); } }
                 Primary { y: 130px; width: 214px; glyph: @image-url("assets/down.svg"); label: root.update-ready ? "Restart and install" : root.has-update ? "Download update" : "Check for updates"; clicked => { root.preferences(root.has-update ? 1 : 0); } }
                 if root.can-hide: Nav { y: 192px; width: parent.width; glyph: @image-url("assets/disc.svg"); label: root.hidden-track ? "Include this track in mixes" : "Hide this track from mixes"; clicked => { root.preferences(4); } }
-                Label { y: 470px; width: parent.width; height: 350px; wrap: word-wrap; vertical-alignment: top; font-size: 14px; text: root.release-notes; }
+                Kicker { y: 246px; height: 22px; text: root.account-name == "" ? "OPTIONAL CLOUD BACKUP" : "GITHUB  /  " + root.account-name; }
+                Label { y: 273px; width: parent.width; height: 44px; font-size: 15px; wrap: word-wrap; text: root.cloud-status; color: Theme.accent; }
+                if root.account-name == "": Primary { y: 330px; width: 220px; label: "Sign in with GitHub"; glyph: @image-url("assets/forward.svg"); clicked => { root.preferences(10); } }
+                if root.account-name != "": Rectangle {
+                    y: 326px; width: parent.width; height: 105px;
+                    for option[i] in ["Sync now","Export","Sign out",root.confirm-deletion ? "Confirm deletion" : "Delete account"]: Nav {
+                        x: mod(i,2)*parent.width/2; y: floor(i/2.0)*48px; width: parent.width/2; label: option;
+                        glyph: i == 3 ? @image-url("assets/trash.svg") : @image-url("assets/forward.svg");
+                        clicked => {
+                            if i == 3 && !root.confirm-deletion { root.confirm-deletion = true; }
+                            else { root.confirm-deletion = false; root.preferences(i == 0 ? 11 : i == 1 ? 14 : i == 2 ? 12 : 13); }
+                        }
+                    }
+                }
+                Nav { y: 430px; width: parent.width; glyph: @image-url("assets/history.svg"); active: root.sync-history; label: root.sync-history ? "History & statistics sync on" : "History & statistics sync off"; clicked => { root.preferences(15); } }
+                Label { y: 485px; width: parent.width; height: 350px; wrap: word-wrap; vertical-alignment: top; font-size: 14px; text: root.release-notes; }
             }
         }
     }

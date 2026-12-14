@@ -1,5 +1,8 @@
 // Production adapter for the exact approved Studio component.
 // No second playback engine, no network requests on the UI thread.
+mod cloud {
+    include!("cloud.rs");
+}
 mod updates {
     include!("updates.rs");
 }
@@ -180,6 +183,7 @@ fn read_items(v: &serde_json::Value, cap: usize) -> Vec<Item> {
 }
 
 struct State {
+    cloud: cloud::Cloud,
     updates: updates::Updates,
     taste: mixes::Taste,
     lyrics: lyrics::Panel,
@@ -246,6 +250,7 @@ impl State {
                 .map(|p| PathBuf::from(p).join("Sondle").join("library.json"))
         };
         let mut state = Self {
+            cloud: cloud::Cloud::default(),
             updates: updates::Updates::default(),
             taste: mixes::Taste::default(),
             lyrics: lyrics::Panel::default(),
@@ -339,6 +344,8 @@ impl State {
             .collect();
         self.updates.mode = v["update_mode"].as_u64().unwrap_or(1).min(2) as u8;
         self.updates.preview = v["preview"].as_bool().unwrap_or(false);
+        self.cloud.metadata = v["cloud"].clone();
+        self.cloud.history = v["sync_history"].as_bool().unwrap_or(false);
         self.likes = read_items(&v["likes"], MAX_LIKES);
         self.list.history = read_items(&v["history"], crate::playlist::LIMIT).into();
         self.saved_collections = v["collections"]
@@ -407,6 +414,7 @@ impl State {
             "ui_zoom": self.ui_zoom,
             "autoplay": self.autoplay,
             "update_mode":self.updates.mode,"preview":self.updates.preview,
+            "cloud":self.cloud.metadata,"sync_history":self.cloud.history,
             "recent_searches": self.recent_searches,
             "listening":self.taste.stats,"hidden":self.taste.hidden,
         });
@@ -543,6 +551,7 @@ impl State {
     }
 
     fn save(&mut self, ui: &Studio) {
+        self.cloud.changed();
         if self.save_library().is_err() {
             self.notice(
                 ui,
@@ -1678,6 +1687,7 @@ impl State {
             },
             |item| self.row(item, 256),
         );
+        ui.set_sync_history(self.cloud.history);
         ui.set_update_mode(i32::from(self.updates.mode));
         ui.set_preview_channel(self.updates.preview);
         ui.set_can_hide(matches!(
@@ -2224,6 +2234,7 @@ impl State {
         }
         self.tick_lyrics(ui);
         self.poll_updates(ui);
+        self.poll_cloud(ui);
         dirty |= self.poll_cover(ui);
         dirty |= self.poll_remote(ui);
         if !self.fixture {
@@ -2274,6 +2285,10 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
         }};
     }
     action!(on_preferences, |s, w, action| {
+        if action >= 10 {
+            s.cloud_action(&w, action);
+            return;
+        }
         match action {
             0 => s.updates.begin(&w, false),
             1 if s.updates.ready() => {
@@ -2821,6 +2836,7 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
         let state = state.clone();
         ui.on_volume_changed(move |value| {
             let mut s = state.borrow_mut();
+            s.cloud.changed();
             s.volume = value.clamp(0.0, 1.0);
             if let Some(playback) = &s.playback {
                 playback.set_volume(s.volume);

@@ -19,11 +19,12 @@ export function valid({key, base, value}) {
   if (value === null) return true;
   const [kind, name] = key.split(":");
   switch (kind) {
-    case "like": case "history": case "hidden": return track(value) && value.id === name;
+    case "hidden": return id(name) && value === true;
+    case "like": case "history": return track(value) && value.id === name;
     case "list": return text(value.name) && Array.isArray(value.items) &&
       value.items.every(track) && Object.keys(value).length === 2;
     case "stats": return id(name) && Array.isArray(value) && value.length === 4 && value.every(number);
-    case "album": case "artist": return text(value);
+    case "album": case "artist": return text(value.title) && text(value.artist) && Object.keys(value).length === 2;
     case "settings": return (["autoplay","shuffle","personalise"].includes(name) && typeof value === "boolean") ||
       (["language","region"].includes(name) && text(value)) ||
       (name === "volume" && Number.isFinite(value) && value >= 0 && value <= 1);
