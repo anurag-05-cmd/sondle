@@ -1,0 +1,20 @@
+name = "sondle-sync"
+main = "worker.mjs"
+compatibility_date = "2026-10-01"
+workers_dev = true
+preview_urls = false
+
+[[d1_databases]]
+binding = "DB"
+database_name = "sondle"
+database_id = "REPLACE_WITH_D1_ID"
+
+[[ratelimits]]
+name = "LIMIT"
+namespace_id = "1021"
+simple = { limit = 60, period = 60 }
+
+[[ratelimits]]
+name = "LOGIN"
+namespace_id = "1022"
+simple = { limit = 12, period = 60 }
