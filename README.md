@@ -2,17 +2,19 @@
 
 A native Rust music player for Windows 10 and 11 (x64).
 
-**[Download Sondle for Windows (.exe)](https://github.com/anurag-05-cmd/sondle/releases/download/windows-0.1.0-preview.4/Sondle-Setup-x64.exe)**
+**[Download Sondle for Windows (.exe)](https://github.com/anurag-05-cmd/sondle/releases/download/windows-0.1.0-preview.5/Sondle-Setup-x64.exe)**
 
-[Portable ZIP](https://github.com/anurag-05-cmd/sondle/releases/download/windows-0.1.0-preview.4/Sondle-Portable-x64.zip) · [Release notes and checksums](https://github.com/anurag-05-cmd/sondle/releases/tag/windows-0.1.0-preview.4) · [All releases](https://github.com/anurag-05-cmd/sondle/releases)
+[Portable ZIP](https://github.com/anurag-05-cmd/sondle/releases/download/windows-0.1.0-preview.5/Sondle-Portable-x64.zip) · [Release notes and checksums](https://github.com/anurag-05-cmd/sondle/releases/tag/windows-0.1.0-preview.5) · [All releases](https://github.com/anurag-05-cmd/sondle/releases)
 
 Close Sondle first if it is already running. Run **Sondle-Setup-x64.exe** to install the app for your Windows account. The installer includes yt-dlp and QuickJS. No GitHub account, Rust or Python installation is needed.
 
-Preview 4 adds support for duets indexed under the lead singer. It includes the faster playback path and timed caption fallback from Preview 3. For the portable edition, extract the full ZIP, including the **_internal** folder, into a new directory. Both editions keep your existing library.
+Preview 5 expands song search, retries temporary connection failures and separates paired lyrics. For portable use, extract the full ZIP, including the **_internal** folder, into a new directory. Both editions keep your existing library.
 
-**0.1.0 Preview 4** is unsigned. Windows may display a publisher warning. Keep security protections enabled. Cloud sync and automatic updates are disabled in this build.
+**Updating from Preview 4 or earlier** requires the installer or full ZIP once. Preview 5 can check for future signed player updates under **Settings → Software updates**. New users need the full package. The individual sondle.exe release asset is only for the updater.
 
-[Desktop source](https://github.com/anurag-05-cmd/sondle/tree/8a15c90562549a83429361f251d571b766b3e874bebe924e9e9dfcf3ac57e0f4) · [Windows validation](https://github.com/anurag-05-cmd/sondle/actions/runs/49508207958) · [How previews are published](docs/PREVIEW.md)
+**0.1.0 Preview 5** has a signed update manifest. The installer has no Windows Authenticode signature. Windows may display a publisher warning. Keep security protections enabled. Cloud sync remains disabled.
+
+[Desktop source](https://github.com/anurag-05-cmd/sondle/tree/4536fda9b8187d6f75697d31708a94a889fab3d690db38ef41f49860a2b282b6) · [Windows validation](https://github.com/anurag-05-cmd/sondle/actions/runs/49517833747) · [How previews are published](docs/PREVIEW.md)
 
 ## Developer notes
 
