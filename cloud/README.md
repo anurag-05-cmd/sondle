@@ -40,21 +40,9 @@ Do not log requests, authorization headers, OAuth responses or user records.
 
 ## Deployment
 
-1. In GitHub developer settings register a dedicated OAuth app, enable device
-   flow, and record the **client ID**. Do not ship an OAuth client secret.
-2. From this directory run the offline tests and authenticate Wrangler in
-   the intended free account. Use a reviewed Wrangler 4 installation.
-3. Run `wrangler d1 create sondle`. Copy the returned database ID into a
-   local copy of wrangler.toml. Check account and database names before applying.
-4. Run `wrangler d1 migrations apply sondle --local` and exercise the API
-   against `wrangler dev`. Set CLIENT_ID in a local ignored .dev.vars file.
-5. After approval run `wrangler d1 migrations apply sondle --remote`,
-   `wrangler secret put CLIENT_ID` and `wrangler deploy`. Never put a
-   Cloudflare API token into the player or repository.
-6. Set the repository variable SONDLE_SYNC_URL to the HTTPS origin with no
-   trailing slash. Rebuild. Check two test profiles and two distinct GitHub
-   accounts before inviting real users. Verify logout and deletion with
-   disposable data only. Publish the privacy notice before rollout.
+Use the [production deployment instructions on main](https://github.com/anurag-05-cmd/sondle/tree/main/cloud).
+Preview 6 and later fetch signed service metadata on sign-in. The public player
+does not need rebuilding to enable backup. Keep staging overrides out of releases.
 
 ## API v1
 

@@ -219,6 +219,9 @@ impl Cloud {
             seq,
             if value.is_null() {
                 None
+            } else if key == "settings:volume" {
+                // Compare the value in the same representation as the saved f32.
+                value.as_f64().map(|n| fingerprint(&json!(n as f32)))
             } else {
                 Some(fingerprint(value))
             }
@@ -611,6 +614,21 @@ mod tests {
             vec![json!({"key":"like:AAAAAAAAAAA","base":2,"value":null})]
         );
         assert_eq!(changes(rows, &mirror, true).len(), 2);
+    }
+    #[test]
+    fn unchanged_volume_settles_after_json_round_trip() {
+        let key = "settings:volume";
+        for (wire, stored) in [(json!(0), 0.0_f32), (json!(1), 1.0), (json!(0.375), 0.375)] {
+            let mut cloud = Cloud::default();
+            cloud.remember(key, 12, &wire);
+            let rows = Rows::from([(key.into(), json!(stored))]);
+            assert!(changes(rows, &cloud.metadata["mirror"], false).is_empty());
+            let edited = Rows::from([(key.into(), json!(0.25))]);
+            assert_eq!(
+                changes(edited, &cloud.metadata["mirror"], false),
+                vec![json!({"key":key,"base":12,"value":0.25})]
+            );
+        }
     }
     #[test]
     fn excludes_urls_and_local_files() {
