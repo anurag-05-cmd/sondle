@@ -23,15 +23,7 @@ if(process.argv.includes("--live")){
     return response.json();
   }
   await request("sync",401);
-  const result=await request("login",200).catch(async error=>{
-    // The device-flow client ID is public. Discard any resulting codes.
-    const direct=await fetch("https://github.com/login/device/code",{method:"POST",redirect:"error",
-      headers:{Accept:"application/json","User-Agent":"Sondle"},
-      body:new URLSearchParams({client_id:"Ov23linflgFPbZuocmiF"}),signal:AbortSignal.timeout(15000)});
-    const meta=await direct.json().catch(()=>null);
-    console.log("Direct GitHub device request",direct.status,meta?.device_code?"available":"unavailable");
-    throw error;
-  });
+  const result=await request("login",200);
   assert.ok(typeof result.code==="string" && result.code.length>=20 && typeof result.display==="string" && result.expires>0);
   console.log("Anonymous sync refused and GitHub device flow available. Discarded unclaimed code.");
 }
