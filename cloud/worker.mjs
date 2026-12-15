@@ -110,7 +110,7 @@ async function handle(request, env) {
   // Preserve the floating-point representation hashed by Preview 6 at both volume endpoints.
   for (const row of page) {
     if (row.key === "settings:volume" && (row.value === 0 || row.value === 1)) {
-      row.value = JSON.rawJSON(row.value.toFixed(1));
+      if ("rawJSON" in JSON && typeof JSON.rawJSON === "function") row.value = JSON.rawJSON(row.value.toFixed(1));
     }
   }
   return json({page,more:rows.length>16,cursor:page.at(-1)?.seq ?? cursor,
