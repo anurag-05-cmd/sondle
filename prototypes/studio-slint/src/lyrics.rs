@@ -66,7 +66,9 @@ fn lookup(item: Item, album: String, duration: u64, cancelled: &AtomicBool) -> L
     if cancelled.load(Ordering::Acquire) {
         return Err("Lookup cancelled");
     }
-    let result = lrclib(&item, &album, duration);
+    let result = recording_lookup(&item, &album, cancelled, |candidate| {
+        lrclib(candidate, &album, duration)
+    });
     with_captions(result, &item.entry, cancelled, |id| {
         captions::lookup(id, duration, cancelled)
     })
@@ -88,6 +90,36 @@ fn with_captions(
         return fetch(id);
     }
     primary
+}
+
+const NO_RECORDING: &str = "No exact LRCLIB match";
+
+// Catalog song credits are joined with ", ". Some provider records index
+// only the lead performer. Never relax the album, version or duration checks.
+fn recording_lookup(
+    item: &Item,
+    album: &str,
+    cancelled: &AtomicBool,
+    mut get: impl FnMut(&Item) -> Lookup,
+) -> Lookup {
+    let first = get(item);
+    if !matches!(first, Err(NO_RECORDING))
+        || cancelled.load(Ordering::Acquire)
+        || !matches!(item.entry, Entry::External(_))
+        || album.trim().is_empty()
+        || matches(album, "Unknown")
+    {
+        return first;
+    }
+    let Some((lead, others)) = item.subtitle.split_once(", ") else {
+        return first;
+    };
+    if lead.trim().is_empty() || others.trim().is_empty() {
+        return first;
+    }
+    let mut candidate = item.clone();
+    candidate.subtitle = lead.trim().into();
+    get(&candidate)
 }
 
 fn lrclib(item: &Item, album: &str, duration: u64) -> Lookup {
@@ -136,15 +168,17 @@ fn lrclib(item: &Item, album: &str, duration: u64) -> Lookup {
             .or_else(|| Instant::now().checked_add(Duration::from_secs(86400)));
         return Err("LRCLIB busy. Try later.");
     }
-    let missing = "No exact LRCLIB match";
+    if response.status().as_u16() == 404 {
+        return Err(NO_RECORDING);
+    }
     if !response.status().is_success() {
-        return Err(missing);
+        return Err("LRCLIB unavailable");
     }
     parse_lrclib(&read(response)?, item, album, duration)
 }
 
 fn parse_lrclib(body: &str, item: &Item, album: &str, duration: u64) -> Lookup {
-    let missing = "No exact LRCLIB match";
+    let missing = NO_RECORDING;
     let v: serde_json::Value = serde_json::from_str(body).map_err(|_| missing)?;
     if !matches(&item.title, v["trackName"].as_str().unwrap_or_default())
         || !matches(&item.subtitle, v["artistName"].as_str().unwrap_or_default())
@@ -360,6 +394,65 @@ mod lookup_tests {
         assert!(parse_lrclib(body, &item, "Album", 110000).is_err());
         item.title.push_str(" (Live)");
         assert!(parse_lrclib(body, &item, "Album", 122000).is_err());
+    }
+
+    #[test]
+    fn duet_can_match_a_lead_credit_on_the_same_album_only() {
+        let mut item = Item::from(Entry::External("aaaaaaaaaaa".into()));
+        item.title = "Song".into();
+        item.subtitle = "Lead, Second".into();
+        let body = r#"{"trackName":"Song","artistName":"Lead","albumName":"Record","duration":299,"syncedLyrics":"[00:01.00]Line"}"#;
+        let stop = AtomicBool::new(false);
+        let mut calls = Vec::new();
+        let result = recording_lookup(&item, "Record", &stop, |candidate| {
+            calls.push(candidate.subtitle.to_string());
+            parse_lrclib(body, candidate, "Record", 300000)
+        });
+        assert!(result.unwrap().0.synced);
+        assert_eq!(calls, ["Lead, Second", "Lead"]);
+        for album in ["", "Unknown", "Another"] {
+            assert!(
+                recording_lookup(&item, album, &stop, |c| {
+                    parse_lrclib(body, c, album, 300000)
+                })
+                .is_err()
+            );
+        }
+        for bad in [
+            body.replace("Song", "Song (Live)"),
+            body.replace("299", "294"),
+            body.replace("Lead", "Second"),
+        ] {
+            assert!(
+                recording_lookup(&item, "Record", &stop, |c| {
+                    parse_lrclib(&bad, c, "Record", 300000)
+                })
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn credit_retry_skips_throttling_cancellation_and_success() {
+        let mut item = Item::from(Entry::External("aaaaaaaaaaa".into()));
+        item.subtitle = "Lead, Second".into();
+        for status in [
+            Ok(()),
+            Err("LRCLIB busy"),
+            Err("Timeout"),
+            Err(NO_RECORDING),
+        ] {
+            let stop = AtomicBool::new(false);
+            let mut calls = 0;
+            let _ = recording_lookup(&item, "Record", &stop, |_| {
+                calls += 1;
+                if status == Err(NO_RECORDING) {
+                    stop.store(true, Ordering::Release);
+                }
+                status.map(|()| (Timeline::parse("Line"), "LRCLIB"))
+            });
+            assert_eq!(calls, 1);
+        }
     }
 
     #[test]
