@@ -1,0 +1,11 @@
+{
+  "tag": "windows-0.1.0-preview.1",
+  "run": 49378772771,
+  "commit": "bcb509bf6cef332551021a23785171c17208650c3b7c8a96b08aa2beddca0164",
+  "artifact": 16803387821,
+  "archive_sha256": "c14755980f4cedc76977b45d87d664620dcc77dcd1178bcf81383200b067f999",
+  "files": {
+    "Sondle-Setup-x64.exe": "802472d4e09819c27858d870bfdb18b2c42a547b44a038e0598f75b83e0c5ede",
+    "Sondle-Portable-x64.zip": "69dd7e830e45ab83cf79e6fef6dd267a7b16c309606109533296a7b091c8d57d"
+  }
+}
