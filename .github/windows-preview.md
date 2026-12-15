@@ -1,26 +1,28 @@
-## Sondle for Windows 10 and 11 x64
+## Sondle for Windows · Preview 6
 
-**[Download the Windows installer](https://github.com/anurag-05-cmd/sondle/releases/download/windows-0.1.0-preview.5/Sondle-Setup-x64.exe)** | [Portable ZIP](https://github.com/anurag-05-cmd/sondle/releases/download/windows-0.1.0-preview.5/Sondle-Portable-x64.zip)
+### Changelog
 
-Close Sondle and run **Sondle-Setup-x64.exe** over your existing installation. Your local library and preferences stay in place. For a portable copy, extract the **entire ZIP**, including the **_internal** folder, into a new directory. Open **sondle.exe**. No separate Python or Rust installation is needed.
+- Install this update from Preview 5 in Settings → Check for updates → Download update → Restart and install.
+- Sondle now has its own Windows file and shortcut icon.
+- Open Playlists → Import playlist for a public YouTube link, Spotify playlist JSON or YouTube Takeout CSV. Review the match count before saving.
+- Home uses recent searches, listening and playlists to suggest mixes and catalogue albums.
+- Optional cloud backup uses GitHub sign-in. History sharing starts off.
 
-### Search and playback
+### Technical details
 
-Songs that are missing from the music catalogue can now appear from YouTube video search. Try a title and artist together. For example, search for **Wishes by Talwiinder**. Matching recordings rank above covers. A temporary connection refusal or 502–504 response before playback can retry once. Sign-in requirements, rate limits and access restrictions still apply.
+The player embeds ten icon sizes. A bounded importer matches recordings by title and artist. Search matches are local and count less than listening. Home reuses cached albums at startup. Ed25519 authenticates both the player and the cloud address. Sync sends metadata changes to a Cloudflare Worker and D1.
 
-### Lyrics
+### Downloads and compatibility
 
-Open the wave icon and choose **Look up**. Sondle checks LRCLIB first, then YouTube captions for a matching video if needed. Paired lines, including the bilingual format used on **Despacito**, now start with one text. Switch with **Show English** or **Show alternate** and **Show original**. **Find English** looks for an English caption track on the same recording. Availability depends on the provider. Local LRC files work offline.
+**[Windows installer](https://github.com/anurag-05-cmd/sondle/releases/download/windows-0.1.0-preview.6/Sondle-Setup-x64.exe)** · [Portable ZIP](https://github.com/anurag-05-cmd/sondle/releases/download/windows-0.1.0-preview.6/Sondle-Portable-x64.zip)
 
-### Signed player updates
+Windows 10/11 x64. New users and Preview 4 or earlier need the full package. Close the player before running Setup. For portable use extract the complete ZIP including the **_internal** folder. The standalone sondle.exe is the update payload and needs the other package files. The installer has no Windows Authenticode signature. Keep security protections enabled.
 
-Upgrade manually once from Preview 4 or earlier. Future compatible player updates appear under **Settings → Software updates**. Select **Check for updates**, then **Download update** and **Restart and install**. Choose automatic checks, automatic downloads or manual checks, and switch between prereleases and stable releases. The player verifies an Ed25519 signature and SHA-256 before replacing itself. Runtime changes still require a complete package.
+### Limits
 
-### Verification and limits
+Playlist import is a one-time copy. Direct Spotify links and linked music accounts are unavailable. Private or unmatched tracks may be missing. Check the imported list before relying on it. Cloud backup is experimental and limited to 256 tracks or 16 KiB per playlist, whichever comes first. Keep a local backup. [Cloud privacy and limits](https://github.com/anurag-05-cmd/sondle/blob/main/docs/SYNC.md)
 
-The installer does not carry a Windows Authenticode signature. Windows may show a publisher warning. Keep security protections enabled. SHA256SUMS covers both packages and both updater assets. The standalone sondle.exe is for the updater and requires the rest of the package. Cloud accounts remain disabled.
-
-[Windows checks](https://github.com/anurag-05-cmd/sondle/actions/runs/49517833747) | [Player source](https://github.com/anurag-05-cmd/sondle/tree/4536fda9b8187d6f75697d31708a94a889fab3d690db38ef41f49860a2b282b6)
+[Windows checks](https://github.com/anurag-05-cmd/sondle/actions/runs/49531299663) · [Player source](https://github.com/anurag-05-cmd/sondle/tree/c0821dbd068ce32f9a4757fda63d7835473e0e094cf7594f6785ef07fbaa19a8)
 
 ### Included tools and source
 
