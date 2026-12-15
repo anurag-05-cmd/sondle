@@ -10,7 +10,7 @@ import zipfile
 from desktop_release import ROOT, STUDIO, check_gui_subsystem, digest
 
 PINS = {
-    "yt-dlp.exe": "ac8abef21e2c2a6a341cff7969b05497aad40390b22beb5ab1bd1cdcf8792df5",
+    "yt-dlp.exe": "4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6",
     "qjs.exe": "ff03398d74ea6e6bd3a8e58058f7003225abcac229d7d57775b7aaae812a49c7",
 }
 NOTICES = ("QuickJS-LICENSE.txt", "yt-dlp-THIRD_PARTY_LICENSES.txt", "GPL-3.0.txt")

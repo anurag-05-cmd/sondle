@@ -61,11 +61,13 @@ fn main() {
     let pipe = args
         .windows(2)
         .any(|pair| pair[0] == "-o" && pair[1] == "-");
-    assert!(
-        args.windows(2)
-            .any(|pair| pair[0] == "-f"
-                && pair[1] == if pipe { "140[protocol=https]" } else { "140" })
-    );
+    assert!(args.windows(2).any(|pair| pair[0] == "-f"
+        && pair[1]
+            == if pipe {
+                "140[protocol=https]/ba[ext=m4a][acodec=mp4a.40.2][protocol=https]"
+            } else {
+                "140"
+            }));
     assert!(
         args.windows(2)
             .any(|pair| pair[0] == "--js-runtimes" && pair[1].starts_with("quickjs"))
@@ -81,6 +83,10 @@ fn main() {
             args.windows(2)
                 .any(|pair| pair[0] == "--retries" && pair[1] == "0")
         );
+        if id == "VVVVVVVVVVV" {
+            eprintln!("ERROR: Sign in to confirm you are not a bot private-fixture");
+            std::process::exit(1);
+        }
         if id == "BBBBBBBBBBB" {
             eprintln!("ERROR: HTTP Error 403: Forbidden private-fixture");
             std::process::exit(1);
@@ -91,8 +97,9 @@ fn main() {
         } else {
             std::env::var("VELOCE_TEST_PIPE_DURATION").unwrap()
         };
+        let fid = if id == "WWWWWWWWWWW" { "140-0" } else { "140" };
         eprintln!(
-            r#"VELOCE_META={{"format_id":"140","ext":"m4a","acodec":"mp4a.40.2","vcodec":"none","duration":{duration}}}"#
+            r#"VELOCE_META={{"format_id":"{fid}","ext":"m4a","acodec":"mp4a.40.2","vcodec":"none","duration":{duration}}}"#
         );
         if id == "RRRRRRRRRRR" {
             eprintln!(

@@ -49,6 +49,29 @@ use veloce::providers::catalog::{self, CollectionRef, Song};
 
 slint::include_modules!();
 
+fn playback_message(reason: &str) -> &str {
+    match reason {
+        "ResolverMissing" => "Missing yt-dlp. Reinstall Sondle.",
+        "ResolverTimeout" | "ResolverTransferTimeout" | "MediaPipeIdleTimeout" => {
+            "Audio provider timed out"
+        }
+        "HttpForbidden" | "HttpUnauthorized" => "Provider denied access",
+        "BotVerificationRequired" => "YouTube requires verification",
+        "LoginRequired" => "YouTube requires sign-in",
+        "AgeVerificationRequired" => "Age verification required",
+        "Unplayable" => "Recording unavailable on YouTube",
+        "NoDirectAudio" => "No compatible AAC stream",
+        "Network" | "TransientNetwork" => "Cannot reach the audio provider",
+        "RateLimited" => "Provider rate limit reached. Try later.",
+        "ResolverConnectionLost" => "Connection lost",
+        "ResolverTransferIncomplete" => "Audio transfer incomplete",
+        "ResolverProcessControl" => "Windows could not start the audio helper",
+        "ResolverFailed" | "InvalidResponse" => "Could not resolve this recording",
+        other if other.starts_with("ResolverExited(") => "Audio helper exited before playback",
+        _ => reason,
+    }
+}
+
 const MAX_LIKES: usize = 10_000;
 const MAX_PLAYLIST_TRACKS: usize = crate::playlist::QUEUE_LIMIT;
 const DRAWER_PAGE: usize = 32;
@@ -2072,17 +2095,7 @@ impl State {
             Some(PlaybackPhase::Recovering) => "Recovering connection",
             Some(PlaybackPhase::Stopping) => "Stopping",
             Some(PlaybackPhase::Finished) => "Session ended",
-            Some(PlaybackPhase::Failed(reason)) => match reason.as_str() {
-                "ResolverMissing" => "Install yt-dlp or open a local file",
-                "ResolverTimeout" => "Audio provider timed out",
-                "HttpForbidden" | "HttpUnauthorized" | "LoginRequired" => {
-                    "Access denied by provider"
-                }
-                "RateLimited" => "Provider rate limit reached",
-                "ResolverConnectionLost" => "Connection lost",
-                "ResolverTransferIncomplete" => "Audio transfer incomplete",
-                _ => reason,
-            },
+            Some(PlaybackPhase::Failed(reason)) => playback_message(reason),
             None if self.playback.is_some() => "Opening audio",
             None if self.list.current.is_some() => "Ready · paused",
             None => "Ready",
@@ -2141,7 +2154,7 @@ impl State {
                 .is_none_or(|old| !std::sync::Arc::ptr_eq(&old.list, &snapshot.list));
             dirty |= changed && !same_list(&self.list, &snapshot.list);
             if snapshot.skipped > self.snapshot.as_ref().map_or(0, |s| s.skipped) {
-                ui.set_notice("Track unavailable · playing next".into());
+                ui.set_notice("Could not play this recording · trying next".into());
                 self.notice_until = Some(Instant::now() + Duration::from_secs(4));
             }
             if self.list.current.as_ref().map(|i| &i.entry)
@@ -2163,6 +2176,10 @@ impl State {
             }
             if history_changed {
                 self.save(ui);
+            }
+            if let PlaybackPhase::Failed(reason) = &snapshot.phase {
+                ui.set_notice(playback_message(reason).into());
+                self.notice_until = Some(Instant::now() + Duration::from_secs(7));
             }
             let finished = matches!(snapshot.phase, PlaybackPhase::Finished);
             let terminal = finished || matches!(snapshot.phase, PlaybackPhase::Failed(_));

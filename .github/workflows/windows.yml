@@ -189,9 +189,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download 2026.12.06 --repo yt-dlp/yt-dlp --pattern yt-dlp.exe
+          gh release download 2026.12.12 --repo yt-dlp/yt-dlp --pattern yt-dlp.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ((Get-FileHash yt-dlp.exe -Algorithm SHA256).Hash -ne 'ac8abef21e2c2a6a341cff7969b05497aad40390b22beb5ab1bd1cdcf8792df5') { throw 'Resolver checksum mismatch' }
+          if ((Get-FileHash yt-dlp.exe -Algorithm SHA256).Hash -ne '4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6') { throw 'Resolver checksum mismatch' }
           gh release download v0.18.0 --repo quickjs-ng/quickjs --pattern qjs-windows-x86_64.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ((Get-FileHash qjs-windows-x86_64.exe -Algorithm SHA256).Hash -ne 'ff03398d74ea6e6bd3a8e58058f7003225abcac229d7d57775b7aaae812a49c7') { throw 'QuickJS checksum mismatch' }

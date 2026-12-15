@@ -103,18 +103,19 @@ pub struct YtDlpCliResolver {
 
 impl YtDlpCliResolver {
     pub fn from_env() -> Self {
+        let adjacent = |name: &str| {
+            let path = std::env::current_exe().ok()?.with_file_name(name);
+            path.is_file().then(|| path.into_os_string())
+        };
         let quickjs = std::env::var_os("SONDLE_QUICKJS")
             .or_else(|| std::env::var_os("VELOCE_QUICKJS"))
-            .or_else(|| {
-                let exe = std::env::current_exe().ok()?;
-                let adjacent = exe.with_file_name("qjs.exe");
-                adjacent.is_file().then(|| adjacent.into_os_string())
-            });
+            .or_else(|| adjacent("qjs.exe"));
         Self {
             // Windows Command looks beside the running app and on PATH.
             // Never search arbitrary working or media directories ourselves.
             program: std::env::var_os("SONDLE_YT_DLP")
                 .or_else(|| std::env::var_os("VELOCE_YT_DLP"))
+                .or_else(|| adjacent("yt-dlp.exe"))
                 .unwrap_or_else(|| OsString::from("yt-dlp.exe")),
             quickjs,
             last_peak_commit: None,
@@ -384,7 +385,20 @@ impl StreamResolver for YtDlpCliResolver {
 }
 
 fn validate_audio_metadata(value: &Value) -> Result<f64> {
-    if value["format_id"].as_str() != Some("140")
+    if value["format_id"].as_str() != Some("140") {
+        return Err(ProviderError::NoDirectAudio);
+    }
+    validate_stream_metadata(value)
+}
+
+fn validate_stream_metadata(value: &Value) -> Result<f64> {
+    let id = value["format_id"].as_str().unwrap_or_default();
+    if id.is_empty()
+        || id.len() > 64
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        || (id != "140" && value["acodec"].as_str() != Some("mp4a.40.2"))
         || value["ext"].as_str() != Some("m4a")
         || value["vcodec"].as_str() != Some("none")
         || !value["acodec"]
@@ -609,7 +623,7 @@ fn pipe_duration(stderr: &[u8]) -> Result<f64> {
     if metadata.next().is_some() {
         return Err(ProviderError::InvalidResponse);
     }
-    validate_audio_metadata(&value)
+    validate_stream_metadata(&value)
 }
 
 impl Drop for PipeAudio {
@@ -667,7 +681,9 @@ impl YtDlpCliResolver {
         ]);
         command.args([
             "-f",
-            "140[protocol=https]",
+            // Select one stream in the original request. A resolver can add
+            // suffixes for alternate audio tracks or offer another AAC-LC ID.
+            "140[protocol=https]/ba[ext=m4a][acodec=mp4a.40.2][protocol=https]",
             "-o",
             "-",
             "--print",
@@ -794,11 +810,11 @@ fn child_error(stderr: &[u8]) -> ProviderError {
     let reason = String::from_utf8_lossy(stderr).to_ascii_lowercase();
     if reason.contains("not a bot") || reason.contains("bot verification") {
         ProviderError::BotVerificationRequired
-    } else if reason.contains("429") {
+    } else if reason.contains("http error 429") || reason.contains("too many requests") {
         ProviderError::RateLimited
-    } else if reason.contains("403") || reason.contains("forbidden") {
+    } else if reason.contains("http error 403") || reason.contains("forbidden") {
         ProviderError::HttpForbidden
-    } else if reason.contains("401") || reason.contains("unauthorized") {
+    } else if reason.contains("http error 401") || reason.contains("unauthorized") {
         ProviderError::HttpUnauthorized
     } else if reason.contains("sign in") || reason.contains("login required") {
         ProviderError::LoginRequired
@@ -806,6 +822,14 @@ fn child_error(stderr: &[u8]) -> ProviderError {
         ProviderError::AgeVerificationRequired
     } else if reason.contains("rate limit") {
         ProviderError::RateLimited
+    } else if reason.contains("failed to resolve")
+        || reason.contains("getaddrinfo failed")
+        || reason.contains("network is unreachable")
+        || reason.contains("name resolution")
+    {
+        ProviderError::Network
+    } else if reason.contains("video unavailable") || reason.contains("private video") {
+        ProviderError::Unplayable
     } else if reason.contains("requested format is not available") {
         ProviderError::NoDirectAudio
     } else if reason.contains("timed out") || reason.contains("timeout") {
@@ -1212,6 +1236,33 @@ mod tests {
     }
 
     #[test]
+    fn stream_accepts_alternate_aac_lc_only_and_keeps_direct_contract() {
+        let mut v = payload();
+        for id in ["140-0", "141", "140-1"] {
+            v["format_id"] = json!(id);
+            assert_eq!(validate_stream_metadata(&v), Ok(120.0));
+            assert_eq!(
+                validate_audio_metadata(&v),
+                Err(ProviderError::NoDirectAudio)
+            );
+        }
+        for (key, bad) in [
+            ("acodec", "opus"),
+            ("acodec", "mp4a.40.5"),
+            ("ext", "webm"),
+            ("vcodec", "avc1"),
+            ("format_id", ""),
+        ] {
+            let mut invalid = v.clone();
+            invalid[key] = json!(bad);
+            assert_eq!(
+                validate_stream_metadata(&invalid),
+                Err(ProviderError::NoDirectAudio)
+            );
+        }
+    }
+
+    #[test]
     fn classifies_transfer_failures_without_exposing_details() {
         for (message, expected) in [
             (
@@ -1229,6 +1280,15 @@ mod tests {
             (
                 "ERROR: HTTP Error 403: Forbidden",
                 ProviderError::HttpForbidden,
+            ),
+            (
+                "ERROR: [youtube] 401403429xx: Failed to resolve host",
+                ProviderError::Network,
+            ),
+            ("ERROR: Video unavailable", ProviderError::Unplayable),
+            (
+                "ERROR: Sign in to confirm you are not a bot",
+                ProviderError::BotVerificationRequired,
             ),
             ("ERROR: unknown failure", ProviderError::ResolverFailed),
         ] {

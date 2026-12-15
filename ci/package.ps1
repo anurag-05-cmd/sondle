@@ -1,11 +1,11 @@
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Path dependencies | Out-Null
-gh release download 2026.12.06 --repo yt-dlp/yt-dlp --pattern yt-dlp.exe -O dependencies/yt-dlp.exe
+gh release download 2026.12.12 --repo yt-dlp/yt-dlp --pattern yt-dlp.exe -O dependencies/yt-dlp.exe
 if ($LASTEXITCODE) { throw "Resolver download failed" }
 gh release download v0.18.0 --repo quickjs-ng/quickjs --pattern qjs-windows-x86_64.exe -O dependencies/qjs.exe
 if ($LASTEXITCODE) { throw "QuickJS download failed" }
 Invoke-WebRequest https://raw.githubusercontent.com/quickjs-ng/quickjs/v0.18.0/LICENSE -OutFile dependencies/QuickJS-LICENSE.txt
-Invoke-WebRequest https://raw.githubusercontent.com/yt-dlp/yt-dlp/2026.12.06/THIRD_PARTY_LICENSES.txt -OutFile dependencies/yt-dlp-THIRD_PARTY_LICENSES.txt
+Invoke-WebRequest https://raw.githubusercontent.com/yt-dlp/yt-dlp/2026.12.12/THIRD_PARTY_LICENSES.txt -OutFile dependencies/yt-dlp-THIRD_PARTY_LICENSES.txt
 Invoke-WebRequest https://www.gnu.org/licenses/gpl-3.0.txt -OutFile dependencies/GPL-3.0.txt
 python ci/bundle.py veloce.exe dependencies dist --compiler "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
 if ($LASTEXITCODE) { throw "Packaging failed" }
@@ -25,6 +25,14 @@ Test-SondleSetup 'dist\Sondle-Setup-x64.exe'
 Test-SondleSetup 'dist\Sondle-Setup-x64.exe'
 foreach ($file in 'sondle.exe','qjs.exe','yt-dlp.exe') {
     if (!(Test-Path "$install\$file")) { throw "Incomplete installation" }
+}
+rustc --edition=2024 -D warnings tests/fixtures/resolver_child.rs -o resolver-child.exe
+if ($LASTEXITCODE) { throw "Could not compile the resolver fixture" }
+Expand-Archive dist\Sondle-Portable-x64.zip -DestinationPath 'Portable Sondle'
+foreach ($player in "$install\sondle.exe", 'Portable Sondle\sondle.exe') {
+    if ((Get-FileHash $player).Hash -ne (Get-FileHash veloce.exe).Hash) { throw "Player mismatch" }
+    python ci/check_playback.py $player .\resolver-child.exe
+    if ($LASTEXITCODE) { throw "Packaged playback failed" }
 }
 Test-SondleSetup "$install\unins000.exe"
 if (Test-Path "$install\sondle.exe") { throw "Uninstall incomplete" }

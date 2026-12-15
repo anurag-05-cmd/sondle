@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::io::{self, Read};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
-use veloce::providers::external::RecoveringAudio;
+use veloce::providers::{ProviderError, external::RecoveringAudio};
 
 #[path = "seek_cache.rs"]
 mod seek_cache;
@@ -924,6 +924,20 @@ impl Lookahead {
     }
 }
 
+// Keep the selection when the next online track would hit the same
+// service-wide failure. In particular, never turn a verification prompt
+// or rate limit into a burst of additional requests.
+fn stop_external_queue(error: &ProviderError) -> bool {
+    !matches!(
+        error,
+        ProviderError::Unplayable
+            | ProviderError::AgeVerificationRequired
+            | ProviderError::LiveStreamOffline
+            | ProviderError::InvalidInput
+            | ProviderError::NoDirectAudio
+    )
+}
+
 fn run_gui_queue(
     control: &Control,
     queue: &Mutex<LiveQueue>,
@@ -971,7 +985,13 @@ fn run_gui_queue(
                     consecutive_failures += 1;
                     // A failed stream must not re-enter Repeat All/One.
                     // Stop after three consecutive failures to avoid a request storm.
-                    if consecutive_failures >= 3 || q.list.upcoming.is_empty() {
+                    let service_failure = matches!(entry, Entry::External(_))
+                        && failure
+                            .as_ref()
+                            .err()
+                            .and_then(|error| error.downcast_ref::<ProviderError>())
+                            .is_some_and(stop_external_queue);
+                    if service_failure || consecutive_failures >= 3 || q.list.upcoming.is_empty() {
                         return failure.and_then(|_| Err("track ended without PCM".into()));
                     }
                     q.skipped += 1;
@@ -1063,6 +1083,21 @@ pub fn indexed_seek_smoke(path: &std::ffi::OsStr) -> crate::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_failure_preserves_selection_but_a_bad_item_can_advance() {
+        for error in [
+            ProviderError::Network,
+            ProviderError::RateLimited,
+            ProviderError::ResolverMissing,
+            ProviderError::HttpForbidden,
+            ProviderError::BotVerificationRequired,
+            ProviderError::LoginRequired,
+        ] {
+            assert!(stop_external_queue(&error));
+        }
+        assert!(!stop_external_queue(&ProviderError::Unplayable));
+    }
 
     #[test]
     fn seek_requests_coalesce_and_wake_paused_playback() {
