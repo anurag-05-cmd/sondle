@@ -237,6 +237,7 @@ fn lookup(row: &Row) -> Outcome<Option<Item>> {
 }
 
 enum Loaded {
+    Preview(String, providers::SpotifyLink),
     Choices(Vec<Choice>),
     Lists(Vec<Source>),
     Public(Vec<Item>),
@@ -246,6 +247,7 @@ enum Loaded {
 pub(super) struct Import {
     cancelled: Arc<AtomicBool>,
     choices: Vec<Choice>,
+    preview: Option<providers::SpotifyLink>,
     lists: Vec<Source>,
     index: usize,
     position: usize,
@@ -274,7 +276,15 @@ impl Import {
             return;
         }
         let library = p == Provider::Spotify
-            && matches!(selection, Some(Selection::Likes | Selection::Albums));
+            && matches!(
+                selection,
+                Some(
+                    Selection::Likes
+                        | Selection::Albums
+                        | Selection::Track(_)
+                        | Selection::Album(..)
+                )
+            );
         w.set_transfer_step(2);
         w.set_transfer_message(
             if library {
@@ -296,6 +306,7 @@ impl Import {
         w.set_browsing(true);
         w.set_transfer_help(match (&choice.provider,&choice.selection) {
             (Provider::Spotify,Selection::Likes|Selection::Albums)=>"Spotify may request read-only access to saved music. Only the items you select will be matched.",
+            (Provider::Spotify,Selection::Track(_)|Selection::Album(..))=>"Only your saved music can be transferred.",
             (Provider::Spotify,_)=>"You can transfer your own Spotify playlists. Only metadata is copied.",
             (Provider::YouTube,Selection::Likes)=>"Includes liked videos from your YouTube account, not just songs. Only public recordings can be matched.",
             (Provider::YouTube,_)=>"Only public recordings can be matched. Private and deleted videos are skipped.",
@@ -405,6 +416,7 @@ impl State {
             0 => {
                 Import::links(w);
                 w.set_browsing(false);
+                w.set_spotify_preview(false);
                 w.set_can_finish_transfer(false);
                 *job = Import::default();
                 w.set_transfer_message("".into());
@@ -449,17 +461,18 @@ impl State {
                 );
             }
             1 => {
-                if !fixture && let Some(id) = providers::spotify_id(w.get_transfer_link().as_str())
-                {
-                    job.provider(
-                        w,
-                        Provider::Spotify,
-                        Some(Selection::Playlist(id, String::new())),
-                    );
+                if !fixture && let Some(addr) = providers::address(w.get_transfer_link().as_str()) {
+                    w.set_transfer_step(2);
+                    w.set_transfer_message("Reading Spotify link…".into());
+                    let stop = job.cancelled.clone();
+                    job.launch(move || providers::preview(addr, &stop));
                     return;
                 }
                 let Some(id) = playlist_id(w.get_transfer_link().as_str()) else {
-                    w.set_transfer_message("Paste a Spotify or YouTube playlist link.".into());
+                    w.set_transfer_message(
+                        "Paste a Spotify track, album or playlist link, or a YouTube playlist."
+                            .into(),
+                    );
                     return;
                 };
                 w.set_transfer_step(2);
@@ -471,6 +484,19 @@ impl State {
                         .map_err(|_| "Could not read playlist. Check access or connect YouTube.")?;
                     Ok(Loaded::Public(report.songs.into_iter().map(item).collect()))
                 });
+            }
+            10 => {
+                if let Some(link) = &job.preview
+                    && !super::accounts::browser(&link.url())
+                {
+                    w.set_transfer_message("Could not open Spotify in your browser.".into());
+                }
+            }
+            4 if job.preview.is_some() => {
+                if let Some(link) = job.preview.take() {
+                    w.set_spotify_preview(false);
+                    job.provider(w, Provider::Spotify, Some(link.selection()));
+                }
             }
             2 | 3 if !job.choices.is_empty() => {
                 let n = job.choices.len();
@@ -553,6 +579,7 @@ impl State {
         let job = &mut self.import;
         if w.get_playlist_form() != 3 {
             if job.pending.is_some()
+                || job.preview.is_some()
                 || !job.choices.is_empty()
                 || !job.lists.is_empty()
                 || !job.items.is_empty()
@@ -581,6 +608,18 @@ impl State {
                 Import::links(w);
             }
             match result {
+                Ok(Loaded::Preview(title, link)) => {
+                    job.preview = Some(link);
+                    w.set_spotify_preview(true);
+                    w.set_transfer_multiple(false);
+                    w.set_transfer_step(1);
+                    w.set_transfer_message(title.into());
+                    w.set_transfer_help(if Provider::Spotify.configured() {
+                        "Continue with Spotify to read your own playlists or saved music. Review tracks before matching."
+                    }else{
+                        "Link preview only. Library transfers require an approved Spotify app. You can still open this link in Spotify."
+                    }.into());
+                }
                 Ok(Loaded::Choices(choices)) => {
                     job.choices = choices;
                     job.index = 0;

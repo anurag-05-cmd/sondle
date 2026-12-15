@@ -23,6 +23,7 @@ use Provider::*;
 
 pub(super) enum Selection {
     Playlist(String, String),
+    Track(String),
     Likes,
     Albums,
     Album(String, String),
@@ -34,31 +35,147 @@ pub(super) struct Choice {
     pub provider: Provider,
     pub count: Option<u64>,
 }
-pub(super) fn spotify_id(input: &str) -> Option<String> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct SpotifyLink {
+    kind: &'static str,
+    id: String,
+}
+impl SpotifyLink {
+    pub(super) fn url(&self) -> String {
+        format!("https://open.spotify.com/{}/{}", self.kind, self.id)
+    }
+    pub(super) fn selection(self) -> Selection {
+        match self.kind {
+            "track" => Selection::Track(self.id),
+            "album" => Selection::Album(self.id, String::new()),
+            _ => Selection::Playlist(self.id, String::new()),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Address {
+    Short(Url),
+    Direct(SpotifyLink),
+}
+
+pub(super) fn address(input: &str) -> Option<Address> {
     let input = input.trim();
-    if input.len() > 2048 || input.chars().any(char::is_control) {
+    if input.len() > 2048 || input.chars().any(char::is_control) || input.contains('\\') {
         return None;
     }
-    let id = if let Some(s) = input.strip_prefix("spotify:playlist:") {
-        s.to_owned()
-    } else {
-        let u = Url::parse(input).ok()?;
-        if u.scheme() != "https"
-            || u.host_str() != Some("open.spotify.com")
-            || u.port().is_some()
-            || !u.username().is_empty()
-            || u.password().is_some()
-        {
-            return None;
-        }
-        let path = u.path().trim_matches('/').split('/').collect::<Vec<_>>();
-        match path.as_slice() {
-            ["playlist", id] => id.to_string(),
-            [locale, "playlist", id] if locale.starts_with("intl-") => id.to_string(),
+    let parse = |kind: &str, id: &str| {
+        let kind = match kind {
+            "album" => "album",
+            "track" => "track",
+            "playlist" => "playlist",
             _ => return None,
-        }
+        };
+        (id.len() == 22 && id.bytes().all(|c| c.is_ascii_alphanumeric())).then(|| {
+            Address::Direct(SpotifyLink {
+                kind,
+                id: id.to_owned(),
+            })
+        })
     };
-    (id.len() == 22 && id.bytes().all(|b| b.is_ascii_alphanumeric())).then_some(id)
+    if let Some(uri) = input.strip_prefix("spotify:") {
+        let (kind, id) = uri.split_once(':')?;
+        return parse(kind, id);
+    }
+    let mut u = Url::parse(input).ok()?;
+    if u.scheme() != "https"
+        || u.port().is_some()
+        || !u.username().is_empty()
+        || u.password().is_some()
+    {
+        return None;
+    }
+    u.set_fragment(None);
+    let path = u
+        .path()
+        .trim_end_matches('/')
+        .split('/')
+        .skip(1)
+        .collect::<Vec<_>>();
+    match u.host_str()? {
+        "open.spotify.com" => match path.as_slice() {
+            [kind, id] => parse(kind, id),
+            [prefix, kind, id]
+                if *prefix == "embed"
+                    || prefix.strip_prefix("intl-").is_some_and(|v| {
+                        v.len() == 2 && v.bytes().all(|c| c.is_ascii_alphabetic())
+                    }) =>
+            {
+                parse(kind, id)
+            }
+            _ => None,
+        },
+        "spotify.link" | "spoti.fi" | "spotify.app.link"
+            if path.len() == 1
+                && !path[0].is_empty()
+                && path[0].len() <= 128
+                && path[0]
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c)) =>
+        {
+            Some(Address::Short(u))
+        }
+        _ => None,
+    }
+}
+
+// The global client refuses automatic redirects. Validate every redirect before
+// sending a new request and never send a bearer token to a link host.
+fn expand(
+    mut addr: Address,
+    mut redirect: impl FnMut(&Url) -> Outcome<String>,
+) -> Outcome<SpotifyLink> {
+    for hop in 0..=3 {
+        match addr {
+            Address::Direct(link) => return Ok(link),
+            Address::Short(ref url) if hop < 3 => {
+                let next = redirect(url)?;
+                addr = address(&next).ok_or("Unsupported redirect. Copy the full Spotify link.")?;
+            }
+            _ => break,
+        }
+    }
+    Err("Too many redirects. Copy the full Spotify link.")
+}
+pub(super) fn preview(addr: Address, stop: &AtomicBool) -> Outcome<Loaded> {
+    let http = client()?;
+    let link = expand(addr, |url| {
+        if stop.load(Ordering::Relaxed) {
+            return Err("Cancelled.");
+        }
+        let r = http
+            .get(url.clone())
+            .timeout(Duration::from_secs(6))
+            .send()
+            .map_err(|_| "Could not resolve the short link.")?;
+        if !r.status().is_redirection() {
+            return Err("Copy the full link from Spotify.");
+        }
+        r.headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned)
+            .ok_or("Missing Spotify destination.")
+    })?;
+    if stop.load(Ordering::Relaxed) {
+        return Err("Cancelled.");
+    }
+    let title = match request(
+        http.get("https://open.spotify.com/oembed")
+            .query(&[("url", link.url())]),
+    ) {
+        Ok(meta) => clean(meta["title"].as_str().unwrap_or("Untitled"), 72),
+        Err(reason) => format!("Preview unavailable. {reason}"),
+    };
+    Ok(Loaded::Preview(
+        format!("Spotify {}  ·  {title}", link.kind),
+        link,
+    ))
 }
 
 pub(in super::super) fn random() -> Outcome<String> {
@@ -168,7 +285,7 @@ fn request(req: RequestBuilder) -> Outcome<Value> {
                 "Access denied. Check the app’s test users, quota and playlist permissions.",
             );
         }
-        404 => return Err("Playlist not found or private."),
+        404 => return Err("Item not found, private or unavailable."),
         429 => return Err("Provider rate limit. Try again later."),
         _ => return Err("Provider unavailable. Try again later."),
     }
@@ -296,8 +413,14 @@ impl Provider {
                 ("refresh_token", refresh.to_owned()),
             ]);
         } else {
-            let listener = TcpListener::bind(("127.0.0.1", 0))
-                .map_err(|_| "Cannot open local sign-in listener.")?;
+            let port = if self == Spotify { 8000 } else { 0 };
+            let listener = TcpListener::bind(("127.0.0.1", port)).map_err(|_| {
+                if self == Spotify {
+                    "Spotify callback port 8000 is busy. Close the other sign-in and retry."
+                } else {
+                    "Cannot open local sign-in listener."
+                }
+            })?;
             let addr = listener
                 .local_addr()
                 .map_err(|_| "Cannot read local address.")?;
@@ -365,7 +488,11 @@ impl Provider {
 fn spotify_row(v: &Value) -> Row {
     let t = v.get("item").or_else(|| v.get("track")).unwrap_or(v);
     let track = (|| {
-        if t["type"] != "track" || t["is_local"] == true || t["is_playable"] == false {
+        if t["restrictions"]["reason"].is_string()
+            || t["type"] != "track"
+            || t["is_local"] == true
+            || t["is_playable"] == false
+        {
             return None;
         }
         Some(Track {
@@ -467,8 +594,10 @@ pub(super) fn load(
     let likes = matches!(selection, Some(Selection::Likes));
     let albums = matches!(selection, Some(Selection::Albums));
     let browse = selection.is_none() || albums;
-    let library =
-        p == Spotify && (likes || albums || matches!(selection, Some(Selection::Album(..))));
+    let library = p == Spotify
+        && (likes
+            || albums
+            || matches!(selection, Some(Selection::Album(..) | Selection::Track(_))));
     let token = p.grant(client, stop, library)?;
     let get = |url: &str| client.get(url).bearer_auth(&token);
     let mut owner = String::new();
@@ -482,7 +611,28 @@ pub(super) fn load(
             .to_owned();
     }
     let mut name = String::new();
+    if let Some(Selection::Track(id) | Selection::Album(id, _)) = &selection
+        && p == Spotify
+    {
+        let kind = if matches!(selection, Some(Selection::Track(_))) {
+            "track"
+        } else {
+            "album"
+        };
+        let membership = request(
+            get("https://api.spotify.com/v1/me/library/contains")
+                .query(&[("uris", format!("spotify:{kind}:{id}"))]),
+        )?;
+        if membership[0] != true {
+            return Err("Only music saved in your Spotify library can be transferred.");
+        }
+    }
     let base=match (p,selection){
+        (Spotify,Some(Selection::Track(id)))=>{
+            let row=spotify_row(&request(get(&format!("https://api.spotify.com/v1/tracks/{id}")))?);
+            let track=row.track.as_ref().ok_or("This recording is unavailable.")?;
+            return Ok(Loaded::Lists(vec![Source{name:clean(&track.track_name,48),items:vec![row]}]))
+        }
         (Spotify,None)=>"https://api.spotify.com/v1/me/playlists".to_owned(),
         (YouTube,None)=>"https://www.googleapis.com/youtube/v3/playlists?part=snippet,contentDetails&mine=true&fields=nextPageToken,items(id,snippet/title,contentDetails/itemCount)".to_owned(),
         (Spotify,Some(Selection::Playlist(id,label)))=>{
@@ -506,7 +656,10 @@ pub(super) fn load(
         }
         (Spotify,Some(Selection::Albums))=>"https://api.spotify.com/v1/me/albums".to_owned(),
         (Spotify,Some(Selection::Album(id,label)))=>{
-            name=label;
+            name=if label.is_empty(){
+                let meta=request(get(&format!("https://api.spotify.com/v1/albums/{id}")))?;
+                clean(meta["name"].as_str().unwrap_or("Saved album"),48)
+            }else{label};
             format!("https://api.spotify.com/v1/albums/{id}/tracks")
         }
         _=>return Err("This account does not support albums."),
@@ -561,7 +714,13 @@ pub(super) fn load(
             if browse {
                 choices.extend(choice(p, r, &owner, albums));
             } else if p == Spotify {
-                tracks.push(spotify_row(r));
+                let mut row = spotify_row(r);
+                if base.contains("/albums/")
+                    && let Some(t) = &mut row.track
+                {
+                    t.album_name = Some(name.clone());
+                }
+                tracks.push(row);
             } else {
                 tracks.push(youtube_row(r, likes))
             }
@@ -602,17 +761,43 @@ mod tests {
     #[test]
     fn playlist_input_and_callback() {
         let id = "0123456789abcdefghijAB";
-        for input in [
-            format!("spotify:playlist:{id}"),
-            format!("https://open.spotify.com/intl-in/playlist/{id}?si=x"),
-        ] {
-            assert_eq!(spotify_id(&input).as_deref(), Some(id));
+        for kind in ["playlist", "album", "track"] {
+            for input in [
+                format!("spotify:{kind}:{id}"),
+                format!("https://open.spotify.com/intl-in/{kind}/{id}?si=x"),
+                format!("https://open.spotify.com/{kind}/{id}/"),
+            ] {
+                let parsed = expand(address(&input).unwrap(), |_| panic!()).unwrap();
+                assert_eq!(
+                    parsed.url(),
+                    format!("https://open.spotify.com/{kind}/{id}")
+                );
+            }
         }
+        for bad in [
+            "https://open.spotify.com.example.org/playlist/",
+            "https://user@open.spotify.com/track/",
+            "http://open.spotify.com/album/",
+            "spotify:episode:",
+            "https://open.spotify.com:8000/album/",
+        ] {
+            assert!(address(&format!("{bad}{id}")).is_none());
+        }
+        let short = address("https://spotify.link/abc").unwrap();
+        assert!(expand(short, |_| Ok("https://example.org".into())).is_err());
         assert!(
-            spotify_id(&format!(
-                "https://open.spotify.com.example.org/playlist/{id}"
+            expand(address("https://spoti.fi/xyz").unwrap(), |_| Ok(
+                "https://spoti.fi/xyz".into()
             ))
-            .is_none()
+            .is_err()
+        );
+        assert_eq!(
+            expand(address("https://spotify.link/abc").unwrap(), |_| Ok(
+                format!("https://open.spotify.com/album/{id}")
+            ))
+            .unwrap()
+            .kind,
+            "album"
         );
         assert!(callback("GET /?code=x&state=bad HTTP/1.1", "good", "/").is_none());
         assert!(callback("GET /?code=x&state=a&state=b HTTP/1.1", "a", "/").is_none());
