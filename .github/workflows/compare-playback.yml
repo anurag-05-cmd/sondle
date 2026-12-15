@@ -1,31 +1,63 @@
 {
-  "name": "Compare Windows playback helpers",
+  "name": "Playback regression comparison",
   "on": {
     "push": {
       "branches": [
         "playback-checks"
       ]
-    },
-    "workflow_dispatch": {}
+    }
   },
   "permissions": {
     "contents": "read"
   },
   "jobs": {
-    "compare": {
+    "baseline": {
       "runs-on": "windows-2025",
-      "timeout-minutes": 6,
+      "timeout-minutes": 15,
       "steps": [
         {
-          "name": "Check exact preview and upstream release digests",
-          "env": {
-            "GH_TOKEN": "${{ github.token }}"
-          },
-          "run": "$ErrorActionPreference='Stop'\ngh release download windows-0.1.0-preview.1 --repo anurag-05-cmd/sondle --pattern Sondle-Portable-x64.zip\nif ((Get-FileHash Sondle-Portable-x64.zip).Hash -ne '69dd7e830e45ab83cf79e6fef6dd267a7b16c309606109533296a7b091c8d57d') { throw 'Bad archive' }\nExpand-Archive Sondle-Portable-x64.zip -DestinationPath app\ngh release view --repo yt-dlp/yt-dlp --json tagName,assets --jq '.tagName, (.assets[]|select(.name==\"yt-dlp.exe\")|.digest)'\ngh release download 2026.12.12 --repo yt-dlp/yt-dlp --pattern yt-dlp.exe -O updated.exe\nif ((Get-FileHash updated.exe).Hash -ne '4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6') { throw 'Resolver mismatch' }"
+          "uses": "actions/checkout@v7",
+          "with": {
+            "ref": "81b96c77a3a28eba048262f83afb539c61953f1dea13c7e43998f97636dc0c61",
+            "persist-credentials": false
+          }
         },
         {
-          "name": "Compare same authorized Blender Foundation CC BY test clip without credentials",
-          "run": "@'\nimport subprocess, os, pathlib, json\napp=pathlib.Path(\"app/sondle.exe\").resolve()\nfor resolver in (\"app/yt-dlp.exe\",\"updated.exe\"):\n env=dict(os.environ,SONDLE_YT_DLP=str(pathlib.Path(resolver).resolve()))\n p=subprocess.run([app,\"yt-profile\",\"wuRe9VnV1js\"],env=env,capture_output=True,text=True,timeout=125)\n print(resolver,p.returncode,flush=True)\n for line in (p.stdout+p.stderr).splitlines():\n  if line.startswith((\"resolver_failure=\",\"pipe_bytes_consumed=\",\"rate=\",\"youtube_full_track=\",\"sondle: \")) and '://' not in line: print(line[:480])\n'@ | python -"
+          "name": "Verify Preview 1 before comparison",
+          "run": "curl.exe -q -fLsS -o old.zip https://github.com/anurag-05-cmd/sondle/releases/download/windows-0.1.0-preview.1/Sondle-Portable-x64.zip\nif ((Get-FileHash old.zip).Hash -ne '69dd7e830e45ab83cf79e6fef6dd267a7b16c309606109533296a7b091c8d57d') { throw 'Preview mismatch' }\nExpand-Archive old.zip old"
+        },
+        {
+          "name": "Compare immediate and 21s first byte with identical AAC",
+          "run": "@'\nfrom pathlib import Path\nimport os, subprocess, sys, time\nsys.path.insert(0, 'ci')\nfrom fragmented_fixture import fragmented_aac\nroot=Path.cwd()\nhelper=root/'tests/fixtures/resolver_child.rs'\nhelper.write_text(helper.read_text().replace(\"140[protocol=https]/ba[ext=m4a][acodec=mp4a.40.2][protocol=https]\", \"140\").replace('\"140-0\"', '\"140\"'))\nsubprocess.run(['rustc','--edition=2024',helper,'-o','delay.exe'],check=True)\naudio=root/'audio.m4a'\naudio.write_bytes(fragmented_aac((root/'tests/fixtures/tone.m4a').read_bytes(),fragment_count=3))\nplayer=root/'old/sondle.exe'\nimport re\nstats=subprocess.check_output([player,'profile',audio],text=True)\nrate,channels,samples=map(int,re.search(r'rate=(\\d+) channels=(\\d+) samples=(\\d+)',stats).groups())\ngate=root/'test.gate'\ngate.touch()\nenv=dict(os.environ,SONDLE_YT_DLP=str(root/'delay.exe'),VELOCE_TEST_PIPE_AAC=str(audio),VELOCE_TEST_PIPE_DURATION=str(samples/(rate*channels)),VELOCE_TEST_PIPE_GATE=str(gate))\nfor slow in [False,True]:\n    if slow:\n        env['VELOCE_TEST_SLOW_START']='1'\n    start=time.monotonic()\n    r=subprocess.run([player,'gui-prefetch-smoke','yt:WWWWWWWWWWW','yt:SSSSSSSSSSS'],env=env,text=True,capture_output=True,timeout=50)\n    elapsed=time.monotonic()-start\n    print(f'Preview1 slow={slow} elapsed={elapsed:.2f}s code={r.returncode} first_pcm={r.stderr.count(\"audio_track_first_pcm_ms=\")}')\n    print(r.stderr[-500:])\n    if slow:\n        assert 19<elapsed<30 and r.returncode!=0\n    else:\n        assert r.returncode==0 and 'gui_prefetch=PASS' in r.stdout\n'@ | python -"
+        }
+      ]
+    },
+    "engine": {
+      "runs-on": "windows-2025",
+      "timeout-minutes": 15,
+      "steps": [
+        {
+          "uses": "actions/checkout@v7",
+          "with": {
+            "ref": "81b96c77a3a28eba048262f83afb539c61953f1dea13c7e43998f97636dc0c61",
+            "persist-credentials": false
+          }
+        },
+        {
+          "uses": "Swatinem/rust-cache@v2",
+          "with": {
+            "shared-key": "release-msvc-gui-v3",
+            "cache-all-crates": true
+          }
+        },
+        {
+          "run": "cargo fmt --check"
+        },
+        {
+          "run": "cargo test --release --locked --features catalog --lib --bins --tests"
+        },
+        {
+          "run": "cargo clippy --release --locked --features catalog --all-targets -- -D warnings"
         }
       ]
     }
