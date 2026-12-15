@@ -2,17 +2,17 @@
 
 A native Rust music player for Windows 10 and 11 (x64).
 
-**[Download Sondle for Windows (.exe)](https://github.com/anurag-05-cmd/sondle/releases/download/windows-0.1.0-preview.2/Sondle-Setup-x64.exe)**
+**[Download Sondle for Windows (.exe)](https://github.com/anurag-05-cmd/sondle/releases/download/windows-0.1.0-preview.3/Sondle-Setup-x64.exe)**
 
-[Portable ZIP](https://github.com/anurag-05-cmd/sondle/releases/download/windows-0.1.0-preview.2/Sondle-Portable-x64.zip) · [Release notes and checksums](https://github.com/anurag-05-cmd/sondle/releases/tag/windows-0.1.0-preview.2) · [All releases](https://github.com/anurag-05-cmd/sondle/releases)
+[Portable ZIP](https://github.com/anurag-05-cmd/sondle/releases/download/windows-0.1.0-preview.3/Sondle-Portable-x64.zip) · [Release notes and checksums](https://github.com/anurag-05-cmd/sondle/releases/tag/windows-0.1.0-preview.3) · [All releases](https://github.com/anurag-05-cmd/sondle/releases)
 
 Close Sondle first if it is already running. Run **Sondle-Setup-x64.exe** to install the app for your Windows account. The installer includes yt-dlp and QuickJS. No GitHub account, Rust or Python installation is needed.
 
-Preview 2 fixes a slow-start playback failure in search and playlists. For the portable edition, extract the full ZIP into a new folder. Both editions keep your existing library.
+Preview 3 reduces resolver startup work and adds a YouTube caption fallback for lyrics. For the portable edition, extract the full ZIP, including the **_internal** folder, into a new directory. Both editions keep your existing library.
 
-**0.1.0 Preview 2** is unsigned. Windows may display a publisher warning. Keep security protections enabled. Cloud sync and automatic updates are disabled in this build.
+**0.1.0 Preview 3** is unsigned. Windows may display a publisher warning. Keep security protections enabled. Cloud sync and automatic updates are disabled in this build.
 
-[Desktop source](https://github.com/anurag-05-cmd/sondle/tree/81b96c77a3a28eba048262f83afb539c61953f1dea13c7e43998f97636dc0c61) · [Windows validation](https://github.com/anurag-05-cmd/sondle/actions/runs/49496767069) · [How previews are published](docs/PREVIEW.md)
+[Desktop source](https://github.com/anurag-05-cmd/sondle/tree/05a7352f87f4c4d2d5516ac11821d466cc712dd35348b7f2a36ed260e83ca9b9) · [Windows validation](https://github.com/anurag-05-cmd/sondle/actions/runs/49503844689) · [How previews are published](docs/PREVIEW.md)
 
 ## Developer notes
 
