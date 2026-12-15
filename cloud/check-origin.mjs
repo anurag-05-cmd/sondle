@@ -13,12 +13,25 @@ if(process.argv.includes("--live")){
   async function request(path,status){
     const response=await fetch(origin+"/v1/"+path,{method:"POST",headers:{"Content-Type":"application/json"},
       body:"{}",redirect:"error",signal:AbortSignal.timeout(15000)});
-    assert.equal(response.status,status,path+" response status "+response.status);
+    if(response.status!==status){
+      const data=await response.json().catch(()=>null);
+      const fault=data?.error==="Provider unavailable"?"GitHub status":
+        data?.error==="Temporarily unavailable"?"Worker exception":"Unexpected response";
+      throw Error(path+" status "+response.status+" ("+fault+")");
+    }
     assert.equal(response.headers.get("Cache-Control"),"no-store");
     return response.json();
   }
   await request("sync",401);
-  const result=await request("login",200);
+  const result=await request("login",200).catch(async error=>{
+    // The device-flow client ID is public. Discard any resulting codes.
+    const direct=await fetch("https://github.com/login/device/code",{method:"POST",redirect:"error",
+      headers:{Accept:"application/json","User-Agent":"Sondle"},
+      body:new URLSearchParams({client_id:"Ov23linflgFPbZuocmiF"}),signal:AbortSignal.timeout(15000)});
+    const meta=await direct.json().catch(()=>null);
+    console.log("Direct GitHub device request",direct.status,meta?.device_code?"available":"unavailable");
+    throw error;
+  });
   assert.ok(typeof result.code==="string" && result.code.length>=20 && typeof result.display==="string" && result.expires>0);
   console.log("Anonymous sync refused and GitHub device flow available. Discarded unclaimed code.");
 }
