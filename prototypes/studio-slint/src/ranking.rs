@@ -6,6 +6,7 @@ pub struct Signal<'a> {
     pub album: &'a str,
     pub liked: bool,
     pub playlist: bool,
+    pub search: Option<usize>,
     pub followed: bool,
     pub recent: Option<usize>,
     pub plays: u64,
@@ -22,6 +23,7 @@ pub enum Lens {
     Returns,
     Archive,
     Radio,
+    Trail,
 }
 
 pub fn rank(rows: &[Signal<'_>], lens: Lens, seed: &str, day: u64) -> Vec<usize> {
@@ -36,6 +38,7 @@ pub fn rank(rows: &[Signal<'_>], lens: Lens, seed: &str, day: u64) -> Vec<usize>
             + 10 * i32::from(s.playlist)
             + 16 * i32::from(s.followed)
             + recency
+            + s.search.map_or(0, |i| 7 - (i.min(36) / 6) as i32)
             + 3 * s.plays.min(8) as i32
             + 5 * s.finishes.min(8) as i32
             - 14 * s.skips.min(8) as i32;
@@ -73,6 +76,9 @@ pub fn rank(rows: &[Signal<'_>], lens: Lens, seed: &str, day: u64) -> Vec<usize>
             }
             Lens::Archive
                 if (s.liked || s.finishes >= 2) && s.recent.is_none() && s.age_days >= 30 => {}
+            Lens::Trail if s.search.is_some() && score > 0 && s.skips == 0 => {
+                score += 40 - s.search.unwrap_or_default().min(40) as i32;
+            }
             Lens::Radio if !seed.is_empty() && s.artist == seed => {}
             _ => continue,
         }
@@ -112,6 +118,30 @@ mod tests {
         }];
         assert!(rank(&rows, Lens::Daily, "", 1).is_empty());
         assert!(rank(&rows, Lens::Unheard, "", 1).is_empty());
+    }
+    #[test]
+    fn search_is_weaker_than_listening_and_excludes_negative_feedback() {
+        let q = Signal {
+            search: Some(0),
+            artist: "A",
+            ..Default::default()
+        };
+        let rows = [
+            q.clone(),
+            Signal {
+                skips: 1,
+                ..q.clone()
+            },
+            Signal { hidden: true, ..q },
+            Signal {
+                artist: "B",
+                plays: 4,
+                finishes: 4,
+                ..Default::default()
+            },
+        ];
+        assert_eq!(rank(&rows, Lens::Trail, "", 1), [0]);
+        assert_eq!(rank(&rows, Lens::Daily, "", 1)[0], 3);
     }
     #[test]
     fn affinity_and_diversity() {

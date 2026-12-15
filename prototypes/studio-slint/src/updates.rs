@@ -97,6 +97,89 @@ fn json(url: &str, limit: u64) -> Outcome<Value> {
     }
     serde_json::from_slice(&data).map_err(|_| "Invalid release data")
 }
+fn worker_origin(base: &str) -> bool {
+    let Some(name) = base
+        .strip_prefix("https://sondle-sync.")
+        .and_then(|s| s.strip_suffix(".workers.dev"))
+    else {
+        return false;
+    };
+    (1..=63).contains(&name.len())
+        && !name.starts_with('-')
+        && !name.ends_with('-')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn verify_service(doc: &Value, key: &VerifyingKey, now: u64) -> Outcome<String> {
+    let origin = doc["origin"]
+        .as_str()
+        .filter(|s| worker_origin(s))
+        .ok_or("Invalid sync address")?;
+    let expires = doc["expires"]
+        .as_u64()
+        .filter(|t| *t > now && *t <= now.saturating_add(366 * 86400))
+        .ok_or("Expired sync address")?;
+    let signature = Signature::from_bytes(&decode(
+        doc["signature"].as_str().ok_or("Unsigned sync address")?,
+    )?);
+    let body = format!("sondle-sync-v1\n{origin}\n{expires}\n");
+    key.verify_strict(body.as_bytes(), &signature)
+        .map_err(|_| "Sync signature rejected")?;
+    Ok(origin.to_owned())
+}
+
+// Pin once for the running process. No requests until the user signs in.
+// Never change the recipient of a session token on a manifest refresh.
+pub(super) fn sync_service() -> Outcome<&'static str> {
+    static BASE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    if let Some(s) = BASE.get() {
+        return Ok(s);
+    }
+    if let Some(s) = option_env!("SONDLE_SYNC_URL").filter(|s| !s.is_empty()) {
+        let url = reqwest::Url::parse(s).map_err(|_| "Invalid sync service")?;
+        if url.scheme() != "https" || url.origin().ascii_serialization() != s {
+            return Err("Invalid sync service");
+        }
+        return Ok(s);
+    }
+    let key = VerifyingKey::from_bytes(&decode(KEY.ok_or("Missing publisher key")?.trim())?)
+        .map_err(|_| "Invalid publisher key")?;
+    let doc = json(
+        &format!("https://raw.githubusercontent.com/{REPO}/main/cloud/service.json"),
+        2048,
+    )
+    .map_err(|_| "Cloud service not published or unreachable. Library stays local.")?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| "Check system clock")?
+        .as_secs();
+    let origin = verify_service(&doc, &key, now)?;
+    Ok(BASE.get_or_init(|| origin))
+}
+
+#[cfg(test)]
+#[test]
+fn service_is_pinned_expiring_and_bound_to_one_origin() {
+    use ed25519_dalek::{Signer, SigningKey};
+    let key = SigningKey::from_bytes(&[3; 32]);
+    let public = key.verifying_key();
+    let origin = "https://sondle-sync.example.workers.dev";
+    let sig = key.sign(format!("sondle-sync-v1\n{origin}\n200\n").as_bytes());
+    use std::fmt::Write as _;
+    let mut signature = String::new();
+    for b in sig.to_bytes() {
+        write!(&mut signature, "{b:02x}").unwrap();
+    }
+    let mut doc = serde_json::json!({"origin":origin,"expires":200,"signature":signature});
+    assert_eq!(verify_service(&doc, &public, 100).unwrap(), origin);
+    assert!(verify_service(&doc, &public, 200).is_err());
+    doc["origin"] = "https://sondle-sync.other.workers.dev".into();
+    assert!(verify_service(&doc, &public, 100).is_err());
+    assert!(!worker_origin("https://sondle-sync.a@b.workers.dev"));
+    assert!(!worker_origin("https://sondle-sync.a.workers.dev/redirect"));
+}
 fn check(preview: bool) -> Outcome<Event> {
     let key = VerifyingKey::from_bytes(&decode(KEY.ok_or("Publisher key not configured")?.trim())?)
         .map_err(|_| "Invalid publisher key")?;

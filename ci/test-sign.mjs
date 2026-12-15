@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {generateKeyPairSync,verify} from "node:crypto";
-import {envelope,signDigest} from "./sign-release.mjs";
+import {envelope,signDigest,signService} from "./sign-release.mjs";
 const {publicKey,privateKey}=generateKeyPairSync("ed25519");
 const key=privateKey.export({format:"pem",type:"pkcs8"});
 const pin=Buffer.from(publicKey.export({format:"jwk"}).x,"base64url").toString("hex");
@@ -17,3 +17,10 @@ assert.ok(!verify(null,body,publicKey,signature));
 assert.throws(()=>envelope(data,"1.0.0",key,"other"));
 assert.throws(()=>envelope(data,"../file",key,pin));
 console.log("Signature, tamper, pin mismatch and invalid version checks passed");
+
+const origin="https://sondle-sync.example.workers.dev";
+const service=signService(origin,key,pin);
+const serviceBody=Buffer.from("sondle-sync-v1\n"+origin+"\n"+service.expires+"\n");
+assert.ok(verify(null,serviceBody,publicKey,Buffer.from(service.signature,"hex")));
+assert.throws(()=>signService(origin+"/redirect",key,pin));
+assert.throws(()=>signService(origin,key,"other"));

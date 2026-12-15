@@ -22,7 +22,10 @@ pub(super) fn client() -> Option<&'static reqwest::blocking::Client> {
                 .redirect(reqwest::redirect::Policy::custom(|attempt| {
                     // A signed timedtext URL must never leave the validated endpoint.
                     if attempt.previous().first().is_some_and(|u| {
-                        u.path() == "/api/timedtext" || u.host_str() == Some("lrclib.net")
+                        u.path() == "/api/timedtext"
+                            || u.path().starts_with("/v1/")
+                            || u.path() == "/oembed"
+                            || u.host_str() == Some("lrclib.net")
                     }) || attempt.previous().len() >= 10
                     {
                         attempt.stop()

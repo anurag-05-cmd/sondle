@@ -8,14 +8,11 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io::Read;
 
-pub(super) const SERVICE: Option<&str> = option_env!("SONDLE_SYNC_URL");
 type Result<T> = std::result::Result<T, &'static str>;
 type Rows = BTreeMap<String, Value>;
 
 fn call(route: &str, token: &str, body: Value) -> Result<Value> {
-    let base = SERVICE
-        .filter(|s| s.starts_with("https://") && !s.contains('@'))
-        .ok_or("Sync service is not configured")?;
+    let base = super::updates::sync_service()?;
     let mut req = client()
         .ok_or("No network")?
         .post(format!("{base}/v1/{route}"))
@@ -451,7 +448,13 @@ impl State {
                     } else {
                         self.cloud_action(ui, 16);
                     }
-                } else if !c.token.is_empty() && self.search.is_none() && self.remote_job.is_none()
+                } else if !c.token.is_empty()
+                    && self.search.is_none()
+                    && self.remote_job.is_none()
+                    && !matches!(
+                        self.snapshot.as_ref().map(|s| &s.phase),
+                        Some(super::PlaybackPhase::Opening | super::PlaybackPhase::Recovering)
+                    )
                 {
                     self.cloud_action(ui, 11);
                 }

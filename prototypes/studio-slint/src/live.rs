@@ -339,6 +339,7 @@ impl State {
         };
         state.load_library();
         state.load_session();
+        state.taste.album_due = Some(Instant::now() + Duration::from_secs(3));
         state
     }
 
@@ -398,6 +399,7 @@ impl State {
             self.ui_zoom = zoom as i32;
         }
         self.autoplay = v["autoplay"].as_bool().unwrap_or(!self.fixture);
+        self.taste.hits = read_items(&v["search_matches"], 40);
         self.recent_searches = v["recent_searches"]
             .as_array()
             .into_iter()
@@ -451,6 +453,8 @@ impl State {
             "recent_searches": self.recent_searches,
             "listening":self.taste.stats,"hidden":self.taste.hidden,
         });
+        document["search_matches"] =
+            Value::Array(self.taste.hits.iter().filter_map(to_json).collect());
         document["likes"] = Value::Array(self.likes.iter().filter_map(to_json).collect());
         document["history"] = Value::Array(self.list.history.iter().filter_map(to_json).collect());
         document["collections"] = Value::Array(
@@ -827,6 +831,7 @@ impl State {
             self.wanted_query = None;
             self.search_expanded = expanded;
             self.apply_search(songs);
+            self.remember_results(&query);
             return;
         }
         self.search_status = "Searching music...".into();
@@ -2248,6 +2253,7 @@ impl State {
                         Ok(tracks) => {
                             self.search_expanded = expand;
                             self.apply_search(tracks);
+                            self.remember_results(&query);
                         }
                         Err(e) => self.search_status = e,
                     }
@@ -2269,6 +2275,7 @@ impl State {
         self.poll_updates(ui);
         self.poll_cloud(ui);
         self.poll_import(ui);
+        self.poll_albums(ui);
         dirty |= self.poll_cover(ui);
         dirty |= self.poll_remote(ui);
         if !self.fixture {
@@ -2395,6 +2402,9 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
             s.remember_page(&w);
         }
         w.set_page(page);
+        if page == 0 {
+            s.taste.album_due = Some(Instant::now() + Duration::from_millis(900));
+        }
         w.invoke_scroll_to_top();
         s.detail = None;
         s.reset_view(&w);
@@ -2424,6 +2434,7 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
     }
     action!(on_clear_search_history, |s, w| {
         s.recent_searches.clear();
+        s.taste.hits.clear();
         s.search_suggestions.clear();
         s.show_suggestions(&w, w.get_query().as_str());
         s.save(&w);
@@ -2917,7 +2928,11 @@ fn setup(entries: Vec<Entry>, fixture: bool) -> crate::Result<(Studio, Rc<RefCel
     ui.set_live(true);
     ui.set_update_configured(updates::KEY.is_some());
     ui.set_update_status(concat!("Sondle ", env!("CARGO_PKG_VERSION")).into());
-    ui.set_cloud_configured(cloud::SERVICE.is_some_and(|s| s.starts_with("https://")));
+    ui.set_cloud_configured(true);
+    ui.set_cloud_status(
+        "Optional backup · GitHub sign-in. Library metadata is visible to the sync operator."
+            .into(),
+    );
     ui.set_playing(false);
     ui.set_position(0.0);
     let state = Rc::new(RefCell::new(State::new(entries, fixture)));
@@ -3551,6 +3566,7 @@ pub fn smoke(path: OsString) -> crate::Result<()> {
         std::env::temp_dir().join(format!("veloce-library-smoke-{}.json", std::process::id()));
     {
         let mut s = state.borrow_mut();
+        s.taste.hits = s.likes.clone();
         s.library_path = Some(temp.clone());
         s.ui_zoom = 120;
         s.save_library()?;
@@ -3561,6 +3577,7 @@ pub fn smoke(path: OsString) -> crate::Result<()> {
     loaded.library_path = Some(temp.clone());
     loaded.load_library();
     assert_eq!(loaded.likes.len(), 1);
+    assert_eq!(loaded.taste.hits.len(), 1);
     assert_eq!(loaded.saved_collections.len(), 2);
     assert_eq!(loaded.playlists[0].name, "Renamed fixture");
     assert_eq!(loaded.playlists[0].description, "Saved liner notes");
@@ -3603,6 +3620,27 @@ pub fn smoke(path: OsString) -> crate::Result<()> {
     ui.invoke_delete_playlist();
     assert_eq!(ui.get_collections().row_count(), 1);
     println!("studio_library_roundtrip=PASS");
+    ui.invoke_navigate(6);
+    ui.invoke_transfer(0);
+    ui.set_transfer_link("https://www.youtube.com/playlist?list=PL01234567890123".into());
+    ui.invoke_transfer(1);
+    let started = Instant::now();
+    while ui.get_transfer_step() == 2 {
+        state.borrow_mut().poll(&ui);
+        if started.elapsed() > Duration::from_secs(10) {
+            return Err("playlist worker timed out".into());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(ui.get_transfer_step(), 3);
+    let count = state.borrow().playlists.len();
+    ui.set_playlist_name("Imported fixture".into());
+    ui.invoke_transfer(5);
+    assert_eq!(state.borrow().playlists.len(), count + 1);
+    assert!(ui.get_songs().row_count() > 0);
+    ui.invoke_delete_playlist();
+    assert_eq!(state.borrow().playlists.len(), count);
+    println!("playlist_import_review_and_save=PASS");
     {
         let mut data: Vec<Item> = (0..90)
             .map(|i| Entry::External(format!("{i:011}")).into())

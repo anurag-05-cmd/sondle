@@ -68,6 +68,11 @@ fn clean(s: &str, limit: usize) -> String {
 fn parse(text: &str, file_name: &str) -> Outcome<Vec<Source>> {
     let text = text.trim_start_matches('\u{feff}').trim();
     let mut lists = if text.starts_with('{') {
+        // An input full of tiny empty objects can allocate a large Vec<Row>
+        // despite the byte cap. Literal braces also count conservatively.
+        if text.bytes().filter(|b| *b == b'{').take(32_769).count() > 32_768 {
+            return Err("Export contains too many entries. Split it by playlist.");
+        }
         serde_json::from_str::<Export>(text)
             .map_err(|_| "Choose Playlist1.json from your Spotify account data.")?
             .playlists
@@ -305,6 +310,7 @@ impl Import {
 
 impl State {
     pub(super) fn transfer(&mut self, w: &Studio, action: i32) {
+        let fixture = self.fixture;
         let job = &mut self.import;
         match action {
             0 => {
@@ -323,7 +329,7 @@ impl State {
                 w.set_transfer_message("Reading the available tracks…".into());
                 w.set_playlist_name("YouTube playlist".into());
                 job.launch(move || {
-                    let report = external::collection_request("playlist-tracks", &id, false)
+                    let report = external::collection_request("playlist-tracks", &id, fixture)
                         .and_then(|b| catalog::decode_collection_tracks(&b))
                         .map_err(|_| "Could not read playlist. Check access or use Takeout CSV.")?;
                     Ok(Loaded::Public(report.songs.into_iter().map(item).collect()))
@@ -504,6 +510,7 @@ mod tests {
             "Test",
         )
         .unwrap();
+        assert!(parse(&"{".repeat(32_769), "unused").is_err());
         assert_eq!(csv[0].items.len(), 3);
         assert!(csv[0].items[1].video.is_none());
         assert_eq!(csv[0].items[0].video, csv[0].items[2].video);

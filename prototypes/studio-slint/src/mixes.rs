@@ -15,6 +15,9 @@ fn day() -> u64 {
 pub(super) struct Taste {
     pub stats: HashMap<String, [u64; 4]>,
     pub hidden: HashSet<String>,
+    pub hits: Vec<Item>,
+    pub album_due: Option<std::time::Instant>,
+    album_checked: Option<std::time::Instant>,
     current: Option<String>,
     last: u64,
     heard: u64,
@@ -77,6 +80,95 @@ impl Taste {
     }
 }
 
+// Use only top results that actually contain the requested terms. Results
+// lower down the catalogue page are candidates, never positive evidence.
+fn relevant(query: &str, item: &Item) -> bool {
+    let query = query.to_lowercase().replace(" by ", " ");
+    let words = |c: char| c.is_whitespace() || c.is_ascii_punctuation();
+    let haystack = format!("{} {}", item.title, item.subtitle).to_lowercase();
+    query.chars().filter(|c| !words(*c)).count() >= 2
+        && query
+            .split(words)
+            .filter(|w| !w.is_empty())
+            .all(|term| haystack.split(words).any(|word| word == term))
+}
+
+impl State {
+    pub(super) fn remember_results(&mut self, query: &str) {
+        for r in self
+            .results
+            .iter()
+            .take(5)
+            .filter(|r| relevant(query, &r.item))
+            .take(2)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+        {
+            self.taste.hits.retain(|i| i.entry != r.item.entry);
+            self.taste.hits.insert(0, r.item.clone());
+        }
+        self.taste.hits.truncate(40);
+    }
+    // At most one lookup per Home visit, after navigation settles. Use the
+    // existing collection gate and cache, without changing the search view.
+    pub(super) fn poll_albums(&mut self, ui: &super::Studio) {
+        use super::{Duration, Instant, PlaybackPhase};
+        let Some(due) = self.taste.album_due else {
+            return;
+        };
+        if self.fixture
+            || ui.get_page() != 0
+            || self
+                .taste
+                .album_checked
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(300))
+        {
+            self.taste.album_due = None;
+            return;
+        }
+        if due > Instant::now()
+            || self.remote_job.is_some()
+            || self.search.is_some()
+            || self.suggest_job.is_some()
+            || ui.get_playlist_form() != 0
+            || matches!(
+                self.snapshot.as_ref().map(|s| &s.phase),
+                Some(PlaybackPhase::Opening | PlaybackPhase::Recovering)
+            )
+        {
+            return;
+        }
+        self.taste.album_due = None;
+        let mut artists = Vec::<&str>::new();
+        for i in self
+            .list
+            .history
+            .iter()
+            .take(12)
+            .chain(self.taste.hits.iter().take(8))
+            .chain(self.likes.iter().take(12))
+            .chain(self.playlists.iter().rev().flat_map(|p| &p.items).take(24))
+        {
+            let Entry::External(id) = &i.entry else {
+                continue;
+            };
+            if !self.taste.allows(i) || self.taste.stats.get(id).is_some_and(|s| s[2] > s[1]) {
+                continue;
+            }
+            let name = i.subtitle.split(", ").next().unwrap_or_default().trim();
+            if catalog::valid_query(name) && !name.contains("://") && !artists.contains(&name) {
+                artists.push(name)
+            }
+        }
+        if !artists.is_empty() {
+            let artist = artists[day() as usize % artists.len()].to_owned();
+            self.taste.album_checked = Some(Instant::now());
+            self.request_remote("albums", &artist);
+        }
+    }
+}
+
 pub(super) fn shelf(s: &State) -> Vec<Group> {
     let likes: HashSet<_> = s.likes.iter().take(512).map(|i| &i.entry).collect();
     let lists: Vec<_> = s
@@ -102,6 +194,7 @@ pub(super) fn shelf(s: &State) -> Vec<Group> {
         .list
         .history
         .iter()
+        .chain(&s.taste.hits)
         .chain(s.known.iter().map(|r| &r.item))
         .chain(s.likes.iter().take(512))
         .chain(lists)
@@ -112,6 +205,7 @@ pub(super) fn shelf(s: &State) -> Vec<Group> {
             && saved.is_empty()
             && followed.is_empty()
             && s.list.history.is_empty()
+            && s.taste.hits.is_empty()
             && s.taste.stats.is_empty())
     {
         return discovery::open_music()
@@ -140,6 +234,7 @@ pub(super) fn shelf(s: &State) -> Vec<Group> {
                 album: albums.get(&i.entry).copied().unwrap_or_default(),
                 liked: likes.contains(&i.entry),
                 playlist: saved.contains(&i.entry),
+                search: s.taste.hits.iter().position(|r| r.entry == i.entry),
                 followed: followed.contains(i.subtitle.as_str()),
                 recent: s.list.history.iter().position(|h| h.entry == i.entry),
                 plays: stats[0],
@@ -164,6 +259,7 @@ pub(super) fn shelf(s: &State) -> Vec<Group> {
     let mut emitted = HashSet::new();
     for (lens, name, subtitle) in [
         (Lens::Daily, "Daylight", "Your daily selection"),
+        (Lens::Trail, "Search trail", "From your recent searches"),
         (Lens::Unheard, "Side streets", "New to you this week"),
         (Lens::Returns, "Heavy rotation", "Recent repeat plays"),
         (Lens::Archive, "Time capsule", "Away for a month"),
@@ -197,12 +293,26 @@ pub(super) fn shelf(s: &State) -> Vec<Group> {
                     && !album.artist.is_empty()
                     && signals.iter().any(|r| {
                         !r.hidden
-                            && (r.liked || r.followed || r.finishes > 0)
-                            && r.artist.eq_ignore_ascii_case(&album.artist)
+                            && r.skips <= r.finishes
+                            && (r.liked
+                                || r.followed
+                                || r.playlist
+                                || r.finishes > 0
+                                || r.recent.is_some()
+                                || r.search.is_some())
+                            && r.artist.split(", ").any(|name| {
+                                !name.is_empty()
+                                    && album
+                                        .artist
+                                        .split(", ")
+                                        .any(|a| name.eq_ignore_ascii_case(a))
+                            })
                     })
                     && album_ids.insert(album.id.clone())
                 {
-                    groups.insert(1.min(groups.len()), State::remote_group(&album));
+                    let mut group = State::remote_group(&album);
+                    group.subtitle = format!("Album · {}", album.artist);
+                    groups.insert(1.min(groups.len()), group);
                     if album_ids.len() == 2 {
                         return groups;
                     }

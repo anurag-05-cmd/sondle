@@ -1,5 +1,5 @@
 # Run from the reviewed checkout. Private material never goes in argv or files as plaintext.
-param([switch]$Initialize, [string]$Digest, [long]$Size)
+param([switch]$Initialize, [string]$Digest, [long]$Size, [string]$SyncOrigin)
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Security
 $root = Split-Path $PSScriptRoot
@@ -21,6 +21,18 @@ try {
         $stream = [IO.File]::Open($keyPath,[IO.FileMode]::CreateNew)
         try { $stream.Write($sealed,0,$sealed.Length) } finally { $stream.Dispose() }
         [IO.File]::WriteAllText($pinPath,$pair[0])
+        return
+    }
+    if ($SyncOrigin) {
+        if ($SyncOrigin -cnotmatch '^https://sondle-sync\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.workers\.dev$' -or $Digest) { throw 'Expected Sondle Worker origin only' }
+        $secret = [Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($keyPath),$null,$scope)
+        [Convert]::ToBase64String($secret) | node --input-type=module -e '
+            import {signService} from "./ci/sign-release.mjs";
+            import {readFileSync} from "node:fs";
+            const key={type:"pkcs8",format:"der",key:Buffer.from(readFileSync(0,"ascii").trim(),"base64")};
+            const pin=readFileSync("prototypes/studio-slint/publisher.hex","ascii").trim();
+            console.log(JSON.stringify(signService(process.argv[1],key,pin)));' $SyncOrigin
+        if ($LASTEXITCODE) { throw 'Service signing failed' }
         return
     }
     if ($Digest -cnotmatch '^[0-9a-f]{64}$' -or $Size -lt 1) { throw 'Expected verified GitHub player SHA-256 and byte size' }
