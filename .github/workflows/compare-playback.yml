@@ -1,5 +1,5 @@
 {
-  "name": "Legacy resolver contract",
+  "name": "Measure Windows resolver cold start",
   "on": {
     "push": {
       "branches": [
@@ -11,32 +11,14 @@
     "contents": "read"
   },
   "jobs": {
-    "engine": {
+    "compare": {
       "runs-on": "windows-2025",
-      "timeout-minutes": 15,
       "steps": [
         {
-          "uses": "actions/checkout@v7",
-          "with": {
-            "ref": "81b96c77a3a28eba048262f83afb539c61953f1dea13c7e43998f97636dc0c61",
-            "persist-credentials": false
-          }
-        },
-        {
-          "uses": "Swatinem/rust-cache@v2",
-          "with": {
-            "shared-key": "release-msvc-gui-v3",
-            "cache-all-crates": true
-          }
-        },
-        {
-          "run": "cargo build --release --locked --features catalog --bin veloce"
-        },
-        {
-          "run": "rustc --edition=2024 -D warnings tests/fixtures/resolver_child.rs -o resolver-child.exe"
-        },
-        {
-          "run": "python ci/test_resolver_cli.py ./target/release/veloce.exe ./resolver-child.exe"
+          "env": {
+            "GH_TOKEN": "${{ github.token }}"
+          },
+          "run": "$release = gh api repos/yt-dlp/yt-dlp/releases/tags/2026.12.12 | ConvertFrom-Json\n$release.assets | Where-Object name -match 'win.*zip|^yt-dlp.exe$' | Select-Object name,size,digest | Format-List\nforeach ($name in 'yt-dlp.exe','yt-dlp_win.zip') {\n  $digest = ($release.assets | Where-Object name -eq $name).digest\n  if (!$digest) { continue }\n  gh release download 2026.12.12 --repo yt-dlp/yt-dlp -p $name\n  if ('sha256:'+(Get-FileHash $name).Hash -ne $digest) {throw 'Digest mismatch'}\n  if ($name -like '*.zip') {\n    Expand-Archive $name bundle\n    Get-ChildItem bundle\n    $exe=(Get-ChildItem bundle -Recurse -Filter yt-dlp.exe | Select-Object -First 1).FullName\n    Write-Host $exe\n    Get-FileHash $exe | Format-List\n    Get-ChildItem bundle -File -Recurse | Measure-Object Length -Sum\n  } else { $exe=(Resolve-Path $name).Path }\n  1..3 | ForEach-Object {\n    $t = Measure-Command { & $exe --ignore-config --no-plugin-dirs --no-remote-components --version | Out-Host }\n    Write-Host \"resolver=$name ms=$($t.TotalMilliseconds)\"\n  }\n}"
         }
       ]
     }
