@@ -1,6 +1,6 @@
 ## Sondle for Windows 10 and 11 x64
 
-**[Download the Windows installer](https://github.com/anurag-05-cmd/sondle/releases/download/windows-0.1.0-preview.3/Sondle-Setup-x64.exe)** | [Portable ZIP](https://github.com/anurag-05-cmd/sondle/releases/download/windows-0.1.0-preview.3/Sondle-Portable-x64.zip)
+**[Download the Windows installer](https://github.com/anurag-05-cmd/sondle/releases/download/windows-0.1.0-preview.4/Sondle-Setup-x64.exe)** | [Portable ZIP](https://github.com/anurag-05-cmd/sondle/releases/download/windows-0.1.0-preview.4/Sondle-Portable-x64.zip)
 
 Close Sondle and run **Sondle-Setup-x64.exe** over your existing installation. Your local library and preferences stay in place. For a portable copy, extract the **entire ZIP**, including the **_internal** folder, into a new directory. Open **sondle.exe**. No separate Python or Rust installation is needed.
 
@@ -12,7 +12,7 @@ The Windows helper is now unpacked during installation. This uses about 18 MB mo
 
 ### Lyrics
 
-Open the wave icon and select **Look up**. Sondle requests a matching recording from LRCLIB. For YouTube tracks without a match, the bundled yt-dlp checks for timed captions on the same video. Automatic captions are labelled and can be inaccurate. Some songs have neither source. Local .lrc files still work offline.
+Open the wave icon and select **Look up**. Sondle requests a matching recording from LRCLIB. When the full list of singers yields no match, a YouTube song with a known album can be checked once under the lead singer. The title, album and duration checks still apply. For YouTube tracks without a match, the bundled yt-dlp checks for timed captions on the same video. Automatic captions are labelled and can be inaccurate. Some songs have neither source. Local .lrc files still work offline.
 
 ### Verification and limits
 
@@ -20,7 +20,7 @@ The installer and portable tests use controlled AAC streams with delayed startup
 
 This preview is unsigned. Keep Windows security protections enabled. SHA256SUMS is available for download integrity. Cloud accounts and automatic updates remain disabled.
 
-[Windows checks](https://github.com/anurag-05-cmd/sondle/actions/runs/49503844689) | [Player source](https://github.com/anurag-05-cmd/sondle/tree/05a7352f87f4c4d2d5516ac11821d466cc712dd35348b7f2a36ed260e83ca9b9)
+[Windows checks](https://github.com/anurag-05-cmd/sondle/actions/runs/49508207958) | [Player source](https://github.com/anurag-05-cmd/sondle/tree/8a15c90562549a83429361f251d571b766b3e874bebe924e9e9dfcf3ac57e0f4)
 
 ### Included tools and source
 
