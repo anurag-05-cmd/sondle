@@ -19,7 +19,7 @@ test("first deploy and a reviewed migration",()=>{
    const calls=[];
    deploy({...env,SONDLE_D1_ID:existing?uuid:""},a=>{
      calls.push(a.join(" "));
-     if(a[1]==="create")created=true;
+     if(a[1]==="create"){assert.deepEqual(a,["d1","create","sondle"]);created=true;}
      return created?db:"[]";
    },template,t=>assert.ok(t.includes(uuid) && !t.includes("fixture")));
    assert.equal(calls.some(c=>c.includes("create")),!existing);

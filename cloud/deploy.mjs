@@ -17,7 +17,7 @@ export function deploy(env, cmd, template, save) {
   if (rows.length && (!expected || rows.length!==1 || expected!==rows[0].uuid))
     throw Error("Existing database. Verify ownership and set SONDLE_D1_ID to its UUID before migration.");
   if (!rows.length && expected) throw Error("Expected database not found. Check the account.");
-  if (!rows.length) cmd(["d1","create","sondle","--json"]);
+  if (!rows.length) cmd(["d1","create","sondle"]);
   const id=rows.length ? rows[0].uuid : list()[0]?.uuid;
   if (!dbID.test(id ?? "")) throw Error("D1 binding not verified");
   save(template.replace("REPLACE_WITH_D1_ID",id));
@@ -30,8 +30,13 @@ export function deploy(env, cmd, template, save) {
 
 if (import.meta.url===pathToFileURL(process.argv[1]).href) {
   const invoke=args=>{
-    const result=execFileSync("wrangler",args,{encoding:"utf8",stdio:["ignore","pipe","inherit"]});
-    if (!args.includes("--json")) process.stdout.write(result);
+    let result;
+    try {
+      result=execFileSync("wrangler",args,{encoding:"utf8",stdio:["ignore","pipe","inherit"]});
+    } catch {
+      throw Error("Wrangler failed during "+args.slice(0,2).join(" "));
+    }
+    if (!args.includes("--json") && args[1]!=="create") process.stdout.write(result);
     return result;
   };
   deploy(process.env,invoke,readFileSync("wrangler.toml","utf8"),t=>writeFileSync("release.toml",t,{flag:"wx"}));
