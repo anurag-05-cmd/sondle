@@ -38,6 +38,8 @@ fn trusted_media_url(value: &str) -> bool {
     };
     let host = url.host_str().unwrap_or_default();
     url.scheme() == "https"
+        && url.port().is_none()
+        && url.fragment().is_none()
         && url.username().is_empty()
         && url.password().is_none()
         && (host == "googlevideo.com" || host.ends_with(".googlevideo.com"))
@@ -52,6 +54,8 @@ pub(super) fn select_direct_audio(value: &Value) -> Result<StreamTicket> {
         .as_array()
         .ok_or(ProviderError::NoDirectAudio)?;
     let mut selected: Option<StreamTicket> = None;
+    let mut preferred = false;
+    let mut expired = false;
     let mut protected = false;
     let mut ciphered = false;
     for item in formats {
@@ -76,20 +80,42 @@ pub(super) fn select_direct_audio(value: &Value) -> Result<StreamTicket> {
         if bitrate == 0 || bitrate > 512_000 {
             continue;
         }
+        let parsed = reqwest::Url::parse(url).map_err(|_| ProviderError::InvalidResponse)?;
+        let mut expiration = parsed.query_pairs().filter(|(k, _)| k == "expire");
+        let expires_at = match expiration.next() {
+            Some((_, value)) => Some(
+                value
+                    .parse::<u64>()
+                    .map_err(|_| ProviderError::InvalidResponse)?,
+            ),
+            None => None,
+        };
+        if expiration.next().is_some() {
+            return Err(ProviderError::InvalidResponse);
+        }
+        let ticket = StreamTicket {
+            url: url.to_owned(),
+            bitrate,
+            expires_at,
+            headers: Default::default(),
+        };
+        if ticket.ensure_fresh().is_err() {
+            expired = true;
+            continue;
+        }
+        let primary = item["itag"].as_u64() == Some(140);
         if selected
             .as_ref()
-            .is_none_or(|ticket| bitrate > ticket.bitrate)
+            .is_none_or(|prev| (primary, bitrate) > (preferred, prev.bitrate))
         {
-            selected = Some(StreamTicket {
-                url: url.to_owned(),
-                bitrate,
-                expires_at: None,
-                headers: Default::default(),
-            });
+            preferred = primary;
+            selected = Some(ticket);
         }
     }
     selected.ok_or(if protected {
         ProviderError::ProtectedAudio
+    } else if expired {
+        ProviderError::ExpiredTicket
     } else if ciphered {
         ProviderError::CipheredAudio
     } else {

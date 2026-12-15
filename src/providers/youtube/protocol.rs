@@ -1,6 +1,4 @@
 use super::{ProviderError, Result};
-use reqwest::blocking::Response;
-use std::io::Read;
 use std::time::Duration;
 
 pub(super) fn check_status(status: u16) -> Result<()> {
@@ -36,32 +34,12 @@ pub(super) fn retry_once<T>(
     }
 }
 
-pub(super) fn send(mut request: impl FnMut() -> reqwest::Result<Response>) -> Result<Response> {
-    retry_once(
-        || {
-            let response = request().map_err(|error| {
-                if error.is_timeout() || error.is_connect() {
-                    ProviderError::TransientNetwork
-                } else {
-                    ProviderError::Network
-                }
-            })?;
-            check_status(response.status().as_u16())?;
-            Ok(response)
-        },
-        || std::thread::sleep(Duration::from_millis(150)),
-    )
-}
-pub(super) fn read_bounded(reader: impl Read, limit: u64) -> Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    reader
-        .take(limit + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| ProviderError::Network)?;
-    if bytes.len() as u64 > limit {
+pub(super) fn append(bytes: &mut Vec<u8>, chunk: &[u8], limit: usize) -> Result<()> {
+    if chunk.len() > limit.saturating_sub(bytes.len()) {
         return Err(ProviderError::OversizedResponse);
     }
-    Ok(bytes)
+    bytes.extend_from_slice(chunk);
+    Ok(())
 }
 
 pub(super) fn find_client_version(page: &str) -> Option<String> {

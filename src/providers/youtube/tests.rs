@@ -1,8 +1,7 @@
-use super::protocol::{check_status, find_client_version, read_bounded, retry_once};
+use super::protocol::{append, check_status, find_client_version, retry_once};
 use super::resolver::check_playability;
 use super::*;
 use serde_json::{Value, json};
-use std::io;
 
 fn item(id: &str) -> Value {
     json!({"musicResponsiveListItemRenderer":{
@@ -74,16 +73,13 @@ fn bootstrap_and_body_limits() {
         Some("1.20261212.01.00")
     );
     assert!(find_client_version(r#"{"INNERTUBE_CLIENT_VERSION":"bad"}"#).is_none());
+    let mut bytes = vec![];
+    append(&mut bytes, &[1; 32], 32).unwrap();
     assert_eq!(
-        read_bounded(io::Cursor::new(vec![0; 33]), 32).unwrap_err(),
-        ProviderError::OversizedResponse
+        append(&mut bytes, &[2], 32),
+        Err(ProviderError::OversizedResponse)
     );
-    assert_eq!(
-        read_bounded(io::Cursor::new(vec![0; 32]), 32)
-            .unwrap()
-            .len(),
-        32
-    );
+    assert_eq!(bytes.len(), 32);
 }
 
 #[test]
@@ -221,4 +217,52 @@ fn retries_temporary_failure_only_once_and_never_retries_denials() {
         assert_eq!(result, Err(error));
         assert_eq!(calls, 1);
     }
+}
+
+fn metadata(id: &str, seconds: &str) -> Value {
+    json!({"videoDetails":{"videoId":id,"title":"Test song","author":"Fixture","lengthSeconds":seconds},
+    "playabilityStatus":{"status":"OK"},"streamingData":{"adaptiveFormats":[
+        {"mimeType":"audio/mp4; codecs=mp4a.40.2","url":"https://r1.googlevideo.com/audio?expire=4102444800","bitrate":96000,"itag":140},
+        {"mimeType":"audio/mp4; codecs=mp4a.40.2","url":"https://r1.googlevideo.com/high","bitrate":160000,"itag":141}
+    ]}})
+}
+#[test]
+fn direct_audio_metadata_and_expiry() {
+    let id = "AAAAAAAAAAA";
+    let mut data = metadata(id, "21600");
+    let item = parse_recording(id, &data).unwrap();
+    assert_eq!(item.song.duration_ms, Some(21_600_000));
+    assert_eq!(item.ticket.bitrate, 96000);
+    assert!(parse_recording("BBBBBBBBBBB", &data).is_err());
+    let formats = data["streamingData"]["adaptiveFormats"]
+        .as_array_mut()
+        .unwrap();
+    formats.truncate(1);
+    formats[0]["url"] = json!("https://r1.googlevideo.com/a?expire=1");
+    assert!(matches!(
+        parse_recording(id, &data),
+        Err(ProviderError::ExpiredTicket)
+    ));
+}
+#[test]
+fn cancelled_request_never_contacts_network() {
+    let mut p = LeanProvider::new().unwrap();
+    let stop = Cancellation::default();
+    stop.cancel();
+    assert!(p.recording("AAAAAAAAAAA", stop).is_err());
+    assert_eq!(p.metrics(), (0, 0));
+}
+#[test]
+fn fresh_hit_and_stale_ticket_rules() {
+    let id = "AAAAAAAAAAA";
+    let mut provider = LeanProvider::new().unwrap();
+    let recording = parse_recording(id, &metadata(id, "320")).unwrap();
+    provider.cache.push_back(Cached {
+        created: Instant::now(),
+        recording,
+    });
+    assert!(provider.recording(id, Cancellation::default()).is_ok());
+    assert_eq!(provider.metrics(), (0, 0));
+    provider.cache[0].recording.ticket.expires_at = Some(1);
+    assert!(!provider.cache[0].fresh());
 }

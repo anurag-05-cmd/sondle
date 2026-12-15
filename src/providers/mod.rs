@@ -71,6 +71,7 @@ impl std::error::Error for ProviderError {}
 pub type Result<T> = std::result::Result<T, ProviderError>;
 
 /// Deliberately no Debug implementation: a URL may contain a signed ticket.
+#[derive(Clone)]
 pub struct StreamTicket {
     pub url: String,
     pub bitrate: u64,

@@ -85,7 +85,10 @@ impl Cancellation {
         }
     }
 
-    async fn run<T>(&self, future: impl Future<Output = io::Result<T>>) -> io::Result<T> {
+    pub(crate) async fn run<T>(
+        &self,
+        future: impl Future<Output = io::Result<T>>,
+    ) -> io::Result<T> {
         let mut future = std::pin::pin!(future);
         let mut tick = std::pin::pin!(tokio::time::sleep(Duration::from_millis(10)));
         poll_fn(|cx| {
@@ -108,6 +111,7 @@ pub struct Metrics {
     pub requests: u64,
     pub retries: u64,
     pub verified_blocks: u64,
+    pub received_bytes: u64,
     pub discarded_bytes: u64,
     pub peak_block_bytes: usize,
 }
@@ -330,6 +334,7 @@ async fn fetch_block(
             return Err(transient("range body interrupted"));
         }
     } {
+        metrics.received_bytes += chunk.len() as u64;
         if chunk.len() as u64 > expected - bytes.len() as u64 {
             return Err(protocol("oversized range body"));
         }
