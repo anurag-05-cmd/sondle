@@ -563,11 +563,7 @@ fn run_track_with(
         hint,
         device,
         |position, duration| {
-            if !reported && control.structured {
-                reported = true;
-                control.emit(String::new(),json!({"event":"first_pcm","elapsed_ms":started.elapsed().as_secs_f64()*1000.0}));
-            }
-            if control.gui && !reported {
+            if (control.gui || control.structured) && !reported {
                 reported = true;
                 eprintln!("audio_track_first_pcm_ms={}", started.elapsed().as_millis());
                 if let Some(ms) = transfer.as_ref().and_then(|reader| reader.first_byte_ms()) {
@@ -941,17 +937,25 @@ struct Lookahead {
 }
 
 #[cfg(feature = "lean-provider")]
-struct Speculation(veloce::transport::Cancellation, std::thread::JoinHandle<()>);
+struct Speculation(
+    veloce::transport::Cancellation,
+    Option<std::thread::JoinHandle<()>>,
+);
 #[cfg(feature = "lean-provider")]
 impl Drop for Speculation {
     fn drop(&mut self) {
-        if !self.1.is_finished() {
-            self.0.cancel()
+        self.0.cancel();
+        if let Some(handle) = self.1.take() {
+            let _ = handle.join();
         }
     }
 }
 impl Lookahead {
     fn take_for(&mut self, entry: &Entry) -> Option<RecoveringAudio> {
+        #[cfg(feature = "lean-provider")]
+        {
+            self.native = None;
+        }
         self.attempted = None;
         self.checked = None;
         match self.next.take() {
@@ -1009,6 +1013,10 @@ impl Lookahead {
         if self.attempted != candidate {
             // Drop/reap a stale job before replacing it. No queue lock held.
             self.next = None;
+            #[cfg(feature = "lean-provider")]
+            {
+                self.native = None;
+            }
             self.attempted = None;
         }
         if !transfer_done
@@ -1023,8 +1031,8 @@ impl Lookahead {
         {
             self.attempted = candidate.clone();
             #[cfg(feature = "lean-provider")]
-            if !matches!(media::native_enabled(), Ok(false)) {
-                if media::native_enabled().is_err() {
+            if let result @ (Ok(true) | Err(_)) = media::native_enabled() {
+                if result.is_err() {
                     return;
                 }
                 let stop = veloce::transport::Cancellation::default();
@@ -1036,7 +1044,7 @@ impl Lookahead {
                         let _ = media::recording(&id, worker);
                     })
                 {
-                    self.native = Some(Speculation(stop, handle))
+                    self.native = Some(Speculation(stop, Some(handle)))
                 }
                 return;
             }
