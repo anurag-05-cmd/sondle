@@ -1,0 +1,54 @@
+name: Sondle sync on Cloudflare Free
+on:
+  workflow_dispatch:
+    inputs:
+      free:
+        description: Confirm a dedicated Workers Free account with no billing enabled
+        required: true
+        default: false
+        type: boolean
+  push:
+    branches: [main]
+    paths: ['cloud/**', '.github/workflows/cloud.yml']
+permissions:
+  contents: read
+concurrency:
+  group: sondle-cloud
+  cancel-in-progress: false
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: node --test cloud/test-deploy.mjs
+      - run: node --experimental-sqlite --test cloud/test.mjs
+      - name: Validate the Worker with no credentials
+        working-directory: cloud
+        run: |
+          npm install --global wrangler@4.173.0
+          sed 's/REPLACE_WITH_D1_ID/00000000-0000-0000-0000-000000000000/' wrangler.toml > release.toml
+          wrangler deploy --dry-run --config release.toml --var CLIENT_ID:fixtureclient123
+          wrangler d1 migrations apply sondle --config release.toml --local
+  deploy:
+    if: github.event_name == 'workflow_dispatch' && inputs.free && github.ref == 'refs/heads/main' && github.repository == 'anurag-05-cmd/sondle'
+    needs: test
+    environment: cloudflare-free
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: npm install --global wrangler@4.173.0
+      - name: Migrate the dedicated D1 database and deploy the Worker
+        working-directory: cloud
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          SONDLE_GITHUB_CLIENT_ID: ${{ vars.SONDLE_GITHUB_CLIENT_ID }}
+          SONDLE_D1_ID: ${{ vars.SONDLE_D1_ID }}
+          SONDLE_FREE: confirmed
+        run: node deploy.mjs

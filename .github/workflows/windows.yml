@@ -29,6 +29,8 @@ on:
       - '.github/windows-preview.md'
       - 'README.md'
       - 'docs/**'
+      - 'cloud/**'
+      - '.github/workflows/cloud.yml'
   workflow_dispatch:
 
 permissions:
