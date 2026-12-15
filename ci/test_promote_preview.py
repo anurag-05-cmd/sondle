@@ -49,3 +49,16 @@ class Promotion(unittest.TestCase):
             (root / "other").mkdir()
             with self.assertRaises(ValueError):
                 preview.stage(plan, archive, root / "other")
+
+    def test_update_rejects_tampering(self):
+        plan = copy.deepcopy(self.plan)
+        plan.setdefault("update", dict(version=plan["tag"][8:], size=2,
+                                       sha256="0"*64, signature="0"*128))
+        for key, value in (("version", "2.0.0"), ("size", 0), ("sha256","0"*64),
+                           ("signature","0"*128)):
+            with self.assertRaises(ValueError):
+                preview.validate_update(plan | {"update": plan["update"] | {key:value}})
+
+    def test_signed_asset_list(self):
+        self.assertEqual(len(preview.assets({})), 3)
+        self.assertEqual(preview.assets({"update": {}})[-2:], ("sondle.exe","sondle-update.json"))

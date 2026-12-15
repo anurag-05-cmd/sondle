@@ -24,6 +24,40 @@ def sha(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def validate_update(plan):
+    manifest = plan["update"]
+    require(set(manifest) == {"version","size","sha256","signature"}, "Unexpected manifest fields")
+    require(manifest["version"] == plan["tag"].removeprefix("windows-"), "Update version mismatch")
+    require(type(manifest["size"]) is int and 0 < manifest["size"] <= 96 * 1024 * 1024,
+            "Bad player size")
+    require(re.fullmatch("[0-9a-f]{64}", manifest["sha256"])
+            and re.fullmatch("[0-9a-f]{128}", manifest["signature"]), "Malformed update")
+    verified = subprocess.run(["node", ROOT / "ci/verify-update.mjs"],
+                              input=json.dumps(manifest).encode("ascii"), check=False)
+    require(verified.returncode == 0, "Player signature rejected")
+
+
+def stage_update(plan, dest):
+    # Never execute the candidate in the publishing job.
+    validate_update(plan)
+    doc = plan["update"]
+    with zipfile.ZipFile(dest / FILES[0]) as package:
+        require(package.namelist().count("sondle.exe") == 1, "Missing or duplicate player")
+        require(package.getinfo("sondle.exe").file_size == doc["size"], "Player size mismatch")
+        with package.open("sondle.exe") as src, (dest / "sondle.exe").open("xb") as out:
+            shutil.copyfileobj(src, out)
+    require(sha(dest / "sondle.exe") == doc["sha256"], "Signed player mismatch")
+    (dest / "sondle-update.json").write_text(json.dumps(doc), "ascii")
+    with (dest / "SHA256SUMS").open("a", encoding="ascii") as sums:
+        for name in ("sondle.exe", "sondle-update.json"):
+            sums.write(f"{sha(dest / name)}  {name}\n")
+
+
+def assets(plan):
+    extra = ("sondle.exe", "sondle-update.json") if "update" in plan else ()
+    return (*FILES, "SHA256SUMS", *extra)
+
+
 def read_plan():
     plan = json.loads((ROOT / ".github/windows-preview.json").read_text("utf-8"))
     require(re.fullmatch(r"windows-\d+\.\d+\.\d+-preview\.[1-9]\d*", plan["tag"]), "Invalid tag")
@@ -32,6 +66,10 @@ def read_plan():
     require(sorted(plan["files"]) == list(FILES), "Unexpected release files")
     for digest in [plan["archive_sha256"], *plan["files"].values()]:
         require(re.fullmatch(r"[a-f0-9]{64}", digest), "Invalid digest")
+    if "update" in plan:
+        validate_update(plan)
+    else:
+        require(re.fullmatch(r"windows-0\.1\.0-preview\.[1-4]",plan["tag"]), "Missing signed update")
     notes = NOTES.read_text("utf-8")
     require(all(x in notes for x in (plan["tag"], plan["commit"], str(plan["run"]))),
             "Release notes disagree with promotion record")
@@ -82,10 +120,12 @@ def promote():
         with archive.open("xb") as stream:
             subprocess.run(["gh", "api", f"repos/{REPO}/{endpoint}/zip"], stdout=stream, check=True)
         stage(p, archive, dest)
+        if "update" in p:
+            stage_update(p, dest)
         tag = p["tag"]
         require(not any(ref["ref"] == "refs/tags/" + tag for ref in api("git/matching-refs/tags/" + tag)),
                 "Existing tag, refusing to overwrite")
-        names = (*FILES, "SHA256SUMS")
+        names = assets(p)
         subprocess.run(["gh", "release", "create", tag, "--repo", REPO, "--target", p["commit"],
                         "--title", "Sondle for Windows · " + tag.removeprefix("windows-"),
                         "--prerelease", "--latest=false", "--notes-file", NOTES,
@@ -98,7 +138,7 @@ def verify_public(plan, dest):
     release = api("releases/tags/" + tag)
     require(release["prerelease"] and not release["draft"], "Unexpected release visibility")
     require(api("git/ref/tags/" + tag)["object"]["sha"] == plan["commit"], "Wrong source tag")
-    for name in (*FILES, "SHA256SUMS"):
+    for name in assets(plan):
         url = f"https://github.com/{REPO}/releases/download/{tag}/{name}"
         target = dest / ("public-" + name)
         subprocess.run(["curl", "-q", "--proto", "=https", "--fail", "--silent", "--show-error",

@@ -7,4 +7,10 @@ The public download comes from a GitHub prerelease. Ordinary code pushes only ru
 3. Review both files together. A push changing the JSON on main authorizes public distribution. The publisher checks origin, hashes, release notes and tag availability before sending the original bytes to GitHub Releases. It never runs a downloaded executable.
 4. Check the anonymous download diagnostics and update the download links in the homepage. Keep previous versioned links intact. If a run fails, inspect the release and tag before retrying. Manual dispatch uses the same checks and refuses to replace existing tags.
 
-The preview tag prefix keeps unsigned builds out of the signed player update feed. Publishing uses the temporary Actions token. No personal token or signing credential is needed for these previews.
+## Signed player updates
+
+Starting with Preview 5 the player checks both Windows preview and stable tags. A signed player update requires a compatible installed yt-dlp and QuickJS runtime. Use the full installer or ZIP for runtime changes. Windows Authenticode signing of installers is separate.
+
+Before pushing the plan in step 3, check out the reviewed candidate on the publisher's Windows machine. Confirm the version in the Studio manifest. Compare the verified player digest and size from the successful package log with the raw veloce.exe artifact from that same run. Use PowerShell 7 and Node.js to run `./ci/publisher.ps1 -Digest <sha256> -Size <bytes>` and place the returned public object under the plan's `update` field. Never sign a digest supplied by an issue, PR or unverified build. Keep the DPAPI-protected key outside Git. The original Windows account and machine are required for signing. Losing the key requires a new manually verified install to rotate the trust anchor.
+
+The publishing job checks the signature against its pinned Ed25519 key, verifies the player extracted from the verified ZIP, and checks all five public downloads. The release signing key never enters GitHub Actions. The player rechecks the signature and binary digest before installation. The raw player asset is for the updater only. New users need the installer or the complete ZIP.
