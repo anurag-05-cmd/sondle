@@ -1,0 +1,19 @@
+name: Preview 8 source checks
+on:
+  push:
+    branches: [sondle-preview8-integration]
+permissions:
+  contents: read
+jobs:
+  format:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Generate rustfmt patch
+        run: |
+          rustfmt --edition 2024 --config skip_children=true prototypes/studio-slint/src/*.rs src/*.rs
+          git diff --no-color -- src prototypes/studio-slint/src | python3 -c 'import sys,base64; print("FORMATPATCH:"+base64.b64encode(sys.stdin.buffer.read()).decode())'
+  windows:
+    uses: ./.github/workflows/studio-prototype.yml
