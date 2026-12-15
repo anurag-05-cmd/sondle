@@ -6,7 +6,9 @@ Download the **Sondle-InnerTube-Setup-x64.exe** or portable ZIP from the [InnerT
 
 Sondle is a native music player for Windows x64. Play a local WAV or AAC-LC recording in an M4A/MP4 container, open an authorised HTTPS stream, or explore the small [open music catalogue](assets/open-music.json). The Rust player uses Slint, Rodio and Symphonia. Local playback needs no account or resolver.
 
-This is a test build. Playback is limited to authorized direct AAC streams with compatible HTTP range support. A successful build does not certify live playback. Update manually from the experimental release page.
+To upgrade, close both players and run the new **Sondle-InnerTube-Setup-x64.exe** over the existing InnerTube installation. No uninstall is needed. Check the installed version in Settings. Experimental releases use a separate installer and do not replace stable Sondle.
+
+This is a test build. Playback is limited to authorized direct AAC streams with compatible HTTP range support. Availability can vary by recording and network.
 
 ## Build the desktop player
 
@@ -47,7 +49,7 @@ The bundled manifest lists three CC0 recordings with their artist, source and li
 
 Online discovery uses a separate RustyPipe metadata worker. Treat this integration as experimental. Upstream changes can disrupt discovery. A matching result does not establish permission or guarantee that a recording will play.
 
-The player uses only its native InnerTube client for YouTube audio. It reads the public Music service worker configuration as data and never executes downloaded code. It stops on access denials, challenges and protected or ciphered-only tracks. Leave signed media URLs and personal data out of bug reports.
+Music search and playback use separate InnerTube requests. Playback uses a single anonymous VISIONOS client profile with a temporary visitor ID. It runs no downloaded code and stops on access denials, challenges and protected or ciphered-only tracks. For YouTube audio without a strong ETag, the player checks the format, byte length and revision against the media URL and verifies each range's total length and Last-Modified date. Leave signed media URLs and personal data out of bug reports.
 
 ## Engineering
 

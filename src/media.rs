@@ -223,22 +223,22 @@ pub(crate) fn recording(
 fn native_open(id: &str, stop: Cancellation) -> crate::Result<Prepared> {
     eprintln!("playback_provider=innertube");
     let record = recording(id, stop.clone())?;
-    let ticket = record.ticket;
-    ticket.ensure_fresh()?;
-    let mut source =
-        ResumableReader::open(&ticket.url, stop).map_err(|error| match error.kind() {
+    record.ticket.ensure_fresh()?;
+    let mut source = record
+        .open_audio(stop)
+        .map_err(|error| match error.kind() {
             io::ErrorKind::PermissionDenied => veloce::providers::ProviderError::HttpForbidden,
             io::ErrorKind::WouldBlock => veloce::providers::ProviderError::RateLimited,
             io::ErrorKind::TimedOut => veloce::providers::ProviderError::TransientNetwork,
             _ => veloce::providers::ProviderError::InvalidResponse,
         })?;
-    if let Some(expiry) = ticket.expires_at {
+    let duration = record.song.duration_ms;
+    if let Some(expiry) = record.ticket.expires_at {
         let id = id.to_owned();
-        let duration = record.song.duration_ms;
         source.renew_before_expiry(expiry, move |stop| {
             let item = recording(&id, stop.clone())
                 .map_err(|_| io::Error::other("ticket renewal failed"))?;
-            if item.song.duration_ms != duration || ticket.bitrate != item.ticket.bitrate {
+            if !record.same_audio(&item) {
                 return Err(io::Error::other("recording changed"));
             }
             let renewed = reqwest::Url::parse(&item.ticket.url)
@@ -257,6 +257,6 @@ fn native_open(id: &str, stop: Cancellation) -> crate::Result<Prepared> {
         reader: Box::new(SharedRange(reader.clone())),
         byte_len: Some(len),
         hint: Some("m4a"),
-        completion: Completion::Http(reader, record.song.duration_ms.map(|ms| ms as f64 / 1000.0)),
+        completion: Completion::Http(reader, duration.map(|ms| ms as f64 / 1000.0)),
     })
 }

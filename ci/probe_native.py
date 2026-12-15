@@ -6,17 +6,24 @@ import sys
 
 # Big Buck Bunny, (c) 2008 Blender Foundation, https://peach.blender.org/about/
 app = Path(sys.argv[1]).resolve(strict=True)
-probe = subprocess.run([app, "resolver-bench", "wuRe9VnV1js"], stdin=subprocess.DEVNULL,
-                       capture_output=True, text=True, timeout=90)
-rows = [json.loads(row) for row in probe.stdout.splitlines() if row.startswith("{")]
-if not rows or rows[0].get("provider") != "innertube":
-    raise SystemExit("Missing native diagnostic")
-reason = rows[0].get("error")
-if reason == "BootstrapMissing":
-    raise SystemExit("Music configuration not found")
-if reason:
-    print("Live playback unverified", reason if reason.isalpha() else "provider failure")
-elif probe.returncode or len(rows) != 2 or not all(r.get("ok") for r in rows):
-    raise SystemExit("Incomplete native resolution")
-else:
-    print("Native cold and warm resolution passed. Full playback unverified.")
+probe = subprocess.run([app, "engine-headless", "yt:wuRe9VnV1js"], stdin=subprocess.DEVNULL,
+                       capture_output=True, text=True, timeout=600)
+rows = [json.loads(line) for line in probe.stdout.splitlines() if line.startswith("{")]
+if probe.returncode:
+    # Include only the provider enum. Never print the remote response or URL.
+    for line in probe.stderr.splitlines():
+        if line.startswith("resolver_result="):
+            reason = json.loads(line.split("=", 1)[1]).get("error")
+            if reason and reason.isalpha():
+                raise SystemExit(f"Native reference failed ({reason})")
+    raise SystemExit("Native reference failed during transport or decoding")
+
+done = [row for row in rows if row.get("event") == "track_complete"]
+if not (any(r.get("event") == "track_open" and r.get("source") == "innertube" for r in rows)
+        and any(r.get("event") == "first_pcm" for r in rows)
+        and len(done) == 1 and done[0].get("duration_verified") is True
+        and done[0].get("samples", 0) > 480_000
+        and done[0].get("transport", {}).get("verified_blocks", 0) > 1
+        and rows[-1].get("event") == "finished" and rows[-1].get("completed") == 1):
+    raise SystemExit("Incomplete native reference playback")
+print("Native playback passed", done[0]["samples"], "samples in", done[0]["decoded_seconds"], "seconds")

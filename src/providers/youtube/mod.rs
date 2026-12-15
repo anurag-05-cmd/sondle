@@ -18,8 +18,33 @@ use std::{
 pub struct Recording {
     pub song: super::catalog::Song,
     pub ticket: StreamTicket,
+    version: Option<resolver::AudioVersion>,
     // Selected by Studio's existing trusted-host, language and ID checks.
     pub captions: std::sync::Arc<serde_json::Value>,
+}
+impl Recording {
+    pub fn same_audio(&self, other: &Self) -> bool {
+        self.song.id == other.song.id
+            && self.song.duration_ms == other.song.duration_ms
+            && self.ticket.bitrate == other.ticket.bitrate
+            && self.version == other.version
+    }
+
+    pub fn open_audio(
+        &self,
+        stop: Cancellation,
+    ) -> std::io::Result<crate::transport::ResumableReader> {
+        let expected = self.version.map(|v| {
+            let date = std::time::UNIX_EPOCH + Duration::from_micros(v.modified_us);
+            (v.length, httpdate::fmt_http_date(date))
+        });
+        crate::transport::ResumableReader::open_with_headers(
+            &self.ticket.url,
+            stop,
+            self.ticket.headers.clone(),
+            expected,
+        )
+    }
 }
 struct Cached {
     created: Instant,
@@ -33,7 +58,7 @@ impl Cached {
 }
 
 fn parse_recording(id: &str, value: &serde_json::Value) -> Result<Recording> {
-    let ticket = select_direct_audio(value)?;
+    let (ticket, version) = select_direct_audio(value)?;
     let meta = &value["videoDetails"];
     if meta["videoId"].as_str() != Some(id) {
         return Err(ProviderError::InvalidResponse);
@@ -95,6 +120,7 @@ fn parse_recording(id: &str, value: &serde_json::Value) -> Result<Recording> {
     }
     Ok(Recording {
         ticket,
+        version,
         captions: std::sync::Arc::new(
             json!({"id":id,"duration":secs,"requested_subtitles":tracks}),
         ),
@@ -155,7 +181,7 @@ impl LeanProvider {
             return Ok(hit.clone());
         }
         self.session.stop = stop;
-        let response = self.session.request("player", json!({"videoId":id}));
+        let response = self.session.player(id);
         let previous = std::mem::take(&mut self.session.stop);
         previous
             .check()
@@ -169,10 +195,9 @@ impl LeanProvider {
         if query.trim().is_empty() || query.len() > 1024 || query.chars().any(char::is_control) {
             return Err(ProviderError::InvalidInput);
         }
-        let value = self.session.request(
-            "search",
-            json!({"query": query, "params": "EgWKAQIIAQ%3D%3D"}),
-        )?;
+        let value = self
+            .session
+            .search(json!({"query": query, "params": "EgWKAQIIAQ%3D%3D"}))?;
         parse_songs(&value)
     }
 }
@@ -182,10 +207,9 @@ impl MusicProvider for LeanProvider {
         if query.trim().is_empty() || query.len() > 128 {
             return Err(ProviderError::InvalidInput);
         }
-        let value = self.session.request(
-            "search",
-            json!({"query": query, "params": "EgWKAQIIAQ%3D%3D"}),
-        )?;
+        let value = self
+            .session
+            .search(json!({"query": query, "params": "EgWKAQIIAQ%3D%3D"}))?;
         parse_search(&value)
     }
 }

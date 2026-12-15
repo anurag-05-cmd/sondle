@@ -1,6 +1,6 @@
 [package]
 name = "veloce-studio-preview"
-version = "0.1.0-preview.8"
+version = "0.1.0-preview.8.innertube.1"
 edition = "2024"
 publish = false
 

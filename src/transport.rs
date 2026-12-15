@@ -2,7 +2,8 @@
 //! A complete block is validated before any bytes enter the decoder. No URL
 //! rewriting, authorization refresh, disk staging, or retry of denied requests.
 use reqwest::header::{
-    ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, ETAG, IF_RANGE, RANGE,
+    ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, ETAG, IF_RANGE,
+    LAST_MODIFIED, RANGE,
 };
 use std::future::{Future, poll_fn};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -127,6 +128,7 @@ pub struct ResumableReader {
     url: reqwest::Url,
     cancel: Cancellation,
     pub failure: Arc<OnceLock<io::ErrorKind>>,
+    expected: Option<(u64, String)>,
     identity: Option<(u64, reqwest::header::HeaderValue)>,
     offset: u64,
     block_start: u64,
@@ -161,6 +163,15 @@ fn strong_etag(value: &reqwest::header::HeaderValue) -> bool {
 
 impl ResumableReader {
     pub fn open(url: &str, cancel: Cancellation) -> io::Result<Self> {
+        Self::open_with_headers(url, cancel, Default::default(), None)
+    }
+
+    pub(crate) fn open_with_headers(
+        url: &str,
+        cancel: Cancellation,
+        headers: reqwest::header::HeaderMap,
+        expected: Option<(u64, String)>,
+    ) -> io::Result<Self> {
         cancel.check()?;
         let url = reqwest::Url::parse(url).map_err(|_| protocol("invalid media URL"))?;
         let local = matches!(url.host_str(), Some("127.0.0.1" | "[::1]"));
@@ -178,7 +189,8 @@ impl ResumableReader {
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .timeout(REQUEST_TIMEOUT)
-            .user_agent("Sondle/0.1 (https://github.com/anurag-05-cmd/sondle)");
+            .user_agent("Sondle/0.1 (https://github.com/anurag-05-cmd/sondle)")
+            .default_headers(headers);
         if local {
             builder = builder.no_proxy();
         }
@@ -195,6 +207,7 @@ impl ResumableReader {
             url,
             cancel,
             failure: Arc::default(),
+            expected,
             identity: None,
             offset: 0,
             block_start: 0,
@@ -214,7 +227,7 @@ impl ResumableReader {
     }
 
     /// Only a proactively expired URL may be replaced. Preserve the original
-    /// strong ETag, length and offset, including across seeks.
+    /// validator, length and offset, including across seeks.
     pub fn renew_before_expiry(
         &mut self,
         expiry: u64,
@@ -252,6 +265,7 @@ impl ResumableReader {
                     &self.client,
                     &self.url,
                     self.offset,
+                    self.expected.as_ref(),
                     &mut self.identity,
                     self.pending.get_mut(),
                     &mut self.metrics,
@@ -287,6 +301,7 @@ async fn fetch_block(
     client: &reqwest::Client,
     url: &reqwest::Url,
     start: u64,
+    expected_version: Option<&(u64, String)>,
     identity: &mut Option<(u64, reqwest::header::HeaderValue)>,
     bytes: &mut Vec<u8>,
     metrics: &mut Metrics,
@@ -349,10 +364,19 @@ async fn fetch_block(
     {
         return Err(protocol("Content-Length disagrees with Content-Range"));
     }
-    let tag = headers
-        .get(ETAG)
-        .filter(|tag| strong_etag(tag))
-        .ok_or_else(|| protocol("strong ETag required for resumable transport"))?;
+    // Only native tickets with a matching player and URL revision can use
+    // Last-Modified. Never trust a date learned solely from a range response.
+    if expected_version.is_some_and(|(length, _)| *length != total) {
+        return Err(protocol("media length mismatch"));
+    }
+    let tag = match headers.get(ETAG) {
+        Some(tag) if strong_etag(tag) => tag,
+        None if let Some((_, date)) = expected_version => headers
+            .get(LAST_MODIFIED)
+            .filter(|value| value.as_bytes() == date.as_bytes())
+            .ok_or_else(|| protocol("media revision mismatch"))?,
+        _ => return Err(protocol("strong ETag required for resumable transport")),
+    };
     if let Some((previous_total, previous_tag)) = identity.as_ref() {
         if *previous_total != total || previous_tag != tag {
             return Err(protocol("media representation changed"));
@@ -513,6 +537,67 @@ mod tests {
         );
         assert_eq!(reader.identity, original);
         assert_eq!(reader.metrics().requests, 1);
+    }
+
+    #[test]
+    fn pinned_date_checks_every_range_and_preserves_ticket_agent() {
+        const DATE: &str = "Thu, 06 Nov 2025 08:01:39 GMT";
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/audio", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            for (start, end, date) in [
+                (0, 65535, DATE),
+                (65536, 65539, DATE),
+                (0, 65535, "Thu, 06 Nov 2025 08:01:40 GMT"),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    assert!(request.len() < 8192);
+                    let mut byte = [0];
+                    stream.read_exact(&mut byte).unwrap();
+                    request.push(byte[0]);
+                }
+                let request = String::from_utf8(request).unwrap().to_ascii_lowercase();
+                assert!(request.contains("user-agent: fixture-player\r\n"));
+                assert!(request.contains(&format!("range: bytes={start}-{end}\r\n")));
+                if start != 0 {
+                    assert!(
+                        request.contains(&format!("if-range: {DATE}\r\n").to_ascii_lowercase())
+                    );
+                }
+                let count = end - start + 1;
+                write!(stream, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/65540\r\nContent-Length: {count}\r\nLast-Modified: {date}\r\nConnection: close\r\n\r\n").unwrap();
+                let _ = stream.write_all(&vec![42; count]);
+            }
+        });
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(
+            reqwest::header::USER_AGENT,
+            "fixture-player".parse().unwrap(),
+        );
+        let mut reader = ResumableReader::open_with_headers(
+            &url,
+            Default::default(),
+            headers,
+            Some((65540, DATE.into())),
+        )
+        .unwrap();
+        reader.seek(SeekFrom::End(-4)).unwrap();
+        let mut bytes = [0; 4];
+        reader.read_exact(&mut bytes).unwrap();
+        assert_eq!(bytes, [42; 4]);
+        reader.rewind().unwrap();
+        assert_eq!(
+            reader.read(&mut bytes).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(reader.metrics().verified_blocks, 2);
+        assert_eq!(reader.metrics().retries, 0);
+        server.join().unwrap();
     }
 
     #[test]

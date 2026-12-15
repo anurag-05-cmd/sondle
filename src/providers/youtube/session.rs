@@ -8,6 +8,40 @@ use std::time::{Duration, Instant};
 const MAX_RESPONSE: usize = 1024 * 1024;
 const MAX_BOOTSTRAP: usize = 128 * 1024;
 const CONFIG: &str = "https://music.youtube.com/sw.js";
+// One anonymous InnerTube player profile, separate from the Music catalogue.
+// Versioned together. Never cycle profiles after a player or CDN refusal.
+const VISITOR: &str = "https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false";
+const PLAYER: &str = "https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false";
+pub(super) const PLAYER_AGENT: &str =
+    "com.google.visionos.youtube/1.04(RealityDevice17,1; U; CPU visionOS 26_6_0 like Mac OS X; US)";
+
+fn nonce<const N: usize>() -> Result<String> {
+    let mut bytes = [0; N];
+    getrandom::fill(&mut bytes).map_err(|_| ProviderError::ResolverFailed)?;
+    let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    Ok(bytes
+        .into_iter()
+        .map(|b| alphabet[(b & 63) as usize] as char)
+        .collect())
+}
+
+fn player_context() -> Value {
+    json!({"client":{
+        "clientName":"VISIONOS","clientVersion":"1.04","clientScreen":"WATCH",
+        "platform":"MOBILE","deviceMake":"Apple","deviceModel":"RealityDevice17,1",
+        "osName":"visionOS","osVersion":"26.6.0.23O770","hl":"en"
+    }})
+}
+
+fn visitor_data(reply: &Value) -> Result<String> {
+    reply
+        .pointer("/responseContext/visitorData")
+        .and_then(Value::as_str)
+        .filter(|s| (1..=2048).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_graphic()))
+        .map(str::to_owned)
+        .ok_or(ProviderError::InvalidResponse)
+}
+
 const HOME: &str = "https://music.youtube.com/";
 
 pub(super) struct Session {
@@ -16,6 +50,7 @@ pub(super) struct Session {
     pub requests: u64,
     pub bytes: u64,
     pub stop: Cancellation,
+    visitor: Option<(String, Instant)>,
     version: Option<(String, Instant)>,
 }
 
@@ -43,6 +78,7 @@ impl Session {
             stop: Cancellation::default(),
             client,
             version: None,
+            visitor: None,
         })
     }
 
@@ -101,7 +137,42 @@ impl Session {
             .ok_or(ProviderError::InvalidResponse)
     }
 
-    pub(super) fn request(&mut self, endpoint: &str, mut body: Value) -> Result<Value> {
+    fn player_request(&self, endpoint: &str, body: Value) -> RequestBuilder {
+        self.client
+            .post(endpoint)
+            .header("User-Agent", PLAYER_AGENT)
+            .header("X-Goog-Api-Format-Version", "2")
+            .header("Content-Type", "application/json")
+            .body(body.to_string())
+    }
+
+    pub(super) fn player(&mut self, id: &str) -> Result<Value> {
+        let mut context = player_context();
+        if self
+            .visitor
+            .as_ref()
+            .is_none_or(|(_, at)| at.elapsed() >= Duration::from_secs(1800))
+        {
+            let request = self.player_request(VISITOR, json!({"context":context}));
+            let data = self.fetch(request, MAX_BOOTSTRAP)?;
+            let reply =
+                serde_json::from_slice(&data).map_err(|_| ProviderError::InvalidResponse)?;
+            self.visitor = Some((visitor_data(&reply)?, Instant::now()));
+        }
+        let (visitor, _) = self
+            .visitor
+            .as_ref()
+            .ok_or(ProviderError::InvalidResponse)?;
+        context["client"]["visitorData"] = json!(visitor);
+        let body = json!({"context":context, "videoId":id,"cpn":nonce::<16>()?});
+        let request = self
+            .player_request(PLAYER, body)
+            .query(&[("id", id), ("t", &nonce::<12>()?)]);
+        let data = self.fetch(request, MAX_RESPONSE)?;
+        serde_json::from_slice(&data).map_err(|_| ProviderError::InvalidResponse)
+    }
+
+    pub(super) fn search(&mut self, mut body: Value) -> Result<Value> {
         let version = self.version()?.to_owned();
         body["context"] = json!({
             "client": {
@@ -113,7 +184,7 @@ impl Session {
         let body = body.to_string();
         let request = self
             .client
-            .post(format!("{HOME}youtubei/v1/{endpoint}?prettyPrint=false"))
+            .post(format!("{HOME}youtubei/v1/search?prettyPrint=false"))
             .header("Content-Type", "application/json")
             .header("X-YouTube-Client-Name", "67")
             .header("X-YouTube-Client-Version", version.as_str())

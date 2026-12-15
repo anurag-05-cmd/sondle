@@ -45,15 +45,50 @@ fn trusted_media_url(value: &str) -> bool {
         && (host == "googlevideo.com" || host.ends_with(".googlevideo.com"))
 }
 
+// YouTube supplies a microsecond revision per audio representation. Keep the
+// full value for renewal even though HTTP dates have only second precision.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct AudioVersion {
+    itag: u64,
+    pub(super) length: u64,
+    pub(super) modified_us: u64,
+}
+
+impl AudioVersion {
+    fn parse(item: &Value, url: &reqwest::Url) -> Option<Self> {
+        let version = Self {
+            itag: item["itag"].as_u64()?,
+            length: item["contentLength"].as_str()?.parse().ok()?,
+            modified_us: item["lastModified"].as_str()?.parse().ok()?,
+        };
+        if version.length == 0
+            || !(1_000_000..253_402_300_800_000_000).contains(&version.modified_us)
+        {
+            return None;
+        }
+        for (key, expected) in [
+            ("itag", version.itag),
+            ("clen", version.length),
+            ("lmt", version.modified_us),
+        ] {
+            let mut fields = url.query_pairs().filter(|(k, _)| k == key);
+            if fields.next()?.1.parse::<u64>().ok()? != expected || fields.next().is_some() {
+                return None;
+            }
+        }
+        Some(version)
+    }
+}
+
 // Only accept already-direct, non-DRM AAC URLs. If access is denied or the
 // response contains ciphered-only formats, return a typed failure; do not
-// impersonate other device clients, forge tokens, or bypass the restriction.
-pub(super) fn select_direct_audio(value: &Value) -> Result<StreamTicket> {
+// retry with another identity, forge tokens, or bypass the restriction.
+pub(super) fn select_direct_audio(value: &Value) -> Result<(StreamTicket, Option<AudioVersion>)> {
     check_playability(value)?;
     let formats = value["streamingData"]["adaptiveFormats"]
         .as_array()
         .ok_or(ProviderError::NoDirectAudio)?;
-    let mut selected: Option<StreamTicket> = None;
+    let mut selected: Option<(StreamTicket, Option<AudioVersion>)> = None;
     let mut preferred = false;
     let mut expired = false;
     let mut protected = false;
@@ -97,7 +132,12 @@ pub(super) fn select_direct_audio(value: &Value) -> Result<StreamTicket> {
             url: url.to_owned(),
             bitrate,
             expires_at,
-            headers: Default::default(),
+            headers: [(
+                reqwest::header::USER_AGENT,
+                reqwest::header::HeaderValue::from_static(super::session::PLAYER_AGENT),
+            )]
+            .into_iter()
+            .collect(),
         };
         if ticket.ensure_fresh().is_err() {
             expired = true;
@@ -106,10 +146,10 @@ pub(super) fn select_direct_audio(value: &Value) -> Result<StreamTicket> {
         let primary = item["itag"].as_u64() == Some(140);
         if selected
             .as_ref()
-            .is_none_or(|prev| (primary, bitrate) > (preferred, prev.bitrate))
+            .is_none_or(|(prev, _)| (primary, bitrate) > (preferred, prev.bitrate))
         {
             preferred = primary;
-            selected = Some(ticket);
+            selected = Some((ticket, AudioVersion::parse(item, &parsed)));
         }
     }
     selected.ok_or(if protected {

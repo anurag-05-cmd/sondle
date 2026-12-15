@@ -91,7 +91,7 @@ fn chooses_only_direct_aac_and_rejects_wrong_host() {
         {"mimeType":"audio/mp4; codecs=\"mp4a.40.2\"","bitrate":350000,"signatureCipher":"not-supported"},
         {"mimeType":"audio/webm; codecs=\"opus\"","bitrate":400000,"url":"https://r1.googlevideo.com/d"}
     ]}});
-    let ticket = select_direct_audio(&payload).unwrap();
+    let (ticket, _) = select_direct_audio(&payload).unwrap();
     assert_eq!(ticket.bitrate, 256000);
     assert_eq!(ticket.url, "https://r1.googlevideo.com/b");
 }
@@ -332,4 +332,67 @@ fn music_worker_config_needs_no_browser_or_script_execution() {
             Err(ProviderError::BootstrapMissing)
         );
     }
+}
+
+#[test]
+fn native_revision_needs_matching_player_and_url_and_survives_renewal() {
+    let id = "AAAAAAAAAAA";
+    let parse = |modified: &str, params: &str| {
+        let mut data = metadata(id, "120");
+        let item = &mut data["streamingData"]["adaptiveFormats"][0];
+        item["contentLength"] = json!("4415603");
+        item["lastModified"] = json!(modified);
+        item["url"] = json!(format!(
+            "https://r.googlevideo.com/audio?itag=140&lmt={modified}&{params}"
+        ));
+        parse_recording(id, &data).unwrap()
+    };
+    let original = parse("1762416099875790", "clen=4415603");
+    assert!(original.version.is_some());
+    assert_eq!(
+        original.ticket.headers[reqwest::header::USER_AGENT],
+        session::PLAYER_AGENT
+    );
+    assert!(original.same_audio(&parse("1762416099875790", "clen=4415603&expire=4102444800")));
+    assert!(!original.same_audio(&parse("1762416099875791", "clen=4415603")));
+    for params in ["", "clen=1", "clen=4415603&clen=1", "clen=4415603&itag=141"] {
+        assert!(parse("1762416099875790", params).version.is_none());
+    }
+    assert!(
+        parse("18446744073709551615", "clen=4415603")
+            .version
+            .is_none()
+    );
+}
+
+#[test]
+#[ignore = "requires network access to the Blender Foundation reference"]
+fn live_audio_range() {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut provider = LeanProvider::new().unwrap();
+    let id = "wuRe9VnV1js";
+    let recording = provider.recording(id, Default::default()).unwrap();
+    eprintln!("Resolved native AAC at {} bps", recording.ticket.bitrate);
+    let mut reader = recording.open_audio(Default::default()).unwrap();
+    let before = provider.metrics();
+    assert!(recording.same_audio(&provider.recording(id, Default::default()).unwrap()));
+    assert_eq!(provider.metrics(), before);
+    let mut bytes = [0; 12];
+    reader.read_exact(&mut bytes).unwrap();
+    assert_eq!(&bytes[4..8], b"ftyp");
+    reader.seek(SeekFrom::Start(1_048_576)).unwrap();
+    reader.read_exact(&mut bytes).unwrap();
+    reader.seek(SeekFrom::End(-12)).unwrap();
+    reader.read_exact(&mut bytes).unwrap();
+    reader.seek(SeekFrom::Start(0)).unwrap();
+    let audio = rodio::Decoder::builder()
+        .with_byte_len(reader.byte_len())
+        .with_data(std::io::BufReader::new(reader))
+        .with_hint("m4a")
+        .build()
+        .unwrap();
+    let samples: Vec<_> = audio.take(480_000).collect();
+    assert_eq!(samples.len(), 480_000);
+    assert!(samples.iter().all(|s| s.is_finite()));
+    assert!(samples.iter().any(|s| s.abs() > 0.0001));
 }

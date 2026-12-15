@@ -14,10 +14,16 @@ function Test-SondleSetup([string]$program) {
     if ((Get-Content "$data\library.json" -Raw).Trim() -ne 'sentinel') { throw "Library overwritten" }
 }
 Test-SondleSetup 'dist\Sondle-InnerTube-Setup-x64.exe'
+$expected = (Get-FileHash veloce.exe).Hash
+if ((Get-FileHash "$install\sondle.exe").Hash -ne $expected) { throw "Fresh installation mismatch" }
+# Model a previous installation. The same AppId must replace stale bytes in place.
+Set-Content -LiteralPath "$install\sondle.exe" -Value 'previous build'
 Test-SondleSetup 'dist\Sondle-InnerTube-Setup-x64.exe'
+$registration = Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\org.sondle.innertube_is1'
+$version = python -c "import tomllib,pathlib; print(tomllib.loads(pathlib.Path('prototypes/studio-slint/Cargo.toml').read_text('utf-8'))['package']['version'])"
+if ($LASTEXITCODE -or $registration.DisplayVersion -ne $version) { throw "Installer version mismatch" }
 Expand-Archive dist\Sondle-InnerTube-Portable-x64.zip -DestinationPath 'Portable Sondle'
 $players = @("$install\sondle.exe", 'Portable Sondle\sondle.exe')
-$expected = (Get-FileHash veloce.exe).Hash
 foreach ($player in $players) {
     if ((Get-FileHash $player).Hash -ne $expected) { throw "Player mismatch" }
     $dir = Split-Path -Parent $player
