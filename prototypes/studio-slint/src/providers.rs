@@ -235,27 +235,43 @@ pub(in super::super) fn wait(
             }
             Err(_) => return Err("Sign-in listener failed."),
         };
-        let _ = socket.set_read_timeout(Some(Duration::from_secs(2)));
-        let _ = socket.set_write_timeout(Some(Duration::from_secs(2)));
+        // Winsock can inherit the listener's nonblocking mode. Consume all
+        // headers before closing so a fragmented GET cannot trigger a reset.
+        if socket.set_nonblocking(false).is_err()
+            || socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .is_err()
+            || socket
+                .set_write_timeout(Some(Duration::from_secs(2)))
+                .is_err()
+        {
+            continue;
+        }
         let mut buf = [0u8; 8192];
-        let mut n = 0;
+        let mut n = 0usize;
         let accepted = Instant::now();
+        let mut complete = false;
         while n < buf.len()
-            && !buf[..n].contains(&b'\n')
             && accepted.elapsed() < Duration::from_secs(3)
             && !stop.load(Ordering::Relaxed)
         {
+            let from = n.saturating_sub(3);
             match socket.read(&mut buf[n..]) {
                 Ok(0) | Err(_) => break,
                 Ok(m) => n += m,
             }
+            if buf[from..n].windows(4).any(|part| part == b"\r\n\r\n") {
+                complete = true;
+                break;
+            }
         }
-        let line = std::str::from_utf8(&buf[..n]).unwrap_or_default();
-        let answer = if line.contains('\n') {
-            callback(line, state, path)
-        } else {
-            None
-        };
+        if !complete || stop.load(Ordering::Relaxed) {
+            continue;
+        }
+        let answer = std::str::from_utf8(&buf[..n])
+            .ok()
+            .and_then(|headers| headers.lines().next())
+            .and_then(|line| callback(line, state, path));
         let text = match answer {
             Some(Ok(_)) => "Authorization received. Return to Sondle to finish connecting.",
             Some(Err(_)) => "Sign-in declined. Return to Sondle.",
@@ -890,10 +906,16 @@ mod tests {
             socket
                 .set_read_timeout(Some(Duration::from_secs(3)))
                 .unwrap();
-            write!(socket, "GET {path} HTTP/1.1\r\nHost: {addr}\r\n\r\n").unwrap();
+            write!(socket, "GET {path} HTTP/1.1\r\n").unwrap();
+            std::thread::sleep(Duration::from_millis(130));
+            write!(socket, "Host: {addr}\r\n\r\n").unwrap();
             let mut answer = String::new();
             socket.read_to_string(&mut answer).unwrap();
             assert!(answer.contains("no-store"));
+            assert_eq!(
+                answer.contains("Authorization received"),
+                path.ends_with("code=ok")
+            );
         }
         assert_eq!(worker.join().unwrap(), Ok("ok".into()));
     }
