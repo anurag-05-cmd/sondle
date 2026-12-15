@@ -1,5 +1,45 @@
 # Windows playback verification
 
+## Preview 4
+
+[Release](https://github.com/anurag-05-cmd/sondle/releases/tag/windows-0.1.0-preview.4) | [Player source](https://github.com/anurag-05-cmd/sondle/tree/8a15c90562549a83429361f251d571b766b3e874bebe924e9e9dfcf3ac57e0f4) | [Candidate checks](https://github.com/anurag-05-cmd/sondle/actions/runs/49508207958) | [Public download checks](https://github.com/anurag-05-cmd/sondle/actions/runs/49510254273)
+
+The release workflow verified anonymous downloads of the installer, portable ZIP and checksums. Both editions passed the controlled playback and caption tests below. All 55 desktop tests passed, including two new tests covering lead-only credits, different recordings, cancellation and provider errors. Formatting and strict Clippy passed.
+
+The downloaded installer matched the pinned digest. The in-place upgrade preserved history, liked count and the paused position. All 149 installed manifest entries verified, including the player and both pinned executables. The installer measured 30.15 MB and the installation 75.54 MB.
+
+A live search on the installed app found the previously unmatched duet. With album information available, LRCLIB supplied timed Hindi text. Selecting lines while paused moved the position to 37 and 47 seconds and updated the highlight and scroll position. The track resumed from 5 seconds and reached 16 seconds at about 15.4 seconds after the click. That suggests roughly 4-5 seconds of startup. It does not establish a 2-3 second start. Live YouTube captions were not positively verified. CI checks their selection and timing with fixtures.
+
+The Windows runner measured 40.95 MB idle and tree peaks of 45.02 MB with 1,000 likes, 23.43 MB during smoke and 15.62 MB during the combined offline test. All four sample sets were complete. The local offline helper runs took 3.925, 3.352 and 2.986 s with a 72.15 MB peak working set. The offline overlap protocol below used delays of 0.1, 1.7 and 2.3 seconds. The first series failed the completeness check on one sample in the last trial. A full repeat passed with 494 complete samples and respective tree peaks of 92.82, 93.19 and 101.70 MB. These results do not certify full live concurrency. The idle target remains open.
+
+## Preview 3
+
+[Windows download and release notes](https://github.com/anurag-05-cmd/sondle/releases/tag/windows-0.1.0-preview.3) | [Source](https://github.com/anurag-05-cmd/sondle/tree/05a7352f87f4c4d2d5516ac11821d466cc712dd35348b7f2a36ed260e83ca9b9) | [Candidate checks](https://github.com/anurag-05-cmd/sondle/actions/runs/49503844689) | [Public download checks](https://github.com/anurag-05-cmd/sondle/actions/runs/49506564166)
+
+### Startup
+
+The public installer hash matched the build. All 149 installed manifest entries verified. History, the liked count and the saved position survived the upgrade. On the same PC as Preview 2, two search selections were playing by the first follow-up samples at about 5 and 5.7 seconds respectively. One second had elapsed on the second track. The original selection had taken about 39 seconds in Preview 2. This small manual check suggests about 4-5 seconds of startup. The player clock rounds to seconds, and these observations are not an instrumented measurement of speaker output. The 2-3 second target remains open. One song displayed timed LRCLIB lyrics. The other showed no matching lyrics or captions despite a recording indexed under the lead singer alone.
+
+To isolate local startup, each installed yt-dlp ran three times on the same Windows PC. The input was a local yt-dlp info JSON fixture with a single HTTPS AAC-LC format 140. Each process used simulation mode with --load-info-json, no configuration, plugins, cache, remote components or JavaScript, and printed the selected format. The sampler counted the entire resolver process tree at roughly 40 ms intervals until exit. All six runs returned 140. These timings exclude opening the network stream, playback and the app itself.
+
+| Installed helper | Runs (s) | Median (s) | Peak tree working set |
+|---|---|---:|---:|
+| Preview 2 | 1.951, 1.855, 1.863 | 1.863 | 77.29 MB |
+| Preview 3 | 4.795, 3.923, 3.710 | 3.923 | 72.84 MB |
+
+Repeating the installed Preview 3 benchmark yielded medians of 3.937 and 3.720 s. A verified copy in the workspace took 3.299 s. These isolated format selection times regressed, despite a [hosted Windows version check](https://github.com/anurag-05-cmd/sondle/actions/runs/49502656641) that improved from 1.394 to 0.527 s. The commands and environments differ. The new installation measured 75.57 MB versus 57.62 MB before. The downloaded installer decreased from 33.67 to 30.16 MB.
+
+Running the installed player in an isolated local test profile gave 40.44 MB mean idle, 43.18 MB peak with 1,000 likes, 38.32 MB peak in the smoke test and 36.08 MB peak in the combined offline test. Each measurement had zero partial samples.
+
+The same installed yt-dlp offline format probe ran alongside the headless feature test in three additional trials. The feature test plays a local tone, checks two timed lines, searches a fixture catalogue, ranks a shelf and builds a sync batch. Each sample summed both independent process trees. With the player started 0.1, 1.7 and 2.6 seconds after the helper, the peaks were 94.14, 91.58 and 105.73 MB respectively. All 517 samples were complete, including 209 where both processes were alive. The largest combined private commit was 65.65 MB. This synthetic overlap excludes network traffic, QuickJS, real artwork and a visible window.
+
+### Package and engine checks
+
+- The Windows build passed formatting, strict Clippy, 53 desktop tests and the native UI checks. The [core regression suite](https://github.com/anurag-05-cmd/sondle/actions/runs/49503932512) passed 87 tests with one external test ignored.
+- Both packages passed a controlled queue run with a 21-second delay, a direct stream, an alternate AAC format, QuickJS fallback and a verification denial. The package job exercised the bundled resolver offline and tested install, reinstall, library retention and uninstall on a disposable runner. It did not play a live catalogue track in the portable edition.
+- Caption fixtures cover LRCLIB misses, cancellation, wrong recordings, language preference, translated and unrelated URLs, automatic captions and timestamped Bengali and Hindi text. Live caption availability depends on the selected recording.
+- The first packaging attempt failed with one incomplete sample in the offline smoke test. The same binary was measured again under the original limits. All samples were complete on the second attempt. The Windows runner averaged 41.00 MB idle versus 40.95 MB for Preview 2. Process tree peaks were 44.88 MB with 1,000 likes, 25.80 MB in the smoke test and 15.67 MB in the combined offline test. The 30 MB target remains unmet. These controlled measurements cannot certify the 150 MB ceiling during concurrent live search, audio playback, online lyric lookup and cloud sync.
+
 ## Preview 2
 
 The [published Windows preview](https://github.com/anurag-05-cmd/sondle/releases/tag/windows-0.1.0-preview.2) uses [81b96c7](https://github.com/anurag-05-cmd/sondle/tree/81b96c77a3a28eba048262f83afb539c61953f1dea13c7e43998f97636dc0c61). [Publication checks](https://github.com/anurag-05-cmd/sondle/actions/runs/49498334601) fetched the installer, portable ZIP and SHA256SUMS without credentials and compared their digests to the staged files. Windows may flag the unsigned installer as unrecognized. Keep security protections enabled.

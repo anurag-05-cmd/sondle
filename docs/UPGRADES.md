@@ -18,7 +18,10 @@ the existing pinned resolver and JavaScript runtime, verifies both SHA-256
 digests before packaging, adds third-party notices, and runs setup twice on a
 disposable runner. The job checks library survival after silent uninstall.
 Check both SHA256SUMS files, including the one inside the ZIP. A portable
-installation needs all the files in one writable directory. Both variants
+installation needs all the files in one writable directory. Extract the ZIP
+in full, including the _internal directory. The pinned Windows x64 yt-dlp
+archive contains its Python runtime. The installer places these files once
+so the helper can start without unpacking itself into TEMP on each track. Both variants
 share the Windows profile at %LOCALAPPDATA%/Sondle. Audio files are never
 removed. Removing the local profile on uninstall affects other copies.
 
@@ -62,10 +65,35 @@ the full installer or ZIP. These signatures do not supply Windows Authenticode.
 
 ## Player
 
+The GUI starts yt-dlp with a direct HTTPS AAC-LC selection and skips HLS
+and DASH manifests. If that attempt reports no compatible format before it
+has sent any media or valid transfer metadata, the player closes that process
+and tries the full QuickJS resolver once. Access denials, verification and
+rate limits stop playback. Prefix recovery retains the chosen resolver mode.
+The next queued track can start resolving 15 to 45 seconds before the current
+track ends, based on observed startup time and only after the current transfer
+finishes. Startup still allows 60 seconds and subsequent stalls allow 20.
+
 The wave button opens lyrics. Put a UTF-8 .lrc beside a local file under the
-same base name. For online tracks, Look up requests an exact recording via
-[LRCLIB](https://lrclib.net/docs). Title, artist, album and duration are
-required. The program identifies itself and holds only the current track.
+same base name. On an online track, select **Look up** to send title, artist,
+duration and album (if known) to [LRCLIB](https://lrclib.net/docs.txt).
+Sondle checks the returned recording and prefers timed lyrics over plain
+text. Missing album metadata no longer prevents a full-credit match.
+For an unmatched YouTube duet with a known album, the player tries the
+first credited artist once. The album, title and duration checks still apply.
+A timeout, rate limit, cancellation or unavailable service skips this retry.
+
+If LRCLIB has no usable match or is unavailable, Sondle asks the bundled
+yt-dlp for captions by YouTube video ID. It only does this for YouTube
+entries. The subprocess uses simulation mode without media or subtitle
+file output. It waits for audio and yields to new playback. Sondle accepts
+only HTTPS YouTube timedtext for the same video, checks duration when known,
+and rejects redirects and translated caption URLs. It prefers captions in
+the recording language and labels automatic captions separately. Captions
+can contain transcription mistakes. Some recordings have neither lyrics nor
+captions. Closing the panel or changing tracks cancels pending helper work
+and discards late network responses. Each track requires its own lookup.
+
 There is no disk lyrics cache. Timestamped lines use the mixer clock. Back,
 More and Follow control the line window. Negative and positive adjustments
 move the lyric clock in 100 ms steps. Hardware latency can vary by endpoint.
