@@ -2,7 +2,15 @@ use super::{
     Duration, Entry, Instant, Item, MAX_PLAYLIST_TRACKS, MAX_PLAYLISTS, PlaybackPhase, SavedList,
     Song, State, Studio, catalog, lyrics, mpsc,
 };
+mod providers {
+    include!("providers.rs");
+}
+use providers::{Choice, Provider};
 use serde::Deserialize;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::{collections::HashMap, io::Read, path::Path};
 use veloce::providers::external;
 
@@ -222,12 +230,16 @@ fn lookup(row: &Row) -> Outcome<Option<Item>> {
 }
 
 enum Loaded {
+    Choices(Vec<Choice>),
+    Videos(String, Vec<Item>, usize),
     Lists(Vec<Source>),
     Public(Vec<Item>),
     One(Option<Item>),
 }
 #[derive(Default)]
 pub(super) struct Import {
+    cancelled: Arc<AtomicBool>,
+    choices: Vec<Choice>,
     lists: Vec<Source>,
     index: usize,
     position: usize,
@@ -236,7 +248,49 @@ pub(super) struct Import {
     pending: Option<mpsc::Receiver<Outcome<Loaded>>>,
     due: Option<Instant>,
 }
+impl Drop for Import {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+}
 impl Import {
+    fn links(w: &Studio) {
+        w.set_spotify_connected(Provider::Spotify.connected());
+        w.set_youtube_connected(Provider::YouTube.connected());
+    }
+    fn provider(&mut self, w: &Studio, p: Provider, selection: Option<(String, String)>) {
+        w.set_transfer_step(2);
+        w.set_transfer_message(
+            if p.connected() {
+                "Reading playlists…"
+            } else {
+                "Finish connecting in your browser. This window will update automatically."
+            }
+            .into(),
+        );
+        let stop = self.cancelled.clone();
+        self.launch(move || providers::load(p, selection, &stop));
+    }
+    fn describe_choice(&self, w: &Studio) {
+        let choice = &self.choices[self.index];
+        w.set_transfer_step(1);
+        w.set_transfer_multiple(self.choices.len() > 1);
+        w.set_browsing(true);
+        let count = choice
+            .count
+            .map(|n| format!(" • {n} tracks"))
+            .unwrap_or_default();
+        w.set_transfer_message(
+            format!(
+                "{} of {}{count}\n{}",
+                self.index + 1,
+                self.choices.len(),
+                choice.name
+            )
+            .into(),
+        );
+    }
+
     fn launch(&mut self, f: impl FnOnce() -> Outcome<Loaded> + Send + 'static) {
         let (tx, rx) = mpsc::sync_channel(1);
         self.pending = Some(rx);
@@ -312,17 +366,52 @@ impl State {
     pub(super) fn transfer(&mut self, w: &Studio, action: i32) {
         let fixture = self.fixture;
         let job = &mut self.import;
+        if job.pending.is_some() && action != 0 {
+            return;
+        }
         match action {
             0 => {
+                Import::links(w);
+                w.set_browsing(false);
                 *job = Import::default();
                 w.set_transfer_message("".into());
                 w.set_transfer_link("".into());
                 w.set_transfer_step(0);
                 w.set_playlist_form(3);
             }
+            6 | 7 if !fixture => {
+                let p = if action == 6 {
+                    Provider::Spotify
+                } else {
+                    Provider::YouTube
+                };
+                job.provider(w, p, None);
+            }
+            8 | 9 if !fixture => {
+                let p = if action == 8 {
+                    Provider::Spotify
+                } else {
+                    Provider::YouTube
+                };
+                p.disconnect();
+                Import::links(w);
+                w.set_transfer_message(
+                    if p.connected() {
+                        "Could not remove the saved connection."
+                    } else {
+                        "Disconnected on this PC."
+                    }
+                    .into(),
+                );
+            }
             1 => {
+                if !fixture && let Some(id) = providers::spotify_id(w.get_transfer_link().as_str())
+                {
+                    job.provider(w, Provider::Spotify, Some((id, String::new())));
+                    return;
+                }
                 let Some(id) = playlist_id(w.get_transfer_link().as_str()) else {
-                    w.set_transfer_message("Paste a public YouTube playlist link. For Spotify, choose an account export.".into());
+                    w.set_transfer_message("Paste a Spotify or YouTube playlist link.".into());
                     return;
                 };
                 w.set_transfer_step(2);
@@ -331,9 +420,21 @@ impl State {
                 job.launch(move || {
                     let report = external::collection_request("playlist-tracks", &id, fixture)
                         .and_then(|b| catalog::decode_collection_tracks(&b))
-                        .map_err(|_| "Could not read playlist. Check access or use Takeout CSV.")?;
+                        .map_err(|_| "Could not read playlist. Check access or connect YouTube.")?;
                     Ok(Loaded::Public(report.songs.into_iter().map(item).collect()))
                 });
+            }
+            2 | 3 if !job.choices.is_empty() => {
+                let n = job.choices.len();
+                job.index = (job.index + if action == 2 { n - 1 } else { 1 }) % n;
+                job.describe_choice(w)
+            }
+            4 if !job.choices.is_empty() => {
+                let choice = job.choices.remove(job.index);
+                job.choices.clear();
+                job.index = 0;
+                w.set_browsing(false);
+                job.provider(w, choice.provider, Some((choice.id, choice.name)));
             }
             2 | 3 if !job.lists.is_empty() => {
                 let n = job.lists.len();
@@ -403,7 +504,11 @@ impl State {
     pub(super) fn poll_import(&mut self, w: &Studio) {
         let job = &mut self.import;
         if w.get_playlist_form() != 3 {
-            if job.pending.is_some() || !job.lists.is_empty() || !job.items.is_empty() {
+            if job.pending.is_some()
+                || !job.choices.is_empty()
+                || !job.lists.is_empty()
+                || !job.items.is_empty()
+            {
                 *job = Import::default()
             }
             return;
@@ -415,17 +520,28 @@ impl State {
                 Err(_) => Err("Import interrupted."),
             };
             job.pending = None;
+            Import::links(w);
             match result {
+                Ok(Loaded::Choices(choices)) => {
+                    job.choices = choices;
+                    job.index = 0;
+                    job.describe_choice(w)
+                }
+                Ok(Loaded::Videos(name, items, count)) => {
+                    w.set_playlist_name(name.into());
+                    let total = items.len();
+                    job.items = items;
+                    job.finish(w,&format!("{total} of {count} tracks available. Private or deleted videos are skipped."));
+                }
                 Ok(Loaded::Lists(lists)) => {
+                    job.index = 0;
+                    job.position = 0;
                     job.lists = lists;
                     job.describe(w)
                 }
                 Ok(Loaded::Public(rows)) => {
                     if rows.is_empty() || rows.len() > MAX_PLAYLIST_TRACKS {
-                        job.finish(
-                            w,
-                            "No usable list. Try a smaller playlist or a Takeout CSV.",
-                        )
+                        job.finish(w, "No usable list. Try a smaller playlist.")
                     } else {
                         job.items = rows;
                         job.finish(w,&format!("Found {}. Private, repeated or inaccessible tracks may be missing.",job.items.len()))

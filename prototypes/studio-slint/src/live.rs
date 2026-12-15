@@ -1,5 +1,8 @@
 // Production adapter for the exact approved Studio component.
 // No second playback engine, no network requests on the UI thread.
+mod accounts {
+    include!("accounts.rs");
+}
 mod imports {
     include!("imports.rs");
 }
@@ -1830,9 +1833,23 @@ impl State {
                 .collect()
         };
         ui.set_drawer_songs(self.rows(drawer, 96));
+        let recommendations = if page == 0 {
+            mixes::shelf(self)
+        } else {
+            Vec::new()
+        };
         let mut picks = Vec::<Item>::new();
         if page == 0 {
-            for i in self.list.history.iter().chain(self.likes.iter()) {
+            let featured = recommendations
+                .iter()
+                .filter(|g| g.remote.is_none())
+                .filter_map(|g| g.items.first());
+            let daily = recommendations.iter().flat_map(|g| g.items.iter()).take(48);
+            for i in featured
+                .chain(daily)
+                .chain(self.list.history.iter())
+                .chain(self.likes.iter())
+            {
                 if picks.len() == 6 {
                     break;
                 }
@@ -1883,7 +1900,7 @@ impl State {
                 .take(LIBRARY_PAGE)
                 .cloned()
                 .collect(),
-            0 | 5 | 6 | 9 | 10 | 11 | 12 => Vec::new(),
+            0 | 5 | 6 | 9 | 10 | 11 | 12 | 14 => Vec::new(),
             _ => self.list.history.iter().cloned().collect(),
         };
         ui.set_songs(self.rows(items, 96));
@@ -1973,11 +1990,17 @@ impl State {
             .collect();
         ui.set_shortcuts(ModelRc::new(VecModel::from(shortcut_rows)));
         self.shelf_groups = if page == 0 {
-            mixes::shelf(self)
+            let mut ids = HashSet::new();
+            recommendations
                 .into_iter()
-                .chain((0..self.playlists.len()).filter_map(|i| self.local_summary(i)))
+                .chain(
+                    (0..self.playlists.len())
+                        .rev()
+                        .filter_map(|i| self.local_summary(i)),
+                )
                 .chain(self.saved_collections.iter().map(Self::remote_group))
-                .take(6)
+                .filter(|g| g.remote.as_ref().is_none_or(|r| ids.insert(r.id.clone())))
+                .take(8)
                 .collect()
         } else {
             Vec::new()
@@ -2062,6 +2085,11 @@ impl State {
             .into(),
         );
         let (heading, desc, title) = match page {
+            14 => (
+                "Software updates",
+                concat!("Installed   ·   Sondle ", env!("CARGO_PKG_VERSION")),
+                "",
+            ),
             13 => ("Library search", self.local_status.as_str(), "Songs"),
             1 => ("Explore", self.search_status.as_str(), "Songs"),
             2 => (
@@ -2432,7 +2460,7 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
                 if s.updates.switch_channel() {
                     s.save(&w);
                     w.set_has_update(false);
-                    w.set_release_notes("".into());
+                    w.set_release_notes(updates::installed_notes().into());
                     w.set_update_status("Channel changed".into());
                 }
             }
@@ -2985,6 +3013,7 @@ fn setup(entries: Vec<Entry>, fixture: bool) -> crate::Result<(Studio, Rc<RefCel
     ui.set_update_configured(updates::KEY.is_some());
     ui.set_update_status(concat!("Sondle ", env!("CARGO_PKG_VERSION")).into());
     ui.set_cloud_configured(true);
+    ui.set_release_notes(updates::installed_notes().into());
     ui.set_cloud_status(
         "Optional backup · GitHub sign-in. Library metadata is visible to the sync operator."
             .into(),
@@ -3010,6 +3039,7 @@ pub fn run(entries: Vec<Entry>) -> crate::Result<()> {
     let weak = ui.as_weak();
     let save_on_exit = state.clone();
     ui.show()?;
+    state.borrow_mut().restore_cloud(&ui);
     ui.invoke_focus_player();
     let mut media = None;
     let mut attempts = 0;
@@ -3122,7 +3152,10 @@ pub fn snapshots(folder: OsString) -> crate::Result<()> {
             save("Lyrics.png")?;
             window.invoke_lyric_action(-1);
             window.set_settings_open(true);
-            save("Settings.png")
+            save("Settings.png")?;
+            window.set_settings_open(false);
+            window.invoke_navigate(14);
+            save("Updates.png")
         };
         *output.borrow_mut() = Some(capture());
         let _ = slint::quit_event_loop();

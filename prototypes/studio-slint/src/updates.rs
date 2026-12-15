@@ -1,3 +1,9 @@
+mod changelog {
+    include!("changelog.rs");
+}
+pub(super) fn installed_notes() -> String {
+    changelog::render(include_str!("../RELEASE.md"))
+}
 use super::{Duration, Instant, State, Studio, lyrics::client, mpsc};
 use ed25519_dalek::{Signature, VerifyingKey};
 use semver::Version;
@@ -222,12 +228,7 @@ fn validate(
     let body = format!("sondle-windows-x64\n{version}\n{size}\n{digest}\n");
     key.verify_strict(body.as_bytes(), &signature)
         .map_err(|_| "Release signature rejected")?;
-    let notes = row["body"]
-        .as_str()
-        .unwrap_or_default()
-        .chars()
-        .take(1000)
-        .collect();
+    let notes = changelog::render(row["body"].as_str().unwrap_or_default());
     Ok(Event::Available(Release {
         version,
         windows_tag,
@@ -361,6 +362,8 @@ impl Updates {
         } else {
             self.ready = false;
             self.offer = None;
+            ui.set_has_update(false);
+            ui.set_release_notes(installed_notes().into());
             None
         };
         let preview = self.preview;

@@ -1,3 +1,4 @@
+use super::accounts;
 use super::{
     CollectionRef, Document, Duration, Entry, Instant, Item, MAX_LIKES, MAX_PLAYLIST_TRACKS,
     MAX_PLAYLISTS, MAX_SAVED_COLLECTIONS, SavedList, State, Studio, catalog, from_json,
@@ -33,6 +34,8 @@ fn call(route: &str, token: &str, body: Value) -> Result<Value> {
         return Err(match row["error"].as_str() {
             Some("authorization_pending") => "Pending",
             Some("slow_down") => "Slow down",
+            Some("expired_token") => "Code expired. Sign in again.",
+            Some("access_denied") => "GitHub authorization declined.",
             _ if status.as_u16() == 401 => "Sign in again",
             _ if status.as_u16() == 429 => "Rate limited",
             _ if status.as_u16() == 413 => "Storage limit",
@@ -175,6 +178,19 @@ pub(super) fn probe(doc: Value) -> usize {
         .unwrap_or(0)
 }
 
+fn vault(account: &str) -> String {
+    format!("Sondle/Sync/{}", fingerprint(&json!(account)))
+}
+fn session(v: &Value) -> Option<(&str, &str, &str)> {
+    let token = v["token"].as_str()?;
+    let login = v["login"].as_str()?;
+    let id = v["account"].as_str()?;
+    (token.len() == 64
+        && token.bytes().all(|b| b.is_ascii_hexdigit())
+        && !id.is_empty()
+        && !login.is_empty())
+    .then_some((token, login, id))
+}
 enum Reply {
     Device(Value),
     Session(Value),
@@ -230,6 +246,31 @@ impl Cloud {
 }
 
 impl State {
+    pub(super) fn restore_cloud(&mut self, ui: &Studio) {
+        if self.fixture || self.library_blocked {
+            return;
+        }
+        let c = &mut self.cloud;
+        let Some(id) = c.metadata["account"].as_str() else {
+            return;
+        };
+        let Some(v) =
+            accounts::read(&vault(id)).and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        else {
+            return;
+        };
+        let Some((token, login, account)) = session(&v) else {
+            return;
+        };
+        if account != id {
+            return;
+        }
+        c.token = token.to_owned();
+        c.account = account.to_owned();
+        ui.set_account_name(login.into());
+        ui.set_cloud_status("Checking your backup…".into());
+        c.due = Some(Instant::now());
+    }
     fn merge_cloud(&mut self, row: &Value) {
         let Some((kind, id)) = row["key"].as_str().and_then(|s| s.split_once(':')) else {
             return;
@@ -329,6 +370,14 @@ impl State {
         }
     }
     pub(super) fn cloud_action(&mut self, ui: &Studio, action: i32) {
+        if action == 17 && !self.cloud.device.is_empty() {
+            self.cloud.job = None;
+            self.cloud.device.clear();
+            self.cloud.due = None;
+            ui.set_device_code("".into());
+            ui.set_cloud_status("Sign-in cancelled".into());
+            return;
+        }
         if self.cloud.job.is_some() || self.fixture {
             return;
         }
@@ -355,7 +404,10 @@ impl State {
         let account = c.account.clone();
         match action {
             10 if token.is_empty() => {
-                c.device.clear();
+                if !c.device.is_empty() {
+                    accounts::browser("https://github.com/login/device");
+                    return;
+                }
                 ui.set_cloud_status("Requesting device code…".into());
                 c.start(|| call("login", "", json!({})).map(Reply::Device));
             }
@@ -447,6 +499,7 @@ impl State {
                     if c.expires.is_some_and(|t| Instant::now() >= t) {
                         c.device.clear();
                         c.due = None;
+                        ui.set_device_code("".into());
                         ui.set_cloud_status("Code expired".into());
                     } else {
                         self.cloud_action(ui, 16);
@@ -477,22 +530,35 @@ impl State {
             Ok(Reply::Device(v)) => {
                 c.interval = v["interval"].as_u64().unwrap_or(5).clamp(5, 60);
                 c.device = v["code"].as_str().unwrap_or_default().into();
+                let display = v["display"].as_str().unwrap_or_default();
+                if c.device.is_empty() || display.is_empty() {
+                    c.device.clear();
+                    ui.set_cloud_status("GitHub did not issue a code. Try again.".into());
+                    return;
+                }
+                ui.set_device_code(display.into());
                 c.expires = Some(
                     Instant::now()
                         + Duration::from_secs(v["expires"].as_u64().unwrap_or(900).min(900)),
                 );
                 c.due = Some(Instant::now() + Duration::from_secs(c.interval));
                 ui.set_cloud_status(
-                    format!(
-                        "github.com/login/device   {}",
-                        v["display"].as_str().unwrap_or_default()
-                    )
+                    if accounts::browser("https://github.com/login/device") {
+                        "Enter this code in GitHub. Sondle will continue automatically."
+                    } else {
+                        "Open github.com/login/device and enter this code."
+                    }
                     .into(),
                 );
             }
             Ok(Reply::Session(v)) => {
                 c.device.clear();
-                c.account = v["account"].as_str().unwrap_or_default().into();
+                ui.set_device_code("".into());
+                let Some((token, login, id)) = session(&v) else {
+                    ui.set_cloud_status("Invalid session. Sign in again.".into());
+                    return;
+                };
+                c.account = id.into();
                 if c.metadata["account"]
                     .as_str()
                     .is_some_and(|id| id != c.account)
@@ -500,9 +566,10 @@ impl State {
                     ui.set_cloud_status("This library is linked to a different account".into());
                     return;
                 }
-                c.token = v["token"].as_str().unwrap_or_default().into();
+                c.token = token.into();
+                ui.set_session_saved(accounts::store(&vault(id), v.to_string().as_bytes()));
                 c.metadata["account"] = json!(c.account);
-                ui.set_account_name(v["login"].as_str().unwrap_or_default().into());
+                ui.set_account_name(login.into());
                 c.due = Some(Instant::now());
             }
             Ok(Reply::Batch(v)) => {
@@ -561,6 +628,7 @@ impl State {
                 if matches!(result, Reply::Deleted) {
                     c.metadata = Value::Null;
                 }
+                accounts::forget(&vault(&c.account));
                 c.token.clear();
                 c.account.clear();
                 c.due = None;
@@ -576,23 +644,28 @@ impl State {
                 c.due = Some(Instant::now() + Duration::from_secs(c.interval));
             }
             Err(e) => {
-                if e == "Sign in again" {
+                let retry = matches!(
+                    e,
+                    "Rate limited" | "Offline" | "Interrupted" | "Server unavailable"
+                );
+                if !c.device.is_empty() && !retry {
+                    c.device.clear();
+                    ui.set_device_code("".into());
+                }
+                if e == "Sign in again" && !c.token.is_empty() {
+                    accounts::forget(&vault(&c.account));
                     c.token.clear();
                     c.device.clear();
                     ui.set_account_name("".into());
                 }
-                if matches!(
-                    e,
-                    "Rate limited" | "Offline" | "Interrupted" | "Server unavailable"
-                ) && !c.token.is_empty()
-                {
+                if retry && (!c.token.is_empty() || !c.device.is_empty()) {
                     c.failures = (c.failures + 1).min(8);
                     c.due = Some(
                         Instant::now()
                             + Duration::from_secs(if e == "Rate limited" {
                                 65
                             } else {
-                                5 << c.failures
+                                (5 << c.failures).max(c.interval)
                             }),
                     );
                 }
@@ -605,6 +678,14 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn check_session_identity() {
+        let mut v = json!({"account":"profile","login":"listener","token":"a".repeat(64)});
+        assert!(session(&v).is_some());
+        v["token"] = json!("broken");
+        assert!(session(&v).is_none());
+        assert_ne!(vault("one"), vault("two"));
+    }
     #[test]
     fn incremental_diff_handles_opt_out_and_delete() {
         let mirror = json!({"settings:volume":[1,fingerprint(&json!(0.5))],"like:AAAAAAAAAAA":[2,"old"],"history:BBBBBBBBBBB":[3,"old"]});

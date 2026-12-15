@@ -18,6 +18,7 @@ pub(super) struct Taste {
     pub hits: Vec<Item>,
     pub album_due: Option<std::time::Instant>,
     album_checked: Option<std::time::Instant>,
+    playlist_seed: Option<String>,
     current: Option<String>,
     last: u64,
     heard: u64,
@@ -110,16 +111,20 @@ impl State {
         }
         self.taste.hits.truncate(40);
     }
-    // At most one lookup per Home visit, after navigation settles. Use the
-    // existing collection gate and cache, without changing the search view.
+    // One album lookup and one playlist lookup per refresh, serialized on the
+    // existing collection gate. Navigation cancels the second lookup.
     pub(super) fn poll_albums(&mut self, ui: &super::Studio) {
         use super::{Duration, Instant, PlaybackPhase};
         let Some(due) = self.taste.album_due else {
             return;
         };
-        if self.fixture
-            || ui.get_page() != 0
-            || self
+        if self.fixture || ui.get_page() != 0 {
+            self.taste.playlist_seed = None;
+            self.taste.album_due = None;
+            return;
+        }
+        if self.taste.playlist_seed.is_none()
+            && self
                 .taste
                 .album_checked
                 .is_some_and(|t| t.elapsed() < Duration::from_secs(300))
@@ -140,7 +145,11 @@ impl State {
             return;
         }
         self.taste.album_due = None;
-        let mut artists = Vec::<&str>::new();
+        if let Some(artist) = self.taste.playlist_seed.take() {
+            self.request_remote("playlists", &artist);
+            return;
+        }
+        let mut artists = Vec::<(&str, u32)>::new();
         for i in self
             .list
             .history
@@ -157,12 +166,29 @@ impl State {
                 continue;
             }
             let name = i.subtitle.split(", ").next().unwrap_or_default().trim();
-            if catalog::valid_query(name) && !name.contains("://") && !artists.contains(&name) {
-                artists.push(name)
+            if catalog::valid_query(name) && !name.contains("://") {
+                let score = 1 + u32::from(
+                    self.taste
+                        .hits
+                        .iter()
+                        .take(4)
+                        .any(|hit| hit.entry == i.entry),
+                ) * 3;
+                if let Some((_, total)) = artists
+                    .iter_mut()
+                    .find(|(artist, _)| artist.eq_ignore_ascii_case(name))
+                {
+                    *total += score
+                } else {
+                    artists.push((name, score))
+                }
             }
         }
         if !artists.is_empty() {
-            let artist = artists[day() as usize % artists.len()].to_owned();
+            artists.sort_by_key(|(_, score)| std::cmp::Reverse(*score));
+            let artist = artists[day() as usize % artists.len().min(3)].0.to_owned();
+            self.taste.playlist_seed = Some(artist.clone());
+            self.taste.album_due = Some(Instant::now() + Duration::from_millis(1200));
             self.taste.album_checked = Some(Instant::now());
             self.request_remote("albums", &artist);
         }
@@ -174,7 +200,8 @@ pub(super) fn shelf(s: &State) -> Vec<Group> {
     let lists: Vec<_> = s
         .playlists
         .iter()
-        .flat_map(|p| &p.items)
+        .rev()
+        .flat_map(|p| p.items.iter().take(128))
         .take(512)
         .collect();
     let saved: HashSet<_> = lists.iter().map(|i| &i.entry).collect();
@@ -253,7 +280,9 @@ pub(super) fn shelf(s: &State) -> Vec<Group> {
         .list
         .current
         .as_ref()
+        .or_else(|| s.taste.hits.first())
         .or_else(|| s.likes.first())
+        .or_else(|| s.playlists.last()?.items.first())
         .map_or("", |i| i.subtitle.as_str());
     let mut groups = Vec::new();
     let mut emitted = HashSet::new();
@@ -279,6 +308,30 @@ pub(super) fn shelf(s: &State) -> Vec<Group> {
             saved: None,
             remote: None,
         });
+    }
+    // Only promote catalogue playlists tied to an artist with positive evidence.
+    for (mode, seed, _, bytes) in s.remote_cache.iter().rev() {
+        if mode != "playlists"
+            || seed.is_empty()
+            || !signals.iter().any(|r| {
+                !r.hidden
+                    && r.skips <= r.finishes
+                    && (r.playlist || r.liked || r.search.is_some() || r.recent.is_some())
+                    && r.artist.split(", ").any(|a| a.eq_ignore_ascii_case(seed))
+            })
+        {
+            continue;
+        }
+        if let Ok(rows) = catalog::decode_collections(bytes)
+            && let Some(row) = rows.into_iter().find(|r| {
+                !r.album && !r.is_artist() && r.title.to_lowercase().contains(&seed.to_lowercase())
+            })
+        {
+            let mut group = State::remote_group(&row);
+            group.subtitle = format!("Because you like {seed}");
+            groups.insert(1.min(groups.len()), group);
+            break;
+        }
     }
     let mut album_ids = HashSet::new();
     for (_, _, _, bytes) in s
