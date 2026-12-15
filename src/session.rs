@@ -723,6 +723,7 @@ pub struct GuiPlayback {
 }
 
 impl GuiPlayback {
+    #[cfg(all(feature = "legacy-gui", not(studio_frontend)))]
     pub fn start(list: Playlist, volume: f32, headless: bool) -> Self {
         Self::start_at(list, volume, headless, 0)
     }

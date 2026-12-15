@@ -81,7 +81,7 @@ def main():
         media.write_bytes(payload)
         baseline = subprocess.run([binary, "profile", str(media)], capture_output=True, text=True, check=True)
         rate, channels, samples = map(int, re.search(r"rate=(\d+) channels=(\d+) samples=(\d+)", baseline.stdout).groups())
-        duration = samples / (rate * channels)
+        assert rate > 0 and channels > 0 and samples > 0
         seek = subprocess.run([binary, "indexed-seek-smoke", str(media)],
                               capture_output=True, text=True, timeout=15)
         assert seek.returncode == 0 and "indexed_seek=PASS" in seek.stdout, seek
