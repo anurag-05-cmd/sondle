@@ -1,5 +1,5 @@
 {
-  "name": "Measure Windows resolver cold start",
+  "name": "Windows startup and captions regression",
   "on": {
     "push": {
       "branches": [
@@ -11,14 +11,44 @@
     "contents": "read"
   },
   "jobs": {
-    "compare": {
+    "engine": {
       "runs-on": "windows-2025",
+      "timeout-minutes": 20,
       "steps": [
         {
-          "env": {
-            "GH_TOKEN": "${{ github.token }}"
-          },
-          "run": "$release = gh api repos/yt-dlp/yt-dlp/releases/tags/2026.12.12 | ConvertFrom-Json\n$release.assets | Where-Object name -match 'win.*zip|^yt-dlp.exe$' | Select-Object name,size,digest | Format-List\nforeach ($name in 'yt-dlp.exe','yt-dlp_win.zip') {\n  $digest = ($release.assets | Where-Object name -eq $name).digest\n  if (!$digest) { continue }\n  gh release download 2026.12.12 --repo yt-dlp/yt-dlp -p $name\n  if ('sha256:'+(Get-FileHash $name).Hash -ne $digest) {throw 'Digest mismatch'}\n  if ($name -like '*.zip') {\n    Expand-Archive $name bundle\n    Get-ChildItem bundle\n    $exe=(Get-ChildItem bundle -Recurse -Filter yt-dlp.exe | Select-Object -First 1).FullName\n    Write-Host $exe\n    Get-FileHash $exe | Format-List\n    Get-ChildItem bundle -File -Recurse | Measure-Object Length -Sum\n  } else { $exe=(Resolve-Path $name).Path }\n  1..3 | ForEach-Object {\n    $t = Measure-Command { & $exe --ignore-config --no-plugin-dirs --no-remote-components --version | Out-Host }\n    Write-Host \"resolver=$name ms=$($t.TotalMilliseconds)\"\n  }\n}"
+          "uses": "actions/checkout@v7",
+          "with": {
+            "ref": "05a7352f87f4c4d2d5516ac11821d466cc712dd35348b7f2a36ed260e83ca9b9",
+            "persist-credentials": false
+          }
+        },
+        {
+          "uses": "Swatinem/rust-cache@v2",
+          "with": {
+            "shared-key": "release-msvc-gui-v3",
+            "cache-all-crates": true
+          }
+        },
+        {
+          "run": "cargo fmt --check"
+        },
+        {
+          "run": "cargo test --release --locked --features catalog --lib --bins --tests"
+        },
+        {
+          "run": "cargo clippy --release --locked --features catalog --all-targets -- -D warnings"
+        },
+        {
+          "run": "cargo build --release --locked --features catalog --bin veloce"
+        },
+        {
+          "run": "rustc --edition=2024 -D warnings tests/fixtures/resolver_child.rs -o resolver-child.exe"
+        },
+        {
+          "run": "python ci/test_resolver_cli.py ./target/release/veloce.exe ./resolver-child.exe"
+        },
+        {
+          "run": "python ci/test_engine.py ./target/release/veloce.exe ./resolver-child.exe"
         }
       ]
     }
