@@ -59,6 +59,11 @@
           }
         },
         {
+          "name": "Check resumable AAC, interruption and comparison reporting",
+          "if": "github.ref == 'refs/heads/experimental/innertube'",
+          "run": "python -m unittest discover -s ci -p test_compare_resolvers.py\nif ($LASTEXITCODE) { exit $LASTEXITCODE }\npython ci/test_resumable_transport.py veloce.exe"
+        },
+        {
           "name": "Measure explicit providers on the licensed Blender reference",
           "if": "github.ref == 'refs/heads/experimental/innertube' && contains(github.event.head_commit.message, '[licensed-probe]')",
           "run": "python ci/compare_resolvers.py 'Portable Sondle/sondle.exe' --blender --full"

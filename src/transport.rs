@@ -116,7 +116,7 @@ pub struct Metrics {
     pub peak_block_bytes: usize,
 }
 
-type Renewal = Box<dyn Fn(&Cancellation) -> io::Result<(reqwest::Url, u64)> + Send>;
+type Renewal = Box<dyn Fn(&Cancellation) -> io::Result<(reqwest::Url, u64)> + Send + Sync>;
 pub struct ResumableReader {
     renewal: Option<(u64, Renewal)>,
     runtime: tokio::runtime::Runtime,
@@ -215,7 +215,7 @@ impl ResumableReader {
     pub fn renew_before_expiry(
         &mut self,
         expiry: u64,
-        renew: impl Fn(&Cancellation) -> io::Result<(reqwest::Url, u64)> + Send + 'static,
+        renew: impl Fn(&Cancellation) -> io::Result<(reqwest::Url, u64)> + Send + Sync + 'static,
     ) {
         self.renewal = Some((expiry, Box::new(renew)));
     }
