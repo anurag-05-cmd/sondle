@@ -223,7 +223,11 @@ impl Panel {
         let switch = if self.english_selected || t.alternate {
             "Show original"
         } else if t.has_alternate() {
-            "Show alternate"
+            if t.english {
+                "Show English"
+            } else {
+                "Show alternate"
+            }
         } else if self.english.is_some() {
             "Show English"
         } else if !t.lines.is_empty()

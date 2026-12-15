@@ -320,7 +320,13 @@ fn relevance(terms: &str, row: &Song) -> u8 {
 #[cfg(feature = "catalog")]
 fn merge_results(terms: &str, mut songs: Vec<Song>, videos: Vec<Song>, limit: usize) -> Vec<Song> {
     let mut seen: std::collections::HashSet<_> = songs.iter().map(|s| s.id.clone()).collect();
-    songs.extend(videos.into_iter().filter(|s| seen.insert(s.id.clone())));
+    // Keep room for a few provider-ranked videos even when transliteration
+    // or alternate spelling prevents a literal term match.
+    let pivot = songs.len().min(limit.saturating_sub((limit / 4).min(4)));
+    songs.splice(
+        pivot..pivot,
+        videos.into_iter().filter(|s| seen.insert(s.id.clone())),
+    );
     songs.sort_by_cached_key(|s| std::cmp::Reverse(relevance(terms, s)));
     songs.truncate(limit);
     songs
@@ -921,6 +927,13 @@ mod tests {
         );
         assert_eq!(tracks[0], exact);
         assert_eq!(tracks.len(), 3);
+        let alt = row("ffffffffff0", "ভালোবাসা", "Artist");
+        let full = (0..20)
+            .map(|i| row(&format!("{i:011}"), "Other", "Artist"))
+            .collect();
+        let tracks = merge_results("bhalobasha", full, vec![alt.clone()], 20);
+        assert!(tracks.contains(&alt));
+        assert_eq!(tracks.len(), 20);
         assert_eq!(relevance("আলো", &row("eeeeeeeeeee", "আলো", "Artist")), 3);
     }
 

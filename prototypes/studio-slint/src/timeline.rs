@@ -5,6 +5,7 @@ pub struct Timeline {
     pub synced: bool,
     other: Vec<(i64, String)>,
     pub alternate: bool,
+    pub english: bool,
     offset: i64,
 }
 
@@ -117,16 +118,34 @@ impl Timeline {
         // Require a recurring bilingual layout. Ignore isolated slashes,
         // parenthetical ad-libs, artist names such as AC/DC and section tags.
         fn pair(text: &str) -> Option<(&str, &str)> {
-            [" / ", " | ", " // ", "\n"]
+            ["^", " / ", " | ", " // ", "\n"]
                 .iter()
                 .find_map(|sep| text.split_once(sep))
                 .map(|(a, b)| (a.trim(), b.trim()))
-                .filter(|(a, b)| !a.is_empty() && !b.is_empty() && a != b)
+                .filter(|(a, b)| !a.is_empty() && !b.is_empty())
         }
         let count = self.lines.iter().filter(|(_, s)| pair(s).is_some()).count();
         if count < 2 || count * 3 < self.lines.len() {
             return;
         }
+        // "original^translation" is common in bilingual LRCLIB files.
+        // Label the second view English only with repeated language evidence.
+        self.english = self
+            .lines
+            .iter()
+            .filter_map(|(_, s)| pair(s))
+            .filter(|(_, b)| {
+                b.split_whitespace().any(|w| {
+                    [
+                        "the", "you", "your", "my", "with", "this", "that", "and", "i",
+                    ]
+                    .iter()
+                    .any(|word| w.eq_ignore_ascii_case(word))
+                })
+            })
+            .take(3)
+            .count()
+            == 3;
         for (time, text) in &mut self.lines {
             if let Some((first, second)) = pair(text) {
                 self.other.push((*time, second.to_owned()));
@@ -212,6 +231,23 @@ mod tests {
         t.toggle();
         assert!(!t.alternate);
         assert_eq!(t.lines[1].1, "A / B");
+    }
+    #[test]
+    fn caret_translation_preserves_matching_refrains_and_times() {
+        let mut sheet = Timeline::parse(
+            "[00:06.42]La^La \n[00:11.43]Luz^The light\n[00:16.74]Sol^The sun\n[00:19.75]Día^The day\n[00:25.21] ",
+        );
+        assert!(sheet.english);
+        assert_eq!(sheet.lines[0].1, "La");
+        assert_eq!(sheet.lines[2].1, "Sol");
+        assert_eq!(sheet.active(16740, 0), 2);
+        sheet.toggle();
+        assert_eq!(sheet.lines[0].1, "La");
+        assert_eq!(sheet.lines[2].1, "The sun");
+        assert_eq!(sheet.active(16740, 0), 2);
+        assert_eq!(sheet.seek(3, 0), Some(19750));
+        sheet.toggle();
+        assert_eq!(sheet.lines[1].1, "Luz");
     }
     #[test]
     fn plain_and_malformed() {

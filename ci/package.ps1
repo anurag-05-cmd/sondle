@@ -29,10 +29,20 @@ foreach ($file in 'sondle.exe','qjs.exe','yt-dlp.exe') {
 rustc --edition=2024 -D warnings tests/fixtures/resolver_child.rs -o resolver-child.exe
 if ($LASTEXITCODE) { throw "Could not compile the resolver fixture" }
 Expand-Archive dist\Sondle-Portable-x64.zip -DestinationPath 'Portable Sondle'
-foreach ($player in "$install\sondle.exe", 'Portable Sondle\sondle.exe') {
-    if ((Get-FileHash $player).Hash -ne (Get-FileHash veloce.exe).Hash) { throw "Player mismatch" }
-    python ci/check_playback.py $player .\resolver-child.exe
-    if ($LASTEXITCODE) { throw "Packaged playback failed" }
+# Each run gets its own temporary profile, resolver gates and audio fixture.
+# Wait for both exits before uninstalling or promoting either distribution.
+$players = @("$install\sondle.exe", 'Portable Sondle\sondle.exe')
+$expected = (Get-FileHash veloce.exe).Hash
+foreach ($player in $players) {
+    if ((Get-FileHash $player).Hash -ne $expected) { throw "Player mismatch" }
+}
+$results = $players | ForEach-Object -Parallel {
+    $log = python ci/check_playback.py $_ .\resolver-child.exe
+    [pscustomobject]@{ ExitCode = $LASTEXITCODE; Player = $_; Log = $log }
+} -ThrottleLimit 2
+$results | ForEach-Object { Write-Output "$($_.Player) $($_.Log)" }
+if ($results.Count -ne 2 -or @($results | Where-Object { $_.ExitCode -ne 0 }).Count) {
+    throw "Packaged playback failed"
 }
 Test-SondleSetup "$install\unins000.exe"
 if (Test-Path "$install\_internal") { throw "Resolver runtime left behind" }

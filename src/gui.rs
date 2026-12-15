@@ -1559,7 +1559,9 @@ mod tests {
             Page::Sources,
         ] {
             app.page = page;
-            let output = ctx.run_ui(input.clone(), |ui| app.draw(ui));
+            let mut output = ctx.run_ui(input.clone(), |ui| app.draw(ui));
+            // This headless test inspects shapes without a GPU texture uploader.
+            output.textures_delta.clear();
             assert!(!output.shapes.is_empty());
         }
     }

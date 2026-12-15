@@ -85,7 +85,7 @@ def check(player, helper):
         denied = run(player, "gui-prefetch-smoke", "yt:VVVVVVVVVVV", "yt:SSSSSSSSSSS", success=False)
         assert "BotVerificationRequired" in denied.stderr
         assert launches.read_text().splitlines() == ["SSSSSSSSSSS"]
-        print("packaged_gui=PASS resolver=2026.12.12 captions=pass direct=pass js_fallback=pass startup_21s=pass alternate_aac=pass tracks=2 verification_stop=pass")
+        print("packaged_gui=PASS resolver=2026.12.12 captions=pass direct=pass js_fallback=pass transient_retry=pass startup_21s=pass alternate_aac=pass tracks=2 verification_stop=pass")
 
 
 if __name__ == "__main__":
