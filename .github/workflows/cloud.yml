@@ -24,6 +24,10 @@ jobs:
         with:
           persist-credentials: false
       - run: node --test cloud/test-deploy.mjs
+      - run: node cloud/check-origin.mjs
+      - name: Check live sign-in and session enforcement when activating the service
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[check-service]')
+        run: node cloud/check-origin.mjs --live
       - run: node --experimental-sqlite --test cloud/test.mjs
       - name: Validate the Worker with no credentials
         working-directory: cloud
