@@ -77,3 +77,25 @@ pub(super) fn forget(name: &str) {
         CredDeleteW(wide(name).as_ptr(), CRED_TYPE_GENERIC, 0);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn credential_round_trip_and_removal() {
+        let name = format!(
+            "Sondle/Test/{}/{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        assert!(read(&name).is_none());
+        assert!(store(&name, b"fixture-only"));
+        let value = read(&name);
+        forget(&name);
+        assert_eq!(value.as_deref(), Some(b"fixture-only".as_slice()));
+        assert!(read(&name).is_none());
+    }
+}

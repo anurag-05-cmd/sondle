@@ -240,6 +240,7 @@ enum Loaded {
 pub(super) struct Import {
     cancelled: Arc<AtomicBool>,
     choices: Vec<Choice>,
+    setup_selection: Option<(String, String)>,
     lists: Vec<Source>,
     index: usize,
     position: usize,
@@ -257,8 +258,18 @@ impl Import {
     fn links(w: &Studio) {
         w.set_spotify_connected(Provider::Spotify.connected());
         w.set_youtube_connected(Provider::YouTube.connected());
+        w.set_spotify_configured(Provider::Spotify.configured());
+        w.set_youtube_configured(Provider::YouTube.configured());
     }
     fn provider(&mut self, w: &Studio, p: Provider, selection: Option<(String, String)>) {
+        if !p.configured() {
+            self.setup_selection = selection;
+            w.set_client_id("".into());
+            w.set_client_secret("".into());
+            w.set_transfer_step(if p == Provider::Spotify { 4 } else { 5 });
+            w.set_transfer_message("".into());
+            return;
+        }
         w.set_transfer_step(2);
         w.set_transfer_message(
             if p.connected() {
@@ -378,6 +389,31 @@ impl State {
                 w.set_transfer_link("".into());
                 w.set_transfer_step(0);
                 w.set_playlist_form(3);
+            }
+            10 | 11 if !fixture && matches!(w.get_transfer_step(), 4 | 5) => {
+                let p = if w.get_transfer_step() == 4 {
+                    Provider::Spotify
+                } else {
+                    Provider::YouTube
+                };
+                if action == 10 {
+                    super::accounts::browser(if p == Provider::Spotify {
+                        "https://developer.spotify.com/dashboard"
+                    } else {
+                        "https://console.cloud.google.com/apis/credentials"
+                    });
+                    return;
+                }
+                if let Err(msg) =
+                    p.configure(w.get_client_id().as_str(), w.get_client_secret().as_str())
+                {
+                    w.set_transfer_message(msg.into());
+                    return;
+                }
+                w.set_client_secret("".into());
+                w.set_client_id("".into());
+                let selection = job.setup_selection.take();
+                job.provider(w, p, selection);
             }
             6 | 7 if !fixture => {
                 let p = if action == 6 {
@@ -504,6 +540,12 @@ impl State {
     pub(super) fn poll_import(&mut self, w: &Studio) {
         let job = &mut self.import;
         if w.get_playlist_form() != 3 {
+            if matches!(w.get_transfer_step(), 4 | 5) {
+                w.set_client_secret("".into());
+                w.set_client_id("".into());
+                w.set_transfer_step(0);
+                job.setup_selection = None;
+            }
             if job.pending.is_some()
                 || !job.choices.is_empty()
                 || !job.lists.is_empty()

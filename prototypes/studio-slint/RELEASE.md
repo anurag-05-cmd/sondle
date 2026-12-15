@@ -10,9 +10,9 @@
 ## Bring your playlists
 
 - Under Playlists, choose Import playlist. Paste a Spotify playlist URL or Spotify URI, or browse a connected account. Public YouTube and YouTube Music links still work without sign-in.
-- Spotify and YouTube connections use read-only browser authorization and require registered provider clients. Private playlists depend on the permissions you grant. Use the close icon beside a connected provider to forget it on this PC.
+- Spotify and YouTube connections use read-only browser authorization and require registered provider clients. If no client is configured, the first connection opens setup with a shortcut to the developer dashboard. Spotify requires Premium for the personal app owner. YouTube uses a Google Desktop client with the YouTube Data API enabled. Private playlists depend on the permissions you grant. Use the close icon beside a connected provider to forget it on this PC.
 - Choose a playlist and review the number of available tracks. Spotify matching sends titles and artist names to the playback catalogue. Uncertain matches and unavailable tracks are skipped. Save creates a separate playlist without editing the original.
-- Account browsing and imports support up to 1,000 entries. Cloud backup still limits each playlist to 256 tracks and 16 KiB. Large lists can exceed the cloud limit even if they fit locally.
+- Account browsing and imports support up to 1,000 entries. Cloud backup still limits each playlist to 256 tracks and 16 KiB. Oversized playlists stay local. Sondle reports a partial backup and syncs the remaining records without deleting an existing cloud copy.
 
 ## Home
 

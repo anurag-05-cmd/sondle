@@ -26,8 +26,7 @@ Registration and recovery use [GitHub OAuth device authorization](https://docs.g
 Use a dedicated OAuth application without additional scopes. The Worker
 reads the authenticated numeric GitHub ID, discards the provider token and
 returns a random Sondle session. D1 stores its SHA-256 digest. At most eight
-sessions are retained per account. They expire after 30 days. The desktop
-keeps the token in memory and requires a new login after exit. Revoke the
+sessions are retained per account. They expire after 30 days. From Windows Preview 7 the desktop saves the Sondle session in Windows Credential Manager, scoped to this PC and account generation. Sign-out removes that credential. If Windows refuses storage the session lasts until exit. Revoke the
 GitHub application separately if needed. Never share device codes.
 
 Cloud records contain metadata in plaintext at the application layer.
@@ -75,7 +74,7 @@ prevents accidental reuse of another account's local sync state.
 Keys use like, list, album, artist, hidden, stats, history or settings with
 a colon and an identifier. A playlist is an ordered list of track objects.
 The current desktop caps a playlist at 256 tracks or 16 KiB and the local
-sync input document at 4 MiB. Larger imports stop with a visible error.
+sync input document at 4 MiB. Oversized playlists remain local with a partial backup warning. Other eligible records continue syncing. An oversized local input document still stops sync.
 Renames use a new name-derived key. Conflicting playlist edits are resolved
 as whole records. There is no item-level merge. Local sync scans the bounded
 document to compute deltas. Only changed records cross the network.

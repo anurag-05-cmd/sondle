@@ -3155,7 +3155,9 @@ pub fn snapshots(folder: OsString) -> crate::Result<()> {
             save("Settings.png")?;
             window.set_settings_open(false);
             window.invoke_navigate(14);
-            save("Updates.png")
+            save("Updates.png")?;
+            window.invoke_transfer(0);
+            save("Import.png")
         };
         *output.borrow_mut() = Some(capture());
         let _ = slint::quit_event_loop();

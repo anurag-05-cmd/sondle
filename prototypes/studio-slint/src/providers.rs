@@ -162,7 +162,45 @@ fn config(key: &str, built: Option<&str>) -> String {
         .to_owned()
 }
 impl Provider {
+    fn app_target(self) -> &'static str {
+        match self {
+            Spotify => "Sondle/Clients/Spotify",
+            YouTube => "Sondle/Clients/GoogleDesktop",
+        }
+    }
+    fn local(self) -> Option<(String, String)> {
+        accounts::read(self.app_target()).and_then(|v| serde_json::from_slice(&v).ok())
+    }
+    pub(super) fn configured(self) -> bool {
+        !self.client().is_empty() && (self == Spotify || !self.secret().is_empty())
+    }
+    pub(super) fn configure(self, client: &str, secret: &str) -> Outcome<()> {
+        let client = client.trim();
+        let secret = if self == Spotify { "" } else { secret.trim() };
+        if self == Spotify && (client.len() != 32 || !client.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err("Use the 32-character Spotify client ID.");
+        }
+        if self == YouTube
+            && (!client.ends_with(".apps.googleusercontent.com") || secret.is_empty())
+        {
+            return Err("Enter both Google Desktop credentials.");
+        }
+        let bytes = serde_json::to_vec(&(client, secret)).map_err(|_| "Invalid credentials.")?;
+        if !accounts::store(self.app_target(), &bytes) {
+            return Err("Windows could not save the credentials.");
+        }
+        Ok(())
+    }
+    fn secret(self) -> String {
+        self.local()
+            .map(|v| v.1)
+            .unwrap_or_else(|| config("SONDLE_GOOGLE_CLIENT_SECRET", None))
+    }
     fn client(self) -> String {
+        if let Some((id, _)) = self.local() {
+            return id;
+        }
         match self {
             Spotify => config(
                 "SONDLE_SPOTIFY_CLIENT_ID",
@@ -189,7 +227,10 @@ impl Provider {
         accounts::read(&self.vault()).is_some()
     }
     pub(super) fn disconnect(self) {
-        accounts::forget(&self.vault())
+        accounts::forget(&self.vault());
+        if !self.connected() {
+            accounts::forget(self.app_target())
+        }
     }
     fn grant(self, client: &Client, stop: &AtomicBool) -> Outcome<String> {
         let id = self.client();
@@ -218,7 +259,7 @@ impl Provider {
         let refresh = accounts::read(&vault).and_then(|b| String::from_utf8(b).ok());
         let mut body = vec![("client_id", id.clone())];
         if self == YouTube {
-            let secret = config("SONDLE_GOOGLE_CLIENT_SECRET", None);
+            let secret = self.secret();
             if secret.is_empty() {
                 return Err(
                     "Provide the Google Desktop client secret in SONDLE_GOOGLE_CLIENT_SECRET.",
@@ -474,6 +515,29 @@ mod tests {
             callback("GET /?state=a&error=denied HTTP/1.1", "a", "/"),
             Some(Err(_))
         ));
+    }
+    #[test]
+    fn loopback_ignores_unrelated_navigation_and_finishes() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let worker = std::thread::spawn(move || {
+            wait(listener, "state", "/callback", &AtomicBool::new(false))
+        });
+        for path in [
+            "/favicon.ico",
+            "/callback?state=wrong&code=bad",
+            "/callback?state=state&code=ok",
+        ] {
+            let mut socket = std::net::TcpStream::connect(addr).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            write!(socket, "GET {path} HTTP/1.1\r\nHost: {addr}\r\n\r\n").unwrap();
+            let mut answer = String::new();
+            socket.read_to_string(&mut answer).unwrap();
+            assert!(answer.contains("no-store"));
+        }
+        assert_eq!(worker.join().unwrap(), Ok("ok".into()));
     }
     #[test]
     fn metadata_only() {

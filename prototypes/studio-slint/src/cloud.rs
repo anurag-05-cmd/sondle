@@ -64,7 +64,7 @@ fn decode(v: &Value) -> Option<Item> {
     item.duration_ms = v["ms"].as_u64().filter(|x| (1..=86400000).contains(x));
     Some(item)
 }
-fn records(v: &Value, history: bool) -> Result<Rows> {
+fn records(v: &Value, history: bool, skipped: &mut std::collections::BTreeSet<String>) -> Rows {
     let mut rows = Rows::new();
     for (field, key) in [("likes", "like"), ("history", "history")] {
         if key == "history" && !history {
@@ -85,7 +85,7 @@ fn records(v: &Value, history: bool) -> Result<Rows> {
             }
         }
     }
-    for list in v["playlists"].as_array().into_iter().flatten() {
+    'lists: for list in v["playlists"].as_array().into_iter().flatten() {
         let Some(name) = list["name"].as_str() else {
             continue;
         };
@@ -100,12 +100,14 @@ fn records(v: &Value, history: bool) -> Result<Rows> {
                 items.push(track);
             }
             if items.len() > 256 {
-                return Err("Playlist exceeds cloud record limit");
+                skipped.insert(playlist_key(name));
+                continue 'lists;
             }
         }
         let value = json!({"name":name,"items":items});
         if value.to_string().len() > 16384 {
-            return Err("Playlist exceeds cloud record limit");
+            skipped.insert(playlist_key(name));
+            continue;
         }
         rows.insert(playlist_key(name), value);
     }
@@ -139,7 +141,21 @@ fn records(v: &Value, history: bool) -> Result<Rows> {
     for key in ["volume", "autoplay"] {
         rows.insert(format!("settings:{key}"), v[key].clone());
     }
-    Ok(rows)
+    rows
+}
+
+fn projected_changes(
+    doc: &Value,
+    history: bool,
+) -> (Vec<Value>, std::collections::BTreeSet<String>) {
+    let mut skipped = std::collections::BTreeSet::new();
+    let rows = records(doc, history, &mut skipped);
+    let mut mirror = doc["cloud"]["mirror"].clone();
+    // An oversized local playlist is still present. Do not synthesize a deletion.
+    if let Some(m) = mirror.as_object_mut() {
+        m.retain(|key, _| !skipped.contains(key));
+    }
+    (changes(rows, &mirror, history), skipped)
 }
 
 fn private(key: &str) -> bool {
@@ -173,9 +189,12 @@ fn changes(mut rows: Rows, mirror: &Value, history: bool) -> Vec<Value> {
 }
 
 pub(super) fn probe(doc: Value) -> usize {
-    records(&doc, false)
-        .map(|rows| changes(rows, &Value::Null, false).len())
-        .unwrap_or(0)
+    changes(
+        records(&doc, false, &mut Default::default()),
+        &Value::Null,
+        false,
+    )
+    .len()
 }
 
 fn vault(account: &str) -> String {
@@ -194,7 +213,7 @@ fn session(v: &Value) -> Option<(&str, &str, &str)> {
 enum Reply {
     Device(Value),
     Session(Value),
-    Batch(Value),
+    Batch(Value, std::collections::BTreeSet<String>),
     Logout,
     Deleted,
     Exported,
@@ -434,12 +453,12 @@ impl State {
                         .ok_or("Storage error")?;
                     let metadata = &doc["cloud"];
                     let cursor = metadata["cursor"].as_u64().unwrap_or(0);
-                    let batch = changes(records(&doc, history)?, &metadata["mirror"], history);
+                    let (batch, skipped) = projected_changes(&doc, history);
                     let sent = batch.len();
                     drop(doc);
                     let mut reply = call("sync", &token, json!({"cursor":cursor,"changes":batch}))?;
                     reply["sent"] = json!(sent);
-                    Ok(Reply::Batch(reply))
+                    Ok(Reply::Batch(reply, skipped))
                 });
             }
             12 if !token.is_empty() => {
@@ -572,7 +591,7 @@ impl State {
                 ui.set_account_name(login.into());
                 c.due = Some(Instant::now());
             }
-            Ok(Reply::Batch(v)) => {
+            Ok(Reply::Batch(v, skipped)) => {
                 if c.revision != c.submitted {
                     c.due = Some(Instant::now() + Duration::from_secs(2));
                     return;
@@ -596,7 +615,9 @@ impl State {
                     {
                         continue;
                     }
-                    self.merge_cloud(row);
+                    if !skipped.contains(key) {
+                        self.merge_cloud(row);
+                    }
                     self.cloud.remember(key, seq, &row["value"]);
                 }
                 self.cloud.metadata["cursor"] = v["cursor"].clone();
@@ -608,6 +629,8 @@ impl State {
                     ui.set_cloud_status(
                         if again {
                             "Syncing changes…"
+                        } else if !skipped.is_empty() {
+                            "Partial backup. Split playlists above 256 tracks or 16 KiB."
                         } else {
                             "Library synced"
                         }
@@ -712,9 +735,25 @@ mod tests {
         }
     }
     #[test]
+    fn oversized_import_never_deletes_cloud_copy_or_blocks_other_changes() {
+        let key = playlist_key("Large");
+        for (count, title) in [(257, "A".to_string()), (100, "a".repeat(200))] {
+            let track = json!({"id":"AAAAAAAAAAA","title":title,"artist":"Artist"});
+            let doc = json!({"cloud":{"mirror":{(key.clone()):[2,"old"]}},"volume":0.3,"autoplay":true,"playlists":[{"name":"Large","items":vec![track;count]}]});
+            let (batch, skipped) = projected_changes(&doc, false);
+            assert!(skipped.contains(&key));
+            assert_eq!(batch.len(), 2);
+            assert!(
+                batch
+                    .iter()
+                    .all(|r| r["key"].as_str().unwrap().starts_with("settings:"))
+            );
+        }
+    }
+    #[test]
     fn excludes_urls_and_local_files() {
         let doc = json!({"likes":[{"id":"AAAAAAAAAAA","title":"Song","artist":"Artist","artwork":"https://example.org/private"},{"path":"C:/local"}],"history":[{"id":"BBBBBBBBBBB","title":"Other"}],"autoplay":true,"volume":0.5});
-        let rows = records(&doc, false).unwrap();
+        let rows = records(&doc, false, &mut Default::default());
         assert_eq!(rows.len(), 3);
         assert!(!format!("{rows:?}").contains("private"));
     }
