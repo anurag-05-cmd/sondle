@@ -16,6 +16,14 @@ class Promotion(unittest.TestCase):
                         workflow_run={"id": self.plan["run"]}, expired=False,
                         digest="sha256:" + self.plan["archive_sha256"])
 
+    def test_notes(self):
+        from release_notes import validate
+        good = "### Changelog\nUsers can import their own playlists.\n### Technical details\nThe importer verifies catalogue artist and title."
+        validate(good)
+        for invalid in ("", good.split("### Technical")[0], good.replace("Users", "TODO"), good + good):
+            with self.assertRaises(ValueError):
+                validate(invalid)
+
     def test_provenance(self):
         preview.validate_origin(self.plan, self.run, self.art)
         for change in (dict(head_sha="0" * 40), dict(conclusion="failure"), dict(event="pull_request"),

@@ -59,6 +59,7 @@ def assets(plan):
 
 
 def read_plan():
+    from release_notes import validate
     plan = json.loads((ROOT / ".github/windows-preview.json").read_text("utf-8"))
     require(re.fullmatch(r"windows-\d+\.\d+\.\d+-preview\.[1-9]\d*", plan["tag"]), "Invalid tag")
     require(re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", plan["commit"]), "Invalid source")
@@ -71,6 +72,8 @@ def read_plan():
     else:
         require(re.fullmatch(r"windows-0\.1\.0-preview\.[1-4]",plan["tag"]), "Missing signed update")
     notes = NOTES.read_text("utf-8")
+    if not re.fullmatch(r"windows-0\.1\.0-preview\.[1-5]", plan["tag"]):
+        validate(notes)
     require(all(x in notes for x in (plan["tag"], plan["commit"], str(plan["run"]))),
             "Release notes disagree with promotion record")
     return plan

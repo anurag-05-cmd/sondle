@@ -237,8 +237,14 @@ jobs:
       - uses: actions/download-artifact@v8.0.2
         with:
           name: veloce.exe
+      - uses: actions/checkout@v7
+        with:
+          path: source
+          persist-credentials: false
+      - name: Verify release changelog and technical details
+        run: python3 source/ci/release_notes.py "$GITHUB_REF_NAME" > release-notes.md
       - name: Publish executable
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release create "$GITHUB_REF_NAME" veloce.exe --verify-tag --generate-notes --title "$GITHUB_REF_NAME"
+        run: gh release create "$GITHUB_REF_NAME" veloce.exe --verify-tag --notes-file release-notes.md --generate-notes --title "$GITHUB_REF_NAME"
