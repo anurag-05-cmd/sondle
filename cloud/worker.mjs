@@ -37,7 +37,7 @@ async function login(env, data) {
   if (code !== undefined && (typeof code !== "string" || !/^[\w-]{20,256}$/.test(code))) return bad();
   const headers = {Accept:"application/json", "User-Agent":"Sondle"};
   const response = await fetch("https://github.com/login/" + (code ? "oauth/access_token" : "device/code"), {
-    method:"POST", redirect:"error", headers,
+    method:"POST", redirect:"manual", headers,
     body:new URLSearchParams({client_id:env.CLIENT_ID, ...(code ? {
       device_code:code, grant_type:"urn:ietf:params:oauth:grant-type:device_code"
     } : {})}),
@@ -48,7 +48,7 @@ async function login(env, data) {
     interval:result.interval, expires:result.expires_in});
   if (!result.access_token || !code) return json({error:result.error || "denied"}, 401);
   const profile = await fetch("https://api.github.com/user", {
-    headers:{...headers, Authorization:"Bearer " + result.access_token}, redirect:"error"
+    headers:{...headers, Authorization:"Bearer " + result.access_token}, redirect:"manual"
   });
   if (!profile.ok) return json({error:"Sign in again"},401);
   const {id, login} = await profile.json();

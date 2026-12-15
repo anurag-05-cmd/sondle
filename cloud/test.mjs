@@ -71,3 +71,23 @@ test("pagination, duplicate keys, SQL metacharacters, expiry",async()=>{
   sql.exec("UPDATE sessions SET expires=0");
   await call("sync",{cursor:0,changes:[]},token,401);
 });
+
+test("device and profile redirects fail closed in Workers",async()=>{
+  const saved=globalThis.fetch;
+  try {
+    for (const profile of [false,true]) {
+      const seen=[];
+      globalThis.fetch=async(url,opts)=>{
+        seen.push(url);
+        assert.equal(opts.redirect,"manual");
+        if (profile && url.endsWith("access_token")) return Response.json({access_token:"synthetic"});
+        return new Response(null,{status:302,headers:{Location:"https://example.invalid/redirect"}});
+      };
+      await call("login",profile?{code:"x".repeat(40)}:{},undefined,profile?401:503);
+      assert.equal(seen.length,profile?2:1);
+      assert.ok(seen.every(url=>["github.com","api.github.com"].includes(new URL(url).hostname)));
+    }
+  } finally {
+    globalThis.fetch=saved;
+  }
+});
