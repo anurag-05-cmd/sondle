@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Path dependencies | Out-Null
-gh release download 2026.12.12 --repo yt-dlp/yt-dlp --pattern yt-dlp.exe -O dependencies/yt-dlp.exe
+gh release download 2026.12.12 --repo yt-dlp/yt-dlp --pattern yt-dlp_win.zip -O dependencies/yt-dlp_win.zip
 if ($LASTEXITCODE) { throw "Resolver download failed" }
 gh release download v0.18.0 --repo quickjs-ng/quickjs --pattern qjs-windows-x86_64.exe -O dependencies/qjs.exe
 if ($LASTEXITCODE) { throw "QuickJS download failed" }
@@ -35,5 +35,6 @@ foreach ($player in "$install\sondle.exe", 'Portable Sondle\sondle.exe') {
     if ($LASTEXITCODE) { throw "Packaged playback failed" }
 }
 Test-SondleSetup "$install\unins000.exe"
+if (Test-Path "$install\_internal") { throw "Resolver runtime left behind" }
 if (Test-Path "$install\sondle.exe") { throw "Uninstall incomplete" }
 Get-Content dist/SHA256SUMS

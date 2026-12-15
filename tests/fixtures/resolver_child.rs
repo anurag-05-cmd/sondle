@@ -68,10 +68,16 @@ fn main() {
             } else {
                 "140"
             }));
-    assert!(
-        args.windows(2)
-            .any(|pair| pair[0] == "--js-runtimes" && pair[1].starts_with("quickjs"))
-    );
+    let javascript = args
+        .windows(2)
+        .any(|pair| pair[0] == "--js-runtimes" && pair[1].starts_with("quickjs"));
+    if !javascript {
+        assert!(pipe);
+        assert!(
+            args.iter()
+                .any(|s| s == "youtube:skip=hls,dash,translated_subs")
+        );
+    }
     let id = args.last().unwrap().rsplit('=').next().unwrap();
     if pipe {
         use std::io::Write;
@@ -83,7 +89,17 @@ fn main() {
             args.windows(2)
                 .any(|pair| pair[0] == "--retries" && pair[1] == "0")
         );
+        if id == "WWWWWWWWWWW" {
+            assert!(!javascript);
+        }
+        if id == "XXXXXXXXXXX" && !javascript {
+            let gate = std::path::PathBuf::from(std::env::var_os("VELOCE_TEST_PIPE_GATE").unwrap());
+            std::fs::write(gate.with_extension("miss"), "direct").unwrap();
+            eprintln!("ERROR: Requested format is not available");
+            std::process::exit(1);
+        }
         if id == "VVVVVVVVVVV" {
+            assert!(!javascript);
             eprintln!("ERROR: Sign in to confirm you are not a bot private-fixture");
             std::process::exit(1);
         }

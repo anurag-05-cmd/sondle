@@ -9,8 +9,9 @@ import zipfile
 
 from desktop_release import ROOT, STUDIO, check_gui_subsystem, digest
 
+RESOLVER_SHA = "838224680e56894d2873fad6441c29a6f52641d96f7ecfd03dd3c799be53a9d7"
 PINS = {
-    "yt-dlp.exe": "4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6",
+    "yt-dlp.exe": "d31440e11b6c086695ffc2e60561dafc95082766ad36d8ee3ee63ec2c63f2329",
     "qjs.exe": "ff03398d74ea6e6bd3a8e58058f7003225abcac229d7d57775b7aaae812a49c7",
 }
 NOTICES = ("QuickJS-LICENSE.txt", "yt-dlp-THIRD_PARTY_LICENSES.txt", "GPL-3.0.txt")
@@ -28,9 +29,25 @@ def stage(binary, tools, folder):
     folder.mkdir()
     shutil.copyfile(binary, folder / "sondle.exe")
     shutil.copyfile(ROOT / "LICENSE", folder / "LICENSE")
+    resolver = tools / "yt-dlp_win.zip"
+    if digest(resolver) != RESOLVER_SHA:
+        raise ValueError("Invalid resolver archive")
+    # Only extract the pinned upstream onedir payload. Never ship arbitrary
+    # neighboring files, even from the CI dependency folder.
+    with zipfile.ZipFile(resolver) as archive:
+        for member in archive.infolist():
+            name = member.filename
+            parts = name.split("/")
+            if (name != "yt-dlp.exe" and parts[0] != "_internal") or any(
+                    part in (".", "..") or ":" in part or "\\" in part for part in parts):
+                raise ValueError("Unexpected resolver archive layout")
+            archive.extract(member, folder)
+    if not (folder / "_internal").is_dir():
+        raise ValueError("Missing resolver runtime")
     for name, expected in PINS.items():
         target = folder / name
-        shutil.copyfile(tools / name, target)
+        if name != "yt-dlp.exe":
+            shutil.copyfile(tools / name, target)
         if digest(target) != expected:
             raise ValueError(f"Invalid dependency: {name}")
     for name in NOTICES:
@@ -50,8 +67,9 @@ def build(binary, tools, output, compiler):
         stage(binary, tools, source)
         dist.mkdir()
         with zipfile.ZipFile(dist / "Sondle-Portable-x64.zip", "x", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
-            for p in sorted(source.iterdir()):
-                archive.write(p, p.name)
+            for p in sorted(source.rglob("*")):
+                if p.is_file():
+                    archive.write(p, p.relative_to(source).as_posix())
         subprocess.run([compiler, f"/DVersion={version}", f"/DPayload={source}",
                         f"/O{dist}", ROOT / "packaging" / "sondle.iss"], check=True)
         if not (dist / "Sondle-Setup-x64.exe").is_file():

@@ -215,12 +215,18 @@ fn run(
 ) -> Result<(f64, usize)> {
     let resolver = YtDlpCliResolver::from_env();
     let mut first_duration = None;
-    for attempt in 0..2 {
+    // The first pass only requests a directly available AAC stream. Keep the
+    // same mode on verified prefix recovery. A format miss before any data can
+    // use the full resolver once, independently of the transfer retry budget.
+    let mut javascript = false;
+    let mut attempt = 0;
+    while attempt < 2 {
         if producer.is_cancelled() {
             return Err(ProviderError::MediaPipeReadFailed);
         }
         stats.attempts += 1;
-        let mut pipe = resolver.stream_with_capacity(id, pipe_buffer::CHUNK, Some(producer))?;
+        let mut pipe =
+            resolver.stream_with_capacity(id, pipe_buffer::CHUNK, Some(producer), javascript)?;
         jobs.lock().unwrap().add(pipe.duplicate_job()?);
         let mut reader = pipe.reader();
         {
@@ -294,6 +300,16 @@ fn run(
         *active.lock().unwrap() = None;
         drop(reader);
         drop(pipe);
+        if !javascript
+            && outcome == Err(ProviderError::NoDirectAudio)
+            && attempt == 0
+            && prefix.bytes == 0
+            && duration.is_none()
+            && !producer.is_cancelled()
+        {
+            javascript = true;
+            continue;
+        }
         if attempt == 1 && !verified {
             return match outcome {
                 Err(error) if !retryable(error) => Err(error),
@@ -318,6 +334,7 @@ fn run(
                     && duration.is_some()
                     && !producer.is_cancelled() =>
             {
+                attempt += 1;
                 first_duration = duration;
                 stats.recovering.store(true, Ordering::Release);
                 stats.recovery_started.get_or_insert_with(Instant::now);

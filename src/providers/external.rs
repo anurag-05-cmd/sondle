@@ -124,6 +124,10 @@ impl YtDlpCliResolver {
     }
 
     fn command(&self) -> Result<Command> {
+        self.resolver_command(true)
+    }
+
+    fn resolver_command(&self, javascript: bool) -> Result<Command> {
         let program = executable_path(&self.program)?;
         let mut command = Command::new(program);
         command.args([
@@ -141,8 +145,14 @@ impl YtDlpCliResolver {
             "--socket-timeout",
             "15",
             "--no-js-runtimes",
-            "--js-runtimes",
         ]);
+        if !javascript {
+            // The stream selector only accepts direct HTTPS audio. Skip
+            // manifest downloads and the per-track JS interpreter up front.
+            command.args(["--extractor-args", "youtube:skip=hls,dash,translated_subs"]);
+            return Ok(command);
+        }
+        command.arg("--js-runtimes");
         let mut runtime = OsString::from("quickjs");
         if let Some(path) = &self.quickjs {
             runtime.push(":");
@@ -653,7 +663,7 @@ impl YtDlpCliResolver {
         };
         let capacity =
             pipe_buffer::capacity(value.as_deref()).ok_or(ProviderError::InvalidBufferCapacity)?;
-        self.stream_with_capacity(id, capacity, None)
+        self.stream_with_capacity(id, capacity, None, true)
     }
 
     fn stream_with_capacity(
@@ -661,6 +671,7 @@ impl YtDlpCliResolver {
         id: &str,
         capacity: usize,
         cancel: Option<&PipeAudioReader>,
+        javascript: bool,
     ) -> Result<PipeAudio> {
         if id.len() != 11
             || !id
@@ -671,7 +682,7 @@ impl YtDlpCliResolver {
         }
         let flight = SINGLE_FLIGHT.acquire(TIMEOUT, cancel)?;
         let job = Job::new()?;
-        let mut command = self.command()?;
+        let mut command = self.resolver_command(javascript)?;
         command.args([
             "--no-playlist",
             "--no-simulate",
@@ -830,7 +841,10 @@ fn child_error(stderr: &[u8]) -> ProviderError {
         ProviderError::Network
     } else if reason.contains("video unavailable") || reason.contains("private video") {
         ProviderError::Unplayable
-    } else if reason.contains("requested format is not available") {
+    } else if reason.contains("requested format is not available")
+        || reason.contains("no video formats found")
+        || reason.contains("only images are available for download")
+    {
         ProviderError::NoDirectAudio
     } else if reason.contains("timed out") || reason.contains("timeout") {
         ProviderError::ResolverTransferTimeout

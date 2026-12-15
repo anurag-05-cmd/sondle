@@ -527,6 +527,9 @@ fn run_track_with(
                 eprintln!("audio_track_first_pcm_ms={}", started.elapsed().as_millis());
                 if let Some(ms) = transfer.as_ref().and_then(|reader| reader.first_byte_ms()) {
                     eprintln!("audio_resolver_first_byte_ms={ms}");
+                    if let Some((_, next)) = lookahead.as_mut() {
+                        next.lead_ms = (ms.min(40_000) as u64 + 5000).max(15_000);
+                    }
                 }
             }
             if let Some((queue, next)) = lookahead.as_mut() {
@@ -844,6 +847,7 @@ impl Drop for GuiPlayback {
 // current transfer has reached verified EOF and released SINGLE_FLIGHT.
 #[derive(Default)]
 struct Lookahead {
+    lead_ms: u64,
     next: Option<(Entry, RecoveringAudio)>,
     attempted: Option<Entry>,
     checked: Option<Instant>,
@@ -911,7 +915,10 @@ impl Lookahead {
             self.next = None;
             self.attempted = None;
         }
-        if !transfer_done || duration.is_some_and(|total| total.saturating_sub(position) > 15_000) {
+        if !transfer_done
+            || duration
+                .is_some_and(|total| total.saturating_sub(position) > self.lead_ms.max(15_000))
+        {
             return;
         }
         if let Some(Entry::External(id)) = candidate.as_ref()

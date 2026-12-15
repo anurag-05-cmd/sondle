@@ -61,10 +61,15 @@ def check(player, helper):
         assert first and int(first[1]) >= 21000
         launches = gate.with_suffix(".launches")
         assert launches.read_text().splitlines() == ["SSSSSSSSSSS"]
+        # The full resolver remains available for format misses only.
+        env.pop("VELOCE_TEST_SLOW_START")
+        fallback = run(player, "gui-prefetch-smoke", "yt:XXXXXXXXXXX", "yt:WWWWWWWWWWW")
+        assert gate.with_suffix(".miss").read_text() == "direct"
+        assert fallback.stderr.count("audio_track_first_pcm_ms=") == 2
         denied = run(player, "gui-prefetch-smoke", "yt:VVVVVVVVVVV", "yt:SSSSSSSSSSS", success=False)
         assert "BotVerificationRequired" in denied.stderr
         assert launches.read_text().splitlines() == ["SSSSSSSSSSS"]
-        print("packaged_gui=PASS resolver=2026.12.12 startup_21s=pass alternate_aac=pass tracks=2 verification_stop=pass")
+        print("packaged_gui=PASS resolver=2026.12.12 direct=pass js_fallback=pass startup_21s=pass alternate_aac=pass tracks=2 verification_stop=pass")
 
 
 if __name__ == "__main__":
