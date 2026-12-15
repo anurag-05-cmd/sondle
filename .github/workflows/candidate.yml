@@ -3,7 +3,8 @@
   "on": {
     "push": {
       "branches": [
-        "sondle-upgrades"
+        "sondle-upgrades",
+        "experimental/innertube"
       ],
       "paths-ignore": [
         "docs/**",
@@ -56,6 +57,11 @@
           "env": {
             "GH_TOKEN": "${{ github.token }}"
           }
+        },
+        {
+          "name": "Measure explicit providers on the licensed Blender reference",
+          "if": "github.ref == 'refs/heads/experimental/innertube' && contains(github.event.head_commit.message, '[licensed-probe]')",
+          "run": "python ci/compare_resolvers.py 'Portable Sondle/sondle.exe' --blender"
         },
         {
           "run": "python -c \"import subprocess; subprocess.run(['./veloce.exe','studio-snapshots','native'],check=True,timeout=60)\"",
