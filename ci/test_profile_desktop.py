@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
 from profile_desktop import Samples, measure
 
@@ -34,3 +35,23 @@ class DesktopMeasurements(unittest.TestCase):
             self.assertGreater(report["native_ws"]["mean_bytes"], 0)
             self.assertGreaterEqual(report["native_system_cpu_percent"], 0)
             self.assertEqual(proc.wait(timeout=5), 0)
+
+    @unittest.skipUnless(sys.platform == "win32", "Requires Windows counters")
+    def test_exited_child_is_distinct_from_unreadable_live_child(self):
+        import windows_memory
+        for second, incomplete in [({1: [2]}, False), ({1: [2], 2: [3]}, True), ({1: [2], 4: [3]}, True)]:
+            with patch.object(windows_memory, "process_tree", side_effect=[{1: [2], 2: [3]}, second]), \
+                 patch.object(windows_memory, "memory", side_effect=[(8, 5), (4, 3), (0, 0)]):
+                self.assertEqual(windows_memory.sample(1), ((8, 5, 12, 8), incomplete))
+
+    @unittest.skipUnless(sys.platform == "win32", "Requires Windows counters")
+    def test_parent_exit_race_and_live_failure(self):
+        import windows_memory
+        from unittest.mock import Mock
+        for final, partial in [(0, 0), (None, 1)]:
+            proc = Mock(pid=1)
+            proc.poll.side_effect = [None, None, final, 0]
+            with patch.object(windows_memory, "cpu_seconds", return_value=0), \
+                 patch.object(windows_memory, "sample", side_effect=[((10, 5, 10, 5), False), ((0, 0, 0, 0), False)]):
+                report = measure(proc, 0, 1)
+                self.assertEqual((report["samples"], report["partial"]), (1, partial))

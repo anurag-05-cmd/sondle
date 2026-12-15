@@ -58,9 +58,14 @@ def measure(proc, warmup, duration):
                 if proc.poll() is None:
                     raise
                 break
+            values, partial = windows_memory.sample(proc.pid)
+            # The root may finish naturally during enumeration. Never count a
+            # post-exit zero as a live observation or hide an unreadable child.
+            if not values[0] and not partial and not values[2] and proc.poll() is not None:
+                break
             first = first or (now, cpu)
             last = now, cpu
-            samples.add(*windows_memory.sample(proc.pid))
+            samples.add(values, partial)
         time.sleep(.05)
     result = samples.report()
     if first and last and last[0] > first[0]:

@@ -99,15 +99,23 @@ def sample(root: int) -> tuple[tuple[int, int, int, int], bool]:
     ws, private = native_ws, native_private
     seen = {root}
     remaining = tree.get(root, [])
-    partial = False
+    unreadable = set()
     while remaining:
         pid = remaining.pop()
         if pid in seen:
             continue
         seen.add(pid)
         child_ws, child_private = memory(pid)
-        partial |= child_ws == 0
+        if child_ws == 0:
+            unreadable.add(pid)
         ws += child_ws
         private += child_private
         remaining.extend(tree.get(pid, []))
-    return (native_ws, native_private, ws, private), partial
+    # Toolhelp enumerates PIDs before we can read their counters. A short-lived
+    # catalogue worker may have exited between those calls. Keep every measured
+    # value and require a second OS snapshot before classifying an exit.
+    if unreadable:
+        current = process_tree()
+        live = {pid for children in current.values() for pid in children}
+        unreadable.intersection_update(live)
+    return (native_ws, native_private, ws, private), bool(unreadable)
