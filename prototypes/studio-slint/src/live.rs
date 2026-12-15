@@ -9,9 +9,6 @@ mod presence {
 mod accounts {
     include!("accounts.rs");
 }
-mod sessions {
-    include!("sessions.rs");
-}
 mod imports {
     include!("imports.rs");
 }
@@ -247,7 +244,6 @@ fn read_items(v: &serde_json::Value, cap: usize) -> Vec<Item> {
 
 struct State {
     audio: audio::Audio,
-    sessions: sessions::Sessions,
     downloads: downloads::Downloads,
     import: imports::Import,
     cloud: cloud::Cloud,
@@ -320,7 +316,6 @@ impl State {
         };
         let mut state = Self {
             audio: audio::Audio::default(),
-            sessions: sessions::Sessions::default(),
             downloads: downloads::Downloads::default(),
             import: imports::Import::default(),
             cloud: cloud::Cloud::default(),
@@ -659,9 +654,6 @@ impl State {
     fn checkpoint(&mut self) -> crate::Result<()> {
         self.last_checkpoint = Instant::now();
         self.checkpoint_pending = false;
-        if self.sessions.following() {
-            return Ok(());
-        }
         let Some(path) = self.session_path() else {
             return Ok(());
         };
@@ -799,9 +791,6 @@ impl State {
     }
 
     fn command(&mut self, command: PlaybackCommand) {
-        if command == PlaybackCommand::Next && self.sessions.next() {
-            return;
-        }
         if command == PlaybackCommand::Next && !self.history_log.disabled {
             self.taste.observe(
                 self.list.current.as_ref(),
@@ -830,9 +819,6 @@ impl State {
     }
 
     fn toggle_play(&mut self) {
-        if self.sessions.toggle() {
-            return;
-        }
         if self.playback.as_ref().is_some_and(|p| {
             matches!(
                 p.snapshot().phase,
@@ -857,9 +843,6 @@ impl State {
 
     fn seek_to(&mut self, target: u64) {
         self.history_log.discontinuity();
-        if self.sessions.seek(target) {
-            return;
-        }
         self.checkpoint_pending = true;
         let target = self.duration().map_or(target, |d| target.min(d));
         if let Some(playback) = &self.playback {
@@ -2421,7 +2404,6 @@ impl State {
                 self.playback.take();
                 dirty = true;
                 if finished
-                    && !self.sessions.following()
                     && self.autoplay
                     && self.list.current.is_none()
                     && self.list.upcoming.is_empty()
@@ -2493,7 +2475,6 @@ impl State {
         }
         self.poll_cloud(ui);
         self.poll_import(ui);
-        self.poll_sessions(ui);
         if !self.downloads.offline {
             self.poll_albums(ui);
         }
@@ -2546,9 +2527,6 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
             });
         }};
     }
-    action!(on_session_action, |s, w, action| {
-        s.session_action(&w, action);
-    });
     action!(on_transfer, |s, w, action| {
         s.transfer(&w, action);
     });
@@ -2829,10 +2807,6 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
             s.downloads.local(&mut item);
             if s.downloads.offline && !matches!(item.entry, Entry::File(_)) {
                 s.notice(&w, "This recording is not available offline");
-                return;
-            }
-            if s.sessions.queue(&item) {
-                s.notice(&w, "Requested a song for the session");
                 return;
             }
             let mut added = false;
@@ -3347,9 +3321,6 @@ pub fn snapshots(folder: OsString) -> crate::Result<()> {
             state.borrow_mut().poll_downloads(&window);
             save("Downloads.png")?;
             window.set_downloads_open(false);
-            window.set_sessions_open(true);
-            save("Sessions.png")?;
-            window.set_sessions_open(false);
             window.set_backup_open(true);
             save("Backup.png")?;
             window.set_backup_open(false);
@@ -3637,7 +3608,6 @@ pub fn feature_probe(path: OsString) -> crate::Result<()> {
     ui.invoke_lyric_action(-1);
     ui.set_query("fixture".into());
     ui.invoke_search("fixture".into());
-    let room = std::thread::spawn(sessions::probe);
     let copy = std::thread::spawn(move || downloads::probe(tone));
     let worker = std::thread::spawn(move || {
         let mut doc = serde_json::json!({"volume":0.5,"autoplay":true});
@@ -3667,8 +3637,8 @@ pub fn feature_probe(path: OsString) -> crate::Result<()> {
         drop(s);
         std::thread::sleep(Duration::from_millis(20));
     }
-    if room.join().ok().flatten().is_none() || copy.join().ok() != Some(true) {
-        return Err("Session or download verification failed".into());
+    if copy.join().ok() != Some(true) {
+        return Err("Download verification failed".into());
     }
     if !saw_first
         || !saw_second
