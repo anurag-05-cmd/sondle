@@ -36,3 +36,4 @@ foreach ($player in "$install\sondle.exe", 'Portable Sondle\sondle.exe') {
 }
 Test-SondleSetup "$install\unins000.exe"
 if (Test-Path "$install\sondle.exe") { throw "Uninstall incomplete" }
+Get-Content dist/SHA256SUMS

@@ -57,6 +57,14 @@ pub struct RecoveringAudio {
     recovering: Arc<AtomicBool>,
 }
 
+fn pipe_read_error(error: io::Error) -> ProviderError {
+    if error.kind() == io::ErrorKind::TimedOut {
+        ProviderError::MediaPipeIdleTimeout
+    } else {
+        ProviderError::MediaPipeReadFailed
+    }
+}
+
 impl RecoveringAudio {
     pub fn open(id: &str, inject_after: Option<u64>) -> Result<Self> {
         Self::open_inner(id, inject_after, true)
@@ -159,8 +167,7 @@ impl RecoveringAudio {
     }
 
     pub fn finish(&mut self) -> Result<(f64, usize)> {
-        io::copy(&mut self.reader, &mut io::sink())
-            .map_err(|_| ProviderError::MediaPipeReadFailed)?;
+        io::copy(&mut self.reader, &mut io::sink()).map_err(pipe_read_error)?;
         if let Some(worker) = self.worker.take() {
             worker
                 .join()
@@ -236,9 +243,7 @@ fn run(
             } else {
                 bytes.len()
             };
-            let count = reader
-                .read(&mut bytes[..limit])
-                .map_err(|_| ProviderError::MediaPipeReadFailed)?;
+            let count = reader.read(&mut bytes[..limit]).map_err(pipe_read_error)?;
             if count == 0 {
                 break;
             }

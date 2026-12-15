@@ -97,6 +97,10 @@ fn main() {
         } else {
             std::env::var("VELOCE_TEST_PIPE_DURATION").unwrap()
         };
+        if id == "WWWWWWWWWWW" && std::env::var_os("VELOCE_TEST_SLOW_START").is_some() {
+            // Exceed the steady-state 20 second timeout before the first byte.
+            std::thread::sleep(Duration::from_secs(21));
+        }
         let fid = if id == "WWWWWWWWWWW" { "140-0" } else { "140" };
         eprintln!(
             r#"VELOCE_META={{"format_id":"{fid}","ext":"m4a","acodec":"mp4a.40.2","vcodec":"none","duration":{duration}}}"#

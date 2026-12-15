@@ -735,8 +735,10 @@ impl GuiPlayback {
                         format!("{provider:?}")
                     } else if let Some(io) = error.downcast_ref::<io::Error>() {
                         format!("Media I/O: {:?}", io.kind())
+                    } else if error.is::<rodio::stream::StreamError>() {
+                        "Cannot open the audio output device".to_owned()
                     } else {
-                        "Audio source or output device unavailable".to_owned()
+                        "Could not decode the audio stream".to_owned()
                     };
                     PlaybackPhase::Failed(reason)
                 }
@@ -1051,7 +1053,7 @@ pub fn prefetch_smoke(entries: Vec<Entry>) -> crate::Result<()> {
             PlaybackPhase::Failed(reason) => return Err(reason.into()),
             _ => {}
         }
-        if started.elapsed() > Duration::from_secs(30) {
+        if started.elapsed() > Duration::from_secs(45) {
             return Err("prefetch fixture timed out".into());
         }
         std::thread::sleep(Duration::from_millis(20));

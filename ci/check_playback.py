@@ -25,7 +25,7 @@ def check(player, helper):
 
         def run(*args, success=True):
             result = subprocess.run(args, capture_output=True, text=True, encoding="utf8",
-                                    errors="replace", cwd=tmp, env=env, timeout=45)
+                                    errors="replace", cwd=tmp, env=env, timeout=55)
             if (result.returncode == 0) != success or "private-fixture" in result.stderr + result.stdout:
                 raise RuntimeError(f"Failed {args[1]} with exit {result.returncode}")
             return result
@@ -52,17 +52,19 @@ def check(player, helper):
         assert samples > 0
         gate = tmp / "fixture.gate"
         gate.touch()
-        env.update(SONDLE_YT_DLP=str(helper), VELOCE_TEST_PIPE_AAC=str(audio),
+        env.update(SONDLE_YT_DLP=str(helper), VELOCE_TEST_SLOW_START="1", VELOCE_TEST_PIPE_AAC=str(audio),
                    VELOCE_TEST_PIPE_GATE=str(gate), VELOCE_TEST_PIPE_DURATION=str(samples / (rate * channels)))
         success = run(player, "gui-prefetch-smoke", "yt:WWWWWWWWWWW", "yt:SSSSSSSSSSS")
         assert "gui_prefetch=PASS hits=1" in success.stdout
         assert success.stderr.count("audio_track_first_pcm_ms=") == 2
+        first = re.search(r"audio_resolver_first_byte_ms=(\d+)", success.stderr)
+        assert first and int(first[1]) >= 21000
         launches = gate.with_suffix(".launches")
         assert launches.read_text().splitlines() == ["SSSSSSSSSSS"]
         denied = run(player, "gui-prefetch-smoke", "yt:VVVVVVVVVVV", "yt:SSSSSSSSSSS", success=False)
         assert "BotVerificationRequired" in denied.stderr
         assert launches.read_text().splitlines() == ["SSSSSSSSSSS"]
-        print("packaged_gui=PASS resolver=2026.12.12 alternate_aac=pass tracks=2 verification_stop=pass")
+        print("packaged_gui=PASS resolver=2026.12.12 startup_21s=pass alternate_aac=pass tracks=2 verification_stop=pass")
 
 
 if __name__ == "__main__":

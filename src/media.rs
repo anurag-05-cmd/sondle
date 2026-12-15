@@ -132,6 +132,18 @@ pub struct Finished {
 
 impl Completion {
     pub fn finish(&mut self, decoder_ok: bool) -> crate::Result<Finished> {
+        // The decoder can wrap the originating I/O failure in a probe error.
+        // Preserve a timed-out read even when the producer is still running.
+        if !decoder_ok {
+            let timed_out = match self {
+                Self::Recovered(pipe) => pipe.reader().timed_out(),
+                Self::External(pipe) => pipe.reader().timed_out(),
+                _ => false,
+            };
+            if timed_out {
+                return Err(veloce::providers::ProviderError::MediaPipeIdleTimeout.into());
+            }
+        }
         let (duration, metrics) = match self {
             Self::File(failure) => {
                 if let Some(kind) = failure.get() {

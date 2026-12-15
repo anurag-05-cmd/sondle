@@ -10,6 +10,9 @@ use std::time::{Duration, Instant};
 pub(super) const CHUNK: usize = 32 * 1024;
 const DEFAULT_KIB: usize = 2048;
 const MAX_KIB: usize = 2048;
+// Initial resolution can include waiting for the previous helper, starting
+// the packaged executable and running QuickJS. Keep stalls after PCM input short.
+const STARTUP: Duration = Duration::from_secs(60);
 const IDLE: Duration = Duration::from_secs(20);
 
 pub(super) fn capacity(value: Option<&str>) -> Option<usize> {
@@ -219,6 +222,10 @@ impl PipeAudioReader {
             .map(|t| t.as_millis())
     }
 
+    pub fn timed_out(&self) -> bool {
+        self.shared.state.lock().unwrap().read_failure == Some(io::ErrorKind::TimedOut)
+    }
+
     pub fn producer_eof(&self) -> bool {
         self.shared.state.lock().unwrap().eof_at.is_some()
     }
@@ -308,7 +315,12 @@ impl Read for PipeAudioReader {
         }
         let shared = &self.shared;
         let mut state = shared.state.lock().unwrap();
-        let deadline = Instant::now() + IDLE;
+        let deadline = Instant::now()
+            + if state.first_byte.is_none() {
+                STARTUP
+            } else {
+                IDLE
+            };
         loop {
             if let Some(kind) = state.read_failure {
                 return Err(io::Error::new(kind, "audio pipe already failed"));
