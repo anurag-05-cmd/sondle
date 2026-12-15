@@ -1,6 +1,6 @@
 // Read-only desktop OAuth. Only the authorization response travels over loopback.
 use super::super::accounts;
-use super::{Duration, Entry, Instant, Item, Loaded, Outcome, Row, Source, Track, catalog, clean};
+use super::{Duration, Instant, Loaded, Outcome, Row, Source, Track, catalog, clean};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use reqwest::{
     Url,
@@ -21,9 +21,16 @@ pub(super) enum Provider {
 }
 use Provider::*;
 
+pub(super) enum Selection {
+    Playlist(String, String),
+    Likes,
+    Albums,
+    Album(String, String),
+}
+
 pub(super) struct Choice {
     pub name: String,
-    pub id: String,
+    pub selection: Selection,
     pub provider: Provider,
     pub count: Option<u64>,
 }
@@ -54,7 +61,7 @@ pub(super) fn spotify_id(input: &str) -> Option<String> {
     (id.len() == 22 && id.bytes().all(|b| b.is_ascii_alphanumeric())).then_some(id)
 }
 
-fn random() -> Outcome<String> {
+pub(in super::super) fn random() -> Outcome<String> {
     let mut b = [0; 32];
     getrandom::fill(&mut b).map_err(|_| "Windows randomness unavailable.")?;
     Ok(B64.encode(b))
@@ -85,7 +92,12 @@ fn callback(line: &str, state: &str, path: &str) -> Option<Outcome<String>> {
             .ok_or("Missing authorization code.")
     })
 }
-fn wait(listener: TcpListener, state: &str, path: &str, stop: &AtomicBool) -> Outcome<String> {
+pub(in super::super) fn wait(
+    listener: TcpListener,
+    state: &str,
+    path: &str,
+    stop: &AtomicBool,
+) -> Outcome<String> {
     listener
         .set_nonblocking(true)
         .map_err(|_| "Cannot listen for sign-in.")?;
@@ -127,13 +139,30 @@ fn wait(listener: TcpListener, state: &str, path: &str, stop: &AtomicBool) -> Ou
     }
     Err("Sign-in cancelled or timed out. Try again.")
 }
+const EXPIRED: &str = "Authorization has expired. Connect again.";
+fn decode_refresh(raw: &str) -> (&str, bool) {
+    match raw.strip_prefix("v8-library\n") {
+        Some(s) => (s, true),
+        None => (raw, false),
+    }
+}
 fn request(req: RequestBuilder) -> Outcome<Value> {
     let response = req
         .send()
         .map_err(|_| "Cannot reach the provider. Check your connection.")?;
     match response.status().as_u16() {
         200..=299 => {}
-        400 | 401 => return Err("Sign-in expired or client rejected. Disconnect and reconnect."),
+        400 | 401 => {
+            let mut body = Vec::new();
+            let _ = response.take(8192).read_to_end(&mut body);
+            let invalid =
+                serde_json::from_slice::<Value>(&body).is_ok_and(|v| v["error"] == "invalid_grant");
+            return Err(if invalid {
+                EXPIRED
+            } else {
+                "Provider rejected the request. Reconnect or check access."
+            });
+        }
         403 => {
             return Err(
                 "Access denied. Check the app’s test users, quota and playlist permissions.",
@@ -153,14 +182,8 @@ fn request(req: RequestBuilder) -> Outcome<Value> {
     }
     serde_json::from_slice(&bytes).map_err(|_| "Invalid provider response.")
 }
-fn config(key: &str, built: Option<&str>) -> String {
-    std::env::var(key)
-        .ok()
-        .or_else(|| built.map(str::to_owned))
-        .unwrap_or_default()
-        .trim()
-        .to_owned()
-}
+// Only preconfigured public client IDs ship with Sondle. Preview 7 users
+// can still use a client previously saved in Windows until they disconnect.
 impl Provider {
     fn app_target(self) -> &'static str {
         match self {
@@ -172,45 +195,19 @@ impl Provider {
         accounts::read(self.app_target()).and_then(|v| serde_json::from_slice(&v).ok())
     }
     pub(super) fn configured(self) -> bool {
-        !self.client().is_empty() && (self == Spotify || !self.secret().is_empty())
-    }
-    pub(super) fn configure(self, client: &str, secret: &str) -> Outcome<()> {
-        let client = client.trim();
-        let secret = if self == Spotify { "" } else { secret.trim() };
-        if self == Spotify && (client.len() != 32 || !client.bytes().all(|b| b.is_ascii_hexdigit()))
-        {
-            return Err("Use the 32-character Spotify client ID.");
-        }
-        if self == YouTube
-            && (!client.ends_with(".apps.googleusercontent.com") || secret.is_empty())
-        {
-            return Err("Enter both Google Desktop credentials.");
-        }
-        let bytes = serde_json::to_vec(&(client, secret)).map_err(|_| "Invalid credentials.")?;
-        if !accounts::store(self.app_target(), &bytes) {
-            return Err("Windows could not save the credentials.");
-        }
-        Ok(())
-    }
-    fn secret(self) -> String {
-        self.local()
-            .map(|v| v.1)
-            .unwrap_or_else(|| config("SONDLE_GOOGLE_CLIENT_SECRET", None))
+        !self.client().is_empty()
     }
     fn client(self) -> String {
         if let Some((id, _)) = self.local() {
             return id;
         }
         match self {
-            Spotify => config(
-                "SONDLE_SPOTIFY_CLIENT_ID",
-                option_env!("SONDLE_SPOTIFY_CLIENT_ID"),
-            ),
-            YouTube => config(
-                "SONDLE_GOOGLE_CLIENT_ID",
-                option_env!("SONDLE_GOOGLE_CLIENT_ID"),
-            ),
+            Spotify => option_env!("SONDLE_SPOTIFY_CLIENT_ID"),
+            YouTube => option_env!("SONDLE_GOOGLE_CLIENT_ID"),
         }
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
     }
     fn vault(self) -> String {
         format!(
@@ -232,20 +229,45 @@ impl Provider {
             accounts::forget(self.app_target())
         }
     }
-    fn grant(self, client: &Client, stop: &AtomicBool) -> Outcome<String> {
+    fn grant(self, client: &Client, stop: &AtomicBool, library: bool) -> Outcome<String> {
+        let vault = self.vault();
+        let saved = accounts::read(&vault).and_then(|b| String::from_utf8(b).ok());
+        let (refresh, has_library) = saved
+            .as_deref()
+            .map(|s| {
+                let (value, library) = decode_refresh(s);
+                (Some(value), library)
+            })
+            .unwrap_or((None, false));
+        let needs_upgrade = self == Spotify && library && !has_library;
+        let refresh = if needs_upgrade { None } else { refresh };
+        let auth = self.exchange(client, stop, refresh, library || has_library);
+        if auth == Err(EXPIRED) && refresh.is_some() && !stop.load(Ordering::Relaxed) {
+            accounts::forget(&vault);
+            return self.exchange(client, stop, None, library);
+        }
+        auth
+    }
+    fn exchange(
+        self,
+        client: &Client,
+        stop: &AtomicBool,
+        refresh: Option<&str>,
+        library: bool,
+    ) -> Outcome<String> {
         let id = self.client();
         if id.is_empty() {
-            return Err(if self == Spotify {
-                "Spotify needs a registered client. Set SONDLE_SPOTIFY_CLIENT_ID and restart."
-            } else {
-                "YouTube needs a Google Desktop client. Configure the client ID and secret, then restart."
-            });
+            return Err("Account connection is unavailable in this build.");
         }
         let (auth, token, scope, path) = match self {
             Spotify => (
                 "https://accounts.spotify.com/authorize",
                 "https://accounts.spotify.com/api/token",
-                "playlist-read-private playlist-read-collaborative",
+                if library {
+                    "playlist-read-private user-library-read"
+                } else {
+                    "playlist-read-private"
+                },
                 "/callback",
             ),
             YouTube => (
@@ -256,21 +278,17 @@ impl Provider {
             ),
         };
         let vault = self.vault();
-        let refresh = accounts::read(&vault).and_then(|b| String::from_utf8(b).ok());
         let mut body = vec![("client_id", id.clone())];
-        if self == YouTube {
-            let secret = self.secret();
-            if secret.is_empty() {
-                return Err(
-                    "Provide the Google Desktop client secret in SONDLE_GOOGLE_CLIENT_SECRET.",
-                );
-            }
+        if self == YouTube
+            && let Some((_, secret)) = self.local()
+            && !secret.is_empty()
+        {
             body.push(("client_secret", secret));
         }
-        if let Some(refresh) = &refresh {
+        if let Some(refresh) = refresh {
             body.extend([
                 ("grant_type", "refresh_token".into()),
-                ("refresh_token", refresh.clone()),
+                ("refresh_token", refresh.to_owned()),
             ]);
         } else {
             let listener = TcpListener::bind(("127.0.0.1", 0))
@@ -311,6 +329,14 @@ impl Provider {
             return Err("Cancelled.");
         }
         let v = request(client.post(token).form(&body))?;
+        if self == Spotify
+            && let Some(granted) = v["scope"].as_str()
+            && !scope
+                .split_whitespace()
+                .all(|s| granted.split_whitespace().any(|g| g == s))
+        {
+            return Err("Permission missing. Reconnect and allow read access.");
+        }
         let access = v["access_token"]
             .as_str()
             .ok_or("No access token returned.")?;
@@ -318,7 +344,12 @@ impl Provider {
             return Err("Cancelled.");
         }
         if let Some(next) = v["refresh_token"].as_str() {
-            if !accounts::store(&vault, next.as_bytes()) {
+            let stored = if self == Spotify && library {
+                format!("v8-library\n{next}")
+            } else {
+                next.to_owned()
+            };
+            if !accounts::store(&vault, stored.as_bytes()) {
                 return Err("Unable to save connection in Windows Credential Manager.");
             }
         } else if refresh.is_none() {
@@ -328,7 +359,7 @@ impl Provider {
     }
 }
 fn spotify_row(v: &Value) -> Row {
-    let t = v.get("item").unwrap_or(&v["track"]);
+    let t = v.get("item").or_else(|| v.get("track")).unwrap_or(v);
     let track = (|| {
         if t["type"] != "track" || t["is_local"] == true || t["is_playable"] == false {
             return None;
@@ -337,78 +368,172 @@ fn spotify_row(v: &Value) -> Row {
             track_name: clean(t["name"].as_str()?, 160),
             artist_name: clean(t["artists"][0]["name"].as_str()?, 160),
             album_name: t["album"]["name"].as_str().map(|s| clean(s, 160)),
+            duration_ms: t["duration_ms"].as_u64(),
         })
     })();
     Row { track, video: None }
 }
-fn youtube_row(v: &Value) -> Option<Item> {
-    let id = v["snippet"]["resourceId"]["videoId"].as_str()?;
-    let title = clean(v["snippet"]["title"].as_str()?, 160);
-    if !catalog::valid_id(id)
-        || title.is_empty()
-        || matches!(title.as_str(), "Deleted video" | "Private video")
-    {
+fn youtube_row(v: &Value, liked: bool) -> Row {
+    // Connected API results are transient. A user must separately confirm
+    // matching to public catalogue entries. Never persist OAuth API titles,
+    // channel details, playlist names, artwork or private video IDs.
+    let video = (|| {
+        let snippet = &v["snippet"];
+        if matches!(
+            snippet["title"].as_str()?,
+            "" | "Deleted video" | "Private video"
+        ) {
+            return None;
+        }
+        let id = if liked {
+            &v["id"]
+        } else {
+            &snippet["resourceId"]["videoId"]
+        }
+        .as_str()?;
+        catalog::valid_id(id).then(|| id.to_owned())
+    })();
+    Row { track: None, video }
+}
+fn owned(row: &Value, user: &str) -> bool {
+    !user.is_empty() && row["owner"]["id"].as_str() == Some(user)
+}
+fn choice(p: Provider, r: &Value, owner: &str, albums: bool) -> Option<Choice> {
+    if p == Spotify && !albums && !owned(r, owner) {
         return None;
     }
-    Some(Item {
-        entry: Entry::External(id.to_owned()),
-        title,
-        subtitle: clean(
-            v["snippet"]["videoOwnerChannelTitle"]
-                .as_str()
-                .unwrap_or_default()
-                .trim_end_matches(" - Topic"),
-            160,
-        ),
-        artwork: None,
-        duration_ms: None,
+    let r = if albums { &r["album"] } else { r };
+    let id = r["id"]
+        .as_str()
+        .filter(|id| {
+            !id.is_empty()
+                && id.len() <= 128
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+        })?
+        .to_owned();
+    let name = clean(
+        if p == Spotify {
+            r["name"].as_str()?
+        } else {
+            r["snippet"]["title"].as_str()?
+        },
+        48,
+    );
+    let count = r["items"]["total"]
+        .as_u64()
+        .or_else(|| r["tracks"]["total"].as_u64())
+        .or_else(|| r["total_tracks"].as_u64())
+        .or_else(|| r["contentDetails"]["itemCount"].as_u64());
+    let selection = if albums {
+        Selection::Album(id, name.clone())
+    } else {
+        Selection::Playlist(id, name.clone())
+    };
+    Some(Choice {
+        provider: p,
+        name,
+        selection,
+        count,
     })
 }
-
+fn client() -> Outcome<&'static Client> {
+    static CLIENT: std::sync::OnceLock<Option<Client>> = std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            Client::builder()
+                .https_only(true)
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(20))
+                .pool_max_idle_per_host(1)
+                .pool_idle_timeout(Duration::from_secs(20))
+                .build()
+                .ok()
+        })
+        .as_ref()
+        .ok_or("Network unavailable.")
+}
 pub(super) fn load(
     p: Provider,
-    selection: Option<(String, String)>,
+    selection: Option<Selection>,
     stop: &AtomicBool,
 ) -> Outcome<Loaded> {
-    let client = Client::builder()
-        .https_only(true)
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(20))
-        .build()
-        .map_err(|_| "Network unavailable.")?;
-    let token = p.grant(&client, stop)?;
+    let client = client()?;
+    let likes = matches!(selection, Some(Selection::Likes));
+    let albums = matches!(selection, Some(Selection::Albums));
+    let browse = selection.is_none() || albums;
+    let library =
+        p == Spotify && (likes || albums || matches!(selection, Some(Selection::Album(..))));
+    let token = p.grant(client, stop, library)?;
     let get = |url: &str| client.get(url).bearer_auth(&token);
+    let mut owner = String::new();
+    // Reading a shared playlist is insufficient permission to transfer it.
+    if p == Spotify && !library {
+        let user = request(get("https://api.spotify.com/v1/me"))?;
+        owner = user["id"]
+            .as_str()
+            .filter(|v| !v.is_empty())
+            .ok_or("Cannot verify playlist ownership.")?
+            .to_owned();
+    }
     let mut name = String::new();
-    let base = match (p, selection) {
-        (Spotify, None) => "https://api.spotify.com/v1/me/playlists".to_string(),
-        (YouTube, None) => {
-            "https://www.googleapis.com/youtube/v3/playlists?part=snippet,contentDetails&mine=true"
-                .to_string()
+    let base=match (p,selection){
+        (Spotify,None)=>"https://api.spotify.com/v1/me/playlists".to_owned(),
+        (YouTube,None)=>"https://www.googleapis.com/youtube/v3/playlists?part=snippet,contentDetails&mine=true&fields=nextPageToken,items(id,snippet/title,contentDetails/itemCount)".to_owned(),
+        (Spotify,Some(Selection::Playlist(id,label)))=>{
+            let addr=format!("https://api.spotify.com/v1/playlists/{id}");
+            let meta=request(get(&addr).query(&[("fields","name,owner(id)")]))?;
+            if !owned(&meta,&owner){return Err("Only playlists you own can be transferred from Spotify.")}
+            name=clean(meta["name"].as_str().unwrap_or(&label),48);
+            format!("{addr}/items")
         }
-        (Spotify, Some((id, label))) => {
-            let base = format!("https://api.spotify.com/v1/playlists/{id}");
-            name = if label.is_empty() {
-                let meta = request(get(&base).query(&[("fields", "name")]))?;
-                clean(meta["name"].as_str().unwrap_or("Spotify playlist"), 48)
-            } else {
-                label
-            };
-            format!("{base}/items")
+        (YouTube,Some(Selection::Playlist(id,_)))=>{
+            name="My playlist".to_owned();
+            format!("https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&playlistId={id}&fields=nextPageToken,items(snippet(title,resourceId/videoId))")
         }
-        (YouTube, Some((id, label))) => {
-            name = label;
-            format!(
-                "https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&playlistId={id}"
-            )
+        (Spotify,Some(Selection::Likes))=>{
+            name="Liked songs".into();
+            "https://api.spotify.com/v1/me/tracks".to_owned()
         }
+        (YouTube,Some(Selection::Likes))=>{
+            name="Liked videos".into();
+            "https://www.googleapis.com/youtube/v3/videos?part=snippet&myRating=like&fields=nextPageToken,items(id,snippet/title)".to_owned()
+        }
+        (Spotify,Some(Selection::Albums))=>"https://api.spotify.com/v1/me/albums".to_owned(),
+        (Spotify,Some(Selection::Album(id,label)))=>{
+            name=label;
+            format!("https://api.spotify.com/v1/albums/{id}/tracks")
+        }
+        _=>return Err("This account does not support albums."),
     };
     let mut choices = Vec::new();
+    if browse && !albums {
+        choices.push(Choice {
+            provider: p,
+            name: if p == Spotify {
+                "Liked songs"
+            } else {
+                "Liked videos"
+            }
+            .into(),
+            selection: Selection::Likes,
+            count: None,
+        });
+        if p == Spotify {
+            choices.push(Choice {
+                provider: p,
+                name: "Browse saved albums".into(),
+                selection: Selection::Albums,
+                count: None,
+            });
+        }
+    }
     let mut tracks = Vec::new();
-    let mut videos = Vec::new();
     let mut offset = 0;
     let mut page_token = String::new();
-    let browse = base.ends_with("/me/playlists") || base.ends_with("&mine=true");
-    for _ in 0..20 {
+    let max_pages = if browse { 20 } else { 100 };
+    for page in 0..max_pages {
         if stop.load(Ordering::Relaxed) {
             return Err("Cancelled.");
         }
@@ -424,63 +549,47 @@ pub(super) fn load(
             }
         };
         let v = request(req)?;
-        let rows = v["items"].as_array().ok_or("Provider returned no list.")?;
+        let rows = v["items"]
+            .as_array()
+            .filter(|r| r.len() <= 50)
+            .ok_or("Provider returned an invalid page.")?;
         for r in rows {
             if browse {
-                let Some(id) = r["id"].as_str().filter(|id| {
-                    !id.is_empty()
-                        && id.len() <= 128
-                        && id
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-                }) else {
-                    continue;
-                };
-                let title = if p == Spotify {
-                    &r["name"]
-                } else {
-                    &r["snippet"]["title"]
-                };
-                let count = r["items"]["total"]
-                    .as_u64()
-                    .or_else(|| r["tracks"]["total"].as_u64())
-                    .or_else(|| r["contentDetails"]["itemCount"].as_u64());
-                choices.push(Choice {
-                    provider: p,
-                    id: id.to_owned(),
-                    name: clean(title.as_str().unwrap_or("Playlist"), 48),
-                    count,
-                });
+                choices.extend(choice(p, r, &owner, albums));
             } else if p == Spotify {
-                tracks.push(spotify_row(r))
-            } else if let Some(item) = youtube_row(r) {
-                videos.push(item)
+                tracks.push(spotify_row(r));
+            } else {
+                tracks.push(youtube_row(r, likes))
             }
         }
         offset += rows.len();
-        page_token = v["nextPageToken"].as_str().unwrap_or_default().to_owned();
-        if (p == Spotify && v["next"].is_null()) || (p == YouTube && page_token.is_empty()) {
+        let next = v["nextPageToken"].as_str().unwrap_or_default();
+        let done = match p {
+            Spotify => v["next"].is_null(),
+            YouTube => next.is_empty(),
+        };
+        if done || (browse && page + 1 == max_pages) {
             return if browse {
                 if choices.is_empty() {
-                    Err("No accessible playlists found.")
+                    Err("No accessible albums found.")
                 } else {
                     Ok(Loaded::Choices(choices))
                 }
-            } else if p == Spotify {
-                if tracks.is_empty() {
-                    Err("This playlist is empty.")
-                } else {
-                    Ok(Loaded::Lists(vec![Source {
-                        name,
-                        items: tracks,
-                    }]))
-                }
+            } else if tracks.is_empty() {
+                Err("This list is empty.")
             } else {
-                Ok(Loaded::Videos(name, videos, offset))
+                Ok(Loaded::Lists(vec![Source {
+                    name,
+                    items: tracks,
+                }]))
             };
         }
+        if (p == Spotify && rows.is_empty()) || (p == YouTube && next == page_token) {
+            return Err("Provider pagination stalled. Try again later.");
+        }
+        page_token = next.to_owned();
     }
-    Err("Over 1,000 entries. Choose a smaller list.")
+    Err("This list exceeds 5,000 entries. Choose a smaller list.")
 }
 
 #[cfg(test)]
@@ -540,6 +649,29 @@ mod tests {
         assert_eq!(worker.join().unwrap(), Ok("ok".into()));
     }
     #[test]
+    fn provider_data_boundaries() {
+        let row = serde_json::json!({"id":"ABC","name":"Owned","owner":{"id":"listener"}});
+        assert!(choice(Spotify, &row, "outsider", false).is_none());
+        assert!(choice(Spotify, &row, "listener", false).is_some());
+        assert!(
+            choice(
+                Spotify,
+                &serde_json::json!({"album":{"id":"ABC","name":"Record"}}),
+                "",
+                true
+            )
+            .is_some()
+        );
+        let liked = serde_json::json!({"id":"AAAAAAAAAAA","snippet":{"title":"Original"}});
+        assert_eq!(
+            youtube_row(&liked, true).video.as_deref(),
+            Some("AAAAAAAAAAA")
+        );
+        assert!(youtube_row(&liked, false).video.is_none());
+        assert_eq!(decode_refresh("legacy"), ("legacy", false));
+        assert_eq!(decode_refresh("v8-library\nexample"), ("example", true));
+    }
+    #[test]
     fn metadata_only() {
         let row = serde_json::json!({"type":"track","name":"One","artists":[{"name":"A"}]});
         for key in ["item", "track"] {
@@ -552,6 +684,6 @@ mod tests {
             );
         }
         assert!(spotify_row(&Value::Null).track.is_none());
-        assert!(youtube_row(&serde_json::json!({"snippet":{"resourceId":{"videoId":"AAAAAAAAAAA"},"title":"Private video"}})).is_none());
+        assert!(youtube_row(&serde_json::json!({"snippet":{"resourceId":{"videoId":"AAAAAAAAAAA"},"title":"Private video"}}),false).video.is_none());
     }
 }

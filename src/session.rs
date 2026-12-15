@@ -13,6 +13,10 @@ use veloce::providers::{ProviderError, external::RecoveringAudio};
 mod seek_cache;
 use seek_cache::SharedInput;
 
+#[cfg(studio_frontend)]
+#[path = "audio_dsp.rs"]
+pub mod dsp;
+
 #[path = "indexed_audio.rs"]
 mod indexed_audio;
 use indexed_audio::IndexedAudio;
@@ -47,6 +51,12 @@ struct Control {
     structured: bool,
     gui: bool,
     volume: Mutex<Option<f32>>,
+    #[cfg(studio_frontend)]
+    audio: Mutex<dsp::Profile>,
+    #[cfg(studio_frontend)]
+    output: String,
+    #[cfg(studio_frontend)]
+    device_lost: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Control {
@@ -98,6 +108,8 @@ impl Control {
             sink.pause();
         }
         sink.set_volume(self.volume.lock().unwrap().unwrap_or(1.0));
+        #[cfg(studio_frontend)]
+        sink.set_speed(self.audio.lock().unwrap().speed());
         state.sink = Some(sink);
     }
 
@@ -344,6 +356,8 @@ fn play_track(
     if device.is_some() {
         control.attach_sink(sink.clone());
     }
+    #[cfg(studio_frontend)]
+    let mut processor = dsp::Processor::new(rate);
     let mut count = 0u64;
     let mut fingerprint = 0xcbf29ce484222325u64;
     let mut eof = false;
@@ -357,6 +371,10 @@ fn play_track(
             // Flush old audio before seeking, not after a slow network read.
             sink.stop();
             let landed = source.seek(ms)?;
+            #[cfg(studio_frontend)]
+            {
+                processor = dsp::Processor::new(rate);
+            }
             count = landed.saturating_mul(u64::from(rate)) / 1000 * u64::from(channels);
             sink = Arc::new(Sink::connect_new(device.unwrap_or(&mixer)));
             if device.is_some() {
@@ -372,6 +390,22 @@ fn play_track(
             eof = false;
             continue;
         }
+        #[cfg(studio_frontend)]
+        let buffer_blocks = control.audio.lock().unwrap().blocks();
+        #[cfg(not(studio_frontend))]
+        let buffer_blocks = 4;
+        #[cfg(studio_frontend)]
+        if device.is_some() {
+            let target = control.volume.lock().unwrap().unwrap_or(1.);
+            let diff = target - sink.volume();
+            if diff != 0. {
+                sink.set_volume(if diff.abs() < 0.002 {
+                    target
+                } else {
+                    target - diff * 0.65
+                });
+            }
+        }
         if eof {
             if device.is_none() || sink.empty() {
                 break;
@@ -379,7 +413,7 @@ fn play_track(
             std::thread::sleep(Duration::from_millis(10));
             continue;
         }
-        if device.is_some() && sink.len() >= 4 {
+        if device.is_some() && sink.len() >= buffer_blocks {
             std::thread::sleep(Duration::from_millis(10));
             continue;
         }
@@ -407,6 +441,13 @@ fn play_track(
             // A deterministic regression fingerprint, not a cryptographic digest.
             fingerprint = (fingerprint ^ u64::from(sample.to_bits())).wrapping_mul(0x100000001b3);
         }
+        #[cfg(studio_frontend)]
+        let samples = {
+            let mut processed = samples;
+            let profile = *control.audio.lock().unwrap();
+            processor.process(&mut processed, usize::from(channels), rate, profile);
+            processed
+        };
         {
             let mut state = control.state.lock().unwrap();
             while state.paused && state.action == Action::Run && state.pending_seek.is_none() {
@@ -703,7 +744,26 @@ impl GuiPlayback {
         Self::start_at(list, volume, headless, 0)
     }
 
-    pub fn start_at(mut list: Playlist, volume: f32, headless: bool, position_ms: u64) -> Self {
+    pub fn start_at(list: Playlist, volume: f32, headless: bool, position_ms: u64) -> Self {
+        Self::start_configured(
+            list,
+            volume,
+            headless,
+            position_ms,
+            #[cfg(studio_frontend)]
+            dsp::Profile::default(),
+            #[cfg(studio_frontend)]
+            String::new(),
+        )
+    }
+    pub fn start_configured(
+        mut list: Playlist,
+        volume: f32,
+        headless: bool,
+        position_ms: u64,
+        #[cfg(studio_frontend)] profile: dsp::Profile,
+        #[cfg(studio_frontend)] output: String,
+    ) -> Self {
         if list.current.is_none() {
             list.advance(false);
         }
@@ -720,6 +780,10 @@ impl GuiPlayback {
         let control = Arc::new(Control {
             gui: true,
             volume: Mutex::new(Some(volume.clamp(0.0, 1.0))),
+            #[cfg(studio_frontend)]
+            audio: Mutex::new(profile.bounded()),
+            #[cfg(studio_frontend)]
+            output,
             ..Control::default()
         });
         let outcome = Arc::new(Mutex::new(None));
@@ -794,10 +858,26 @@ impl GuiPlayback {
         }
     }
 
+    #[cfg(studio_frontend)]
+    pub fn set_audio(&self, profile: dsp::Profile) {
+        let profile = profile.bounded();
+        *self.control.audio.lock().unwrap() = profile;
+        if let Some(sink) = &self.control.state.lock().unwrap().sink {
+            sink.set_speed(profile.speed());
+        }
+    }
+    #[cfg(studio_frontend)]
+    pub fn lost_device(&self) -> bool {
+        self.control
+            .device_lost
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
+    }
     pub fn set_volume(&self, value: f32) {
+        #[cfg(not(studio_frontend))]
         let state = self.control.state.lock().unwrap();
         let value = value.clamp(0.0, 1.0);
         *self.control.volume.lock().unwrap() = Some(value);
+        #[cfg(not(studio_frontend))]
         if let Some(sink) = &state.sink {
             sink.set_volume(value);
         }
@@ -923,6 +1003,7 @@ impl Lookahead {
         }
         if let Some(Entry::External(id)) = candidate.as_ref()
             && self.attempted.is_none()
+            && !media::OFFLINE.load(std::sync::atomic::Ordering::Acquire)
         {
             self.attempted = candidate.clone();
             if let Ok(pipe) = RecoveringAudio::open_for_engine(id) {
@@ -947,6 +1028,32 @@ fn stop_external_queue(error: &ProviderError) -> bool {
     )
 }
 
+#[cfg(studio_frontend)]
+fn studio_output(control: &Control) -> crate::Result<rodio::OutputStream> {
+    use cpal::traits::{DeviceTrait, HostTrait};
+    let lost = control.device_lost.clone();
+    let callback = move |_: cpal::StreamError| {
+        lost.store(true, std::sync::atomic::Ordering::Relaxed);
+    };
+    let host = cpal::default_host();
+    if !control.output.is_empty()
+        && let Ok(mut devices) = host.output_devices()
+        && let Some(device) = devices.find(|d| d.name().is_ok_and(|name| name == control.output))
+        && let Ok(stream) = OutputStreamBuilder::from_device(device).and_then(|b| {
+            b.with_error_callback(callback.clone())
+                .open_stream_or_fallback()
+        })
+    {
+        return Ok(stream);
+    }
+    if let Ok(stream) = OutputStreamBuilder::from_default_device()
+        .and_then(|b| b.with_error_callback(callback).open_stream_or_fallback())
+    {
+        return Ok(stream);
+    }
+    Ok(OutputStreamBuilder::open_default_stream()?)
+}
+
 fn run_gui_queue(
     control: &Control,
     queue: &Mutex<LiveQueue>,
@@ -956,7 +1063,11 @@ fn run_gui_queue(
     let output = if headless {
         None
     } else {
-        Some(OutputStreamBuilder::open_default_stream()?)
+        #[cfg(studio_frontend)]
+        let stream = studio_output(control)?;
+        #[cfg(not(studio_frontend))]
+        let stream = OutputStreamBuilder::open_default_stream()?;
+        Some(stream)
     };
     let device = output.as_ref().map(|stream| stream.mixer());
     let mut consecutive_failures = 0;

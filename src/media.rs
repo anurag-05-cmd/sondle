@@ -16,6 +16,8 @@ pub enum Entry {
     External(String),
 }
 
+pub(crate) static OFFLINE: AtomicBool = AtomicBool::new(false);
+
 impl std::fmt::Debug for Entry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.kind())
@@ -212,6 +214,9 @@ pub fn prepare_recovered(pipe: RecoveringAudio, attach: impl Fn(Cancel)) -> Prep
 }
 
 pub fn open(entry: &Entry, recover: bool, attach: impl Fn(Cancel)) -> crate::Result<Prepared> {
+    if !matches!(entry, Entry::File(_)) && OFFLINE.load(Ordering::Acquire) {
+        return Err("Offline Mode requires a local audio file".into());
+    }
     let token = Cancellation::default();
     attach(Cancel::Token(token.clone()));
     token.check()?;

@@ -61,19 +61,22 @@ fn read(reader: impl Read) -> Result<String, &'static str> {
 }
 fn lookup(item: Item, album: String, duration: u64, cancelled: &AtomicBool) -> Lookup {
     if let Entry::File(path) = &item.entry {
-        let path = PathBuf::from(path).with_extension("lrc");
-        let file =
-            std::fs::File::open(path).map_err(|_| "No matching .lrc beside the audio file")?;
-        return Ok((Timeline::parse(&read(file)?), "Local LRC"));
+        for (ext, label) in [("lrc", "Local LRC"), ("lyrics.txt", "Local text")] {
+            let filename = PathBuf::from(path).with_extension(ext);
+            if let Ok(file) = std::fs::File::open(filename) {
+                let t = Timeline::parse(&read(file)?);
+                if !t.lines.is_empty() {
+                    return Ok((t, label));
+                }
+            }
+        }
+        return Err("Add a matching .lrc or .lyrics.txt beside this file");
     }
     if cancelled.load(Ordering::Acquire) {
         return Err("Lookup cancelled");
     }
-    let result = recording_lookup(&item, &album, cancelled, |candidate| {
+    recording_lookup(&item, &album, cancelled, |candidate| {
         lrclib(candidate, &album, duration)
-    });
-    with_captions(result, &item.entry, cancelled, |id| {
-        captions::lookup(id, duration, cancelled, false)
     })
 }
 
@@ -146,6 +149,13 @@ fn lrclib(item: &Item, album: &str, duration: u64) -> Lookup {
     {
         return Err("LRCLIB busy. Try later.");
     }
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    if let Ok(mut guard) = LAST.lock() {
+        if let Some(at) = *guard {
+            std::thread::sleep(Duration::from_millis(250).saturating_sub(at.elapsed()));
+        }
+        *guard = Some(Instant::now());
+    }
     let response = client()
         .ok_or("Network unavailable")?
         .get(url)
@@ -200,28 +210,174 @@ fn parse_lrclib(body: &str, item: &Item, album: &str, duration: u64) -> Lookup {
     if timeline.lines.is_empty() {
         timeline = Timeline::parse(v["plainLyrics"].as_str().unwrap_or_default());
     }
+    if v["hasWordSync"] == true
+        && let Some(doc) = v["lyricsfile"].as_str()
+    {
+        timeline.attach_word_times(doc);
+    }
     Ok((timeline, "LRCLIB"))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Lyrics,
+    Prefetch,
+    English,
+    Captions,
+}
+
+struct Job {
+    entry: Entry,
+    rx: mpsc::Receiver<Lookup>,
+    cancelled: Arc<AtomicBool>,
+    mode: Mode,
+    ms: u64,
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
 }
 
 #[derive(Default)]
 pub(super) struct Panel {
     entry: Option<Entry>,
-    job: Option<(Entry, mpsc::Receiver<Lookup>)>,
+    job: Option<Job>,
     timeline: Timeline,
     english: Option<Timeline>,
     english_selected: bool,
-    request_english: bool,
     original_source: &'static str,
     offset: i32,
+    offsets: Vec<(String, i32)>,
     start: usize,
     manual: bool,
-    active: i32,
-    due: bool,
-    online: bool,
-    cancelled: Arc<AtomicBool>,
+    due: Option<Mode>,
+    cached: std::collections::VecDeque<(Entry, Timeline, &'static str, u64)>,
+    prefetched: Option<Entry>,
+    duration: u64,
+    offline: bool,
+    displayed: bool,
+    last_word: Option<(i32, usize)>,
+}
+
+fn key(entry: &Entry) -> String {
+    use sha2::{Digest, Sha256};
+    let (tag, value): (u8, &[u8]) = match entry {
+        Entry::File(p) => (0, p.as_encoded_bytes()),
+        Entry::External(id) => (1, id.as_bytes()),
+        Entry::Http(url) => (2, url.as_bytes()),
+    };
+    format!(
+        "{:x}",
+        Sha256::new()
+            .chain_update([tag])
+            .chain_update(value)
+            .finalize()
+    )
 }
 impl Panel {
-    fn publish(&mut self, ui: &Studio, now: u64) {
+    pub(super) fn load_preferences(&mut self, v: &serde_json::Value) {
+        self.offsets = v["lyric_offsets"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(512)
+            .filter_map(|value| {
+                let id = value.get(0)?.as_str()?;
+                let n = value.get(1)?.as_i64()?;
+                (id.len() == 64
+                    && id.bytes().all(|c| c.is_ascii_hexdigit())
+                    && (-10000..=10000).contains(&n))
+                .then(|| (id.to_owned(), n as i32))
+            })
+            .collect();
+    }
+    pub(super) fn save_preferences(&self, v: &mut serde_json::Value) {
+        v["lyric_offsets"] = serde_json::json!(self.offsets);
+    }
+    fn adjust(&mut self, delta: i32) {
+        let Some(entry) = &self.entry else { return };
+        self.offset = if delta == 0 {
+            0
+        } else {
+            (self.offset + delta).clamp(-10000, 10000)
+        };
+        let id = key(entry);
+        self.offsets.retain(|(k, _)| *k != id);
+        if self.offset != 0 {
+            self.offsets.insert(0, (id, self.offset));
+            self.offsets.truncate(512);
+        }
+    }
+    fn cache(&mut self, entry: Entry, mut t: Timeline, label: &'static str, ms: u64) {
+        if t.lines.is_empty() || !matches!(label, "LRCLIB" | "Local LRC" | "Local text") {
+            return;
+        }
+        if t.alternate {
+            t.toggle()
+        }
+        self.cached.retain(|c| c.0 != entry);
+        self.cached.push_front((entry, t, label, ms));
+        self.cached.truncate(3);
+    }
+    fn change(&mut self, entry: Option<&Entry>, ms: u64, ui: &Studio) {
+        if let Some(job) = &mut self.job {
+            if job.mode == Mode::Prefetch
+                && Some(&job.entry) == entry
+                && (ms == 0 || job.ms == 0 || job.ms.abs_diff(ms) <= 1800)
+                && !job.cancelled.load(Ordering::Acquire)
+            {
+                job.mode = Mode::Lyrics;
+            } else {
+                job.cancelled.store(true, Ordering::Release);
+            }
+        }
+        if self.english_selected
+            && let Some(original) = self.english.take()
+        {
+            self.timeline = original;
+        }
+        let old = std::mem::take(&mut self.timeline);
+        if let Some(prev) = self.entry.take() {
+            self.cache(prev, old, self.original_source, self.duration)
+        }
+        self.entry = entry.cloned();
+        self.original_source = "";
+        self.english = None;
+        self.english_selected = false;
+        self.manual = false;
+        self.start = 0;
+        self.duration = ms;
+        self.prefetched = None;
+        self.displayed = false;
+        self.due = None;
+        self.offset = entry
+            .map(key)
+            .and_then(|id| self.offsets.iter().find(|(k, _)| k == &id))
+            .map_or(0, |r| r.1);
+        ui.set_lyric_status("Choose a song first".into());
+        if let Some(e) = entry {
+            if let Some(i) = self
+                .cached
+                .iter()
+                .position(|c| c.0 == *e && (ms == 0 || c.3 == 0 || c.3.abs_diff(ms) <= 1800))
+                && let Some((_, t, label, _)) = self.cached.remove(i)
+            {
+                self.timeline = t;
+                self.original_source = label;
+                ui.set_lyric_status(label.into());
+            } else {
+                self.due = Some(Mode::Lyrics);
+                ui.set_lyric_status("Loading lyrics…".into());
+            }
+        }
+    }
+    fn publish(&mut self, ui: &Studio, now: u64, reset: bool) {
+        if !ui.get_show_lyrics() {
+            self.displayed = false;
+            return;
+        }
         let t = &self.timeline;
         let switch = if self.english_selected || t.alternate {
             "Show original"
@@ -233,39 +389,125 @@ impl Panel {
             }
         } else if self.english.is_some() {
             "Show English"
-        } else if !t.lines.is_empty()
-            && matches!(self.entry, Some(Entry::External(_)))
-            && self.online
-            && !self.request_english
-        {
-            "Find English"
+        } else if matches!(self.entry, Some(Entry::External(_))) && !self.offline {
+            if t.lines.is_empty() {
+                "Try captions"
+            } else {
+                "Find English"
+            }
         } else {
             ""
         };
         ui.set_lyric_switch(switch.into());
         let active = t.active(now, self.offset);
-        self.active = active;
+        const WINDOW: usize = 96;
+        let before = self.start;
         if !self.manual {
-            self.start = active.saturating_sub(2).max(0) as usize;
+            let i = active.max(0) as usize;
+            if i < self.start || i >= self.start + WINDOW - 4 {
+                self.start = i.saturating_sub(8);
+            }
         }
-        let lines: Vec<SharedString> = t
-            .lines
-            .iter()
-            .skip(self.start)
-            .take(7)
-            .map(|x| x.1.as_str().into())
-            .collect();
-        ui.set_verse(ModelRc::new(VecModel::from(lines)));
+        if reset || !self.displayed || before != self.start {
+            let end = t.lines.len().min(self.start + WINDOW);
+            let range = self.start.min(end)..end;
+            let lines: Vec<SharedString> = range
+                .clone()
+                .map(|i| t.lines[i].1.as_str().into())
+                .collect();
+            ui.set_verse(ModelRc::new(VecModel::from(lines)));
+            ui.set_stanzas(ModelRc::new(VecModel::from(
+                range.map(|i| t.stanza(i)).collect::<Vec<_>>(),
+            )));
+            ui.set_verse_previous(self.start > 0);
+            ui.set_verse_more(end < t.lines.len());
+            ui.set_verse_revision(ui.get_verse_revision().wrapping_add(1));
+            self.displayed = true;
+            self.last_word = None;
+            ui.set_cue_word("".into());
+        }
         ui.set_active_line(active - self.start as i32);
         ui.set_lyric_offset(self.offset);
         ui.set_timed(t.synced);
+        ui.set_following(!self.manual);
+        let word = t.word(active, now, self.offset);
+        let id = word.map(|parts| (active, parts.0.len()));
+        if id != self.last_word {
+            let (before, word, after) = word.unwrap_or_default();
+            ui.set_cue_before(before.into());
+            ui.set_cue_word(word.into());
+            ui.set_cue_after(after.into());
+            self.last_word = id;
+        }
     }
-}
-fn lookup_finished(panel: &Panel) -> bool {
-    panel
-        .job
-        .as_ref()
-        .is_some_and(|(_, rx)| !matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)))
+
+    fn launch(&mut self, item: Item, album: String, ms: u64, mode: Mode) {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        self.job = Some(Job {
+            entry: item.entry.clone(),
+            rx,
+            cancelled: cancelled.clone(),
+            mode,
+            ms,
+        });
+        std::thread::spawn(move || {
+            let result = if matches!(mode, Mode::English | Mode::Captions)
+                && let Entry::External(id) = &item.entry
+            {
+                with_captions(Err(NO_RECORDING), &item.entry, &cancelled, |_| {
+                    captions::lookup(id, ms, &cancelled, mode == Mode::English)
+                })
+            } else {
+                lookup(item, album, ms, &cancelled)
+            };
+            if !cancelled.load(Ordering::Acquire) {
+                let _ = tx.send(result);
+            }
+        });
+    }
+
+    fn receive(&mut self, ui: &Studio) {
+        let Some(job) = &self.job else { return };
+        let result = match job.rx.try_recv() {
+            Ok(v) => v,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(_) => Err("Lyrics unavailable"),
+        };
+        let Some(job) = self.job.take() else { return };
+        if job.cancelled.load(Ordering::Acquire) {
+            return;
+        }
+        if job.mode == Mode::Prefetch {
+            if let Ok((t, source)) = result {
+                self.cache(job.entry.clone(), t, source, job.ms);
+            }
+            return;
+        }
+        if self.entry.as_ref() != Some(&job.entry) {
+            return;
+        }
+        self.due = None;
+        match result {
+            Ok((t, source)) if !t.lines.is_empty() => {
+                if job.mode == Mode::English {
+                    self.english = Some(std::mem::replace(&mut self.timeline, t));
+                    self.english_selected = true;
+                } else {
+                    self.english = None;
+                    self.english_selected = false;
+                    self.original_source = source;
+                    self.timeline = t;
+                }
+                self.displayed = false;
+                self.start = 0;
+                self.manual = false;
+                ui.set_lyric_status(source.into());
+            }
+            Ok(_) => ui.set_lyric_status("No lyrics found".into()),
+            Err(e) => ui.set_lyric_status(e.into()),
+        }
+    }
 }
 impl State {
     pub(super) fn lyric_action(&mut self, ui: &Studio, action: i32) {
@@ -277,36 +519,37 @@ impl State {
                 if !ui.get_show_lyrics() {
                     ui.window().set_fullscreen(false);
                     ui.set_wide_lyrics(false);
-                    p.cancelled.store(true, Ordering::Release);
-                    let pending = p.job.take();
-                    *p = Panel {
-                        job: pending,
-                        ..Panel::default()
-                    };
-                    ui.set_lyric_status("Choose a song first".into());
+                    p.displayed = false;
+                    p.manual = false;
+                    ui.set_verse(ModelRc::default());
+                    return;
                 }
             }
             -2 => {
                 ui.set_wide_lyrics(!ui.get_wide_lyrics());
                 ui.window().set_fullscreen(ui.get_wide_lyrics());
             }
-            -3 if p.job.is_none() || p.cancelled.load(Ordering::Acquire) => {
-                p.request_english = false;
-                p.online = true;
-                p.due = true;
-            }
-            -4 => p.offset = (p.offset - 100).max(-10000),
-            -5 => p.offset = (p.offset + 100).min(10000),
+            -3 => p.due = Some(Mode::Lyrics),
+            -4 | -5 | -10 => p.adjust(match action {
+                -4 => -100,
+                -5 => 100,
+                _ => 0,
+            }),
             -6 => {
                 p.manual = true;
-                p.start = p.start.saturating_sub(6);
+                p.start = p.start.saturating_sub(88);
             }
             -7 => {
                 p.manual = true;
-                p.start = (p.start + 6).min(p.timeline.lines.len().saturating_sub(1));
+                p.start = (p.start + 88).min(p.timeline.lines.len().saturating_sub(1));
             }
             -8 => p.manual = false,
-            -9 if p.job.is_none() => {
+            -11 => {
+                p.manual = true;
+                ui.set_following(false);
+                return;
+            }
+            -9 => {
                 if let Some(other) = &mut p.english {
                     std::mem::swap(&mut p.timeline, other);
                     p.english_selected = !p.english_selected;
@@ -319,10 +562,13 @@ impl State {
                         .into(),
                     );
                 } else if p.timeline.has_alternate() {
-                    p.timeline.toggle();
-                } else if matches!(p.entry, Some(Entry::External(_))) && p.online {
-                    p.request_english = true;
-                    p.due = true;
+                    p.timeline.toggle()
+                } else if matches!(p.entry, Some(Entry::External(_))) && !p.offline {
+                    p.due = Some(if p.timeline.lines.is_empty() {
+                        Mode::Captions
+                    } else {
+                        Mode::English
+                    });
                 }
                 p.start = 0;
                 p.manual = false;
@@ -331,134 +577,145 @@ impl State {
                 if let Some(time) = p.timeline.seek(i + p.start as i32, p.offset) {
                     p.manual = false;
                     self.seek_to(time);
+                    self.tick_lyrics(ui);
                 }
                 return;
             }
             _ => return,
         }
-        p.publish(ui, now);
+        if p.due.is_some()
+            && let Some(job) = &p.job
+            && job.mode == Mode::Prefetch
+        {
+            job.cancelled.store(true, Ordering::Release);
+        }
+        p.publish(ui, now, matches!(action, -6 | -7 | -9));
+        if matches!(action, -4 | -5 | -10) && self.save_library().is_err() {
+            self.notice(ui, "Timing saved only for this session.")
+        }
         self.tick_lyrics(ui);
     }
+
     pub(super) fn tick_lyrics(&mut self, ui: &Studio) {
-        if !ui.get_show_lyrics() {
-            if lookup_finished(&self.lyrics) {
-                self.lyrics.job = None;
-            }
-            return;
-        }
-        let now = self.position_ms();
-        let duration = self.duration();
-        let p = &mut self.lyrics;
         let current = self.list.current.as_ref();
-        if current.map(|i| &i.entry) != p.entry.as_ref()
-            || current.is_none() && !p.timeline.lines.is_empty()
+        let duration = self.duration().unwrap_or_default();
+        let now = self.position_ms();
+        let p = &mut self.lyrics;
+        let entry = current.map(|i| &i.entry);
+        let offline = self.downloads.offline || self.fixture;
+        if offline != p.offline {
+            if offline
+                && let Some(job) = &p.job
+                && !matches!(job.entry, Entry::File(_))
+            {
+                job.cancelled.store(true, Ordering::Release);
+            }
+            p.offline = offline;
+            p.prefetched = None;
+            if p.timeline.lines.is_empty() {
+                p.due = Some(Mode::Lyrics)
+            }
+        }
+        if entry != p.entry.as_ref()
+            || (duration > 0
+                && p.duration > 0
+                && duration.abs_diff(p.duration) > 1800
+                && matches!(entry, Some(Entry::External(_))))
         {
-            p.cancelled.store(true, Ordering::Release);
-            p.entry = current.map(|i| i.entry.clone());
-            p.timeline = Timeline::default();
-            p.english = None;
-            p.english_selected = false;
-            p.request_english = false;
-            p.original_source = "";
-            p.manual = false;
-            p.offset = 0;
-            p.due = true;
-            p.online = false;
-            p.publish(ui, now);
-            ui.set_lyric_status("Loading lyrics…".into());
-        }
-        if let Some((entry, rx)) = &p.job {
-            let result = match rx.try_recv() {
-                Ok(v) => v,
-                Err(mpsc::TryRecvError::Empty) => {
-                    if p.active != p.timeline.active(now, p.offset) {
-                        p.publish(ui, now);
-                    }
-                    return;
-                }
-                Err(_) => Err("Lyrics unavailable"),
-            };
-            if Some(entry) == p.entry.as_ref() && !p.due && !p.cancelled.load(Ordering::Acquire) {
-                match result {
-                    Ok((t, label)) if !t.lines.is_empty() => {
-                        p.manual = false;
-                        p.start = 0;
-                        if p.request_english {
-                            p.english = Some(std::mem::replace(&mut p.timeline, t));
-                            p.english_selected = true;
-                        } else {
-                            p.english = None;
-                            p.english_selected = false;
-                            p.original_source = label;
-                            p.timeline = t;
-                        }
-                        ui.set_lyric_status(label.into());
-                    }
-                    Ok(_) => ui.set_lyric_status("No lyrics found".into()),
-                    Err(message) => ui.set_lyric_status(message.into()),
-                }
-                p.request_english = false;
-                p.publish(ui, now);
+            p.change(entry, duration, ui);
+        } else if p.duration == 0 && duration > 0 {
+            p.duration = duration;
+            if p.timeline.lines.is_empty() && matches!(entry, Some(Entry::External(_))) {
+                p.due = Some(Mode::Lyrics)
             }
-            p.job = None;
         }
-        let Some(item) = current else {
-            if p.due {
-                ui.set_lyric_status("Choose a song first".into());
-                p.due = false;
-            }
+        if let Some(j) = &p.job
+            && j.mode == Mode::Prefetch
+            && Some(&j.entry) != self.list.upcoming.front().map(|i| &i.entry)
+        {
+            j.cancelled.store(true, Ordering::Release)
+        }
+        p.receive(ui);
+        p.publish(ui, now, false);
+        if p.job.is_some() {
             return;
-        };
-        if p.due {
-            p.due = false;
-            if !p.online && !matches!(item.entry, Entry::File(_)) {
-                ui.set_lyric_status(
-                    if matches!(item.entry, Entry::External(_)) {
-                        "Look up lyrics on LRCLIB, then YouTube captions if needed."
-                    } else {
-                        "Look up lyrics on LRCLIB."
-                    }
-                    .into(),
-                );
+        }
+        let Some(item) = current else { return };
+        let (target, mode, ms) = if let Some(mode) = p.due.take() {
+            if !matches!(item.entry, Entry::File(_)) && offline {
+                ui.set_lyric_status("Offline · no cached lyrics".into());
                 return;
             }
-            let album = self
-                .known
-                .iter()
-                .find(|r| r.item.entry == item.entry)
-                .map(|r| r.album.clone())
-                .unwrap_or_default();
-            let item = item.clone();
-            p.cancelled = Arc::new(AtomicBool::new(false));
-            let cancelled = p.cancelled.clone();
-            let ms = duration.or(item.duration_ms).unwrap_or_default();
-            let (tx, rx) = mpsc::sync_channel(1);
-            p.job = Some((item.entry.clone(), rx));
-            let english = p.request_english;
+            if matches!(item.entry, Entry::Http(_)) {
+                ui.set_lyric_status("No recording metadata for this stream".into());
+                return;
+            }
+            if mode == Mode::Lyrics && matches!(item.entry, Entry::External(_)) && duration == 0 {
+                ui.set_lyric_status("Waiting for track duration".into());
+                return;
+            }
             ui.set_lyric_status(
-                if english {
-                    "Checking English captions…"
+                if mode == Mode::English || mode == Mode::Captions {
+                    "Checking captions…"
                 } else {
-                    "Checking lyrics…"
+                    "Loading lyrics…"
                 }
                 .into(),
             );
-            std::thread::spawn(move || {
-                let _ = tx.send(if english && let Entry::External(id) = &item.entry {
-                    captions::lookup(id, ms, &cancelled, true)
-                } else {
-                    lookup(item, album, ms, &cancelled)
-                });
-            });
-        } else if p.active != p.timeline.active(now, p.offset) {
-            p.publish(ui, now);
-        }
+            (item, mode, duration)
+        } else {
+            let Some(next) = self.list.upcoming.front() else {
+                return;
+            };
+            if self.search.is_some()
+                || self.remote_job.is_some()
+                || now < 3000
+                || !self
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|s| matches!(s.phase, super::PlaybackPhase::Playing))
+                || next.entry == item.entry
+                || Some(&next.entry) == p.prefetched.as_ref()
+                || p.cached.iter().any(|c| c.0 == next.entry)
+                || matches!(next.entry, Entry::Http(_))
+                || matches!(next.entry, Entry::External(_))
+                    && (offline || next.duration_ms.is_none())
+            {
+                return;
+            }
+            p.prefetched = Some(next.entry.clone());
+            (next, Mode::Prefetch, next.duration_ms.unwrap_or_default())
+        };
+        let album = self
+            .known
+            .iter()
+            .find(|r| r.item.entry == target.entry)
+            .map(|r| r.album.as_str())
+            .filter(|s| *s != "Unknown")
+            .unwrap_or_default();
+        p.launch(target.clone(), album.to_owned(), ms, mode);
     }
 }
 
 #[cfg(test)]
 mod lookup_tests {
     use super::*;
+    #[test]
+    fn offsets_are_per_recording_and_never_save_paths() {
+        let mut p = Panel {
+            entry: Some(Entry::File("private.wav".into())),
+            ..Default::default()
+        };
+        p.adjust(-100);
+        let mut document = serde_json::json!({});
+        p.save_preferences(&mut document);
+        assert!(!document.to_string().contains("private"));
+        let mut loaded = Panel::default();
+        loaded.load_preferences(&document);
+        assert_eq!(loaded.offsets, p.offsets);
+        p.adjust(0);
+        assert!(p.offsets.is_empty());
+    }
     #[test]
     fn exact_match_without_album_and_version_guard() {
         let mut item = Item::from(Entry::External("aaaaaaaaaaa".into()));

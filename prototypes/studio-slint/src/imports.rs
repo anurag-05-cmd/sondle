@@ -5,7 +5,8 @@ use super::{
 mod providers {
     include!("providers.rs");
 }
-use providers::{Choice, Provider};
+use providers::{Choice, Provider, Selection};
+pub(super) use providers::{random, wait};
 use serde::Deserialize;
 use std::sync::{
     Arc,
@@ -38,6 +39,8 @@ struct Track {
     track_name: String,
     artist_name: String,
     album_name: Option<String>,
+    #[serde(skip)]
+    duration_ms: Option<u64>,
 }
 
 fn playlist_id(input: &str) -> Option<String> {
@@ -159,7 +162,11 @@ fn choose(track: &Track, songs: Vec<Song>) -> Option<Song> {
     }
     let album = track.album_name.as_deref().map(key);
     let mut matches = songs.into_iter().filter(|song| {
-        key(&song.title) == title
+        track
+            .duration_ms
+            .zip(song.duration_ms)
+            .is_none_or(|(a, b)| a.abs_diff(b) <= 3500)
+            && key(&song.title) == title
             && (key(&song.artist) == artist || song.artist.split(", ").any(|s| key(s) == artist))
     });
     let first = matches.next()?;
@@ -231,7 +238,6 @@ fn lookup(row: &Row) -> Outcome<Option<Item>> {
 
 enum Loaded {
     Choices(Vec<Choice>),
-    Videos(String, Vec<Item>, usize),
     Lists(Vec<Source>),
     Public(Vec<Item>),
     One(Option<Item>),
@@ -240,7 +246,6 @@ enum Loaded {
 pub(super) struct Import {
     cancelled: Arc<AtomicBool>,
     choices: Vec<Choice>,
-    setup_selection: Option<(String, String)>,
     lists: Vec<Source>,
     index: usize,
     position: usize,
@@ -261,19 +266,21 @@ impl Import {
         w.set_spotify_configured(Provider::Spotify.configured());
         w.set_youtube_configured(Provider::YouTube.configured());
     }
-    fn provider(&mut self, w: &Studio, p: Provider, selection: Option<(String, String)>) {
+    fn provider(&mut self, w: &Studio, p: Provider, selection: Option<Selection>) {
         if !p.configured() {
-            self.setup_selection = selection;
-            w.set_client_id("".into());
-            w.set_client_secret("".into());
-            w.set_transfer_step(if p == Provider::Spotify { 4 } else { 5 });
-            w.set_transfer_message("".into());
+            w.set_transfer_message(if p==Provider::Spotify{
+                "Spotify sign-in is unavailable in this build. Public YouTube links and file imports still work."
+            }else{"YouTube sign-in is unavailable in this build. Paste a public playlist link instead."}.into());
             return;
         }
+        let library = p == Provider::Spotify
+            && matches!(selection, Some(Selection::Likes | Selection::Albums));
         w.set_transfer_step(2);
         w.set_transfer_message(
-            if p.connected() {
-                "Reading playlists…"
+            if library {
+                "Reading your saved music. If asked, grant read-only library access in your browser."
+            } else if p.connected() {
+                "Reading your selection…"
             } else {
                 "Finish connecting in your browser. This window will update automatically."
             }
@@ -287,6 +294,12 @@ impl Import {
         w.set_transfer_step(1);
         w.set_transfer_multiple(self.choices.len() > 1);
         w.set_browsing(true);
+        w.set_transfer_help(match (&choice.provider,&choice.selection) {
+            (Provider::Spotify,Selection::Likes|Selection::Albums)=>"Spotify may request read-only access to saved music. Only the items you select will be matched.",
+            (Provider::Spotify,_)=>"You can transfer your own Spotify playlists. Only metadata is copied.",
+            (Provider::YouTube,Selection::Likes)=>"Includes liked videos from your YouTube account, not just songs. Only public recordings can be matched.",
+            (Provider::YouTube,_)=>"Only public recordings can be matched. Private and deleted videos are skipped.",
+        }.into());
         let count = choice
             .count
             .map(|n| format!(" • {n} tracks"))
@@ -322,10 +335,12 @@ impl Import {
             .into(),
         );
         w.set_transfer_multiple(self.lists.len() > 1);
+        w.set_transfer_help("Matching sends track titles and artists or video IDs to YouTube. Review the count before saving.".into());
         w.set_transfer_step(1);
     }
     fn finish(&mut self, w: &Studio, info: &str) {
         self.due = None;
+        w.set_can_finish_transfer(false);
         self.cache.clear();
         self.lists.clear();
         w.set_transfer_step(if self.items.is_empty() { 0 } else { 3 });
@@ -358,7 +373,12 @@ impl Import {
     fn identifier(row: &Row) -> String {
         row.track.as_ref().map_or_else(
             || row.video.clone().unwrap_or_default(),
-            |t| format!("{:?}", (&t.artist_name, &t.track_name, &t.album_name)),
+            |t| {
+                format!(
+                    "{:?}",
+                    (&t.artist_name, &t.track_name, &t.album_name, t.duration_ms)
+                )
+            },
         )
     }
     fn accept(&mut self, w: &Studio, result: Option<Item>) {
@@ -368,6 +388,7 @@ impl Import {
             result.as_ref().map(|_| self.items.len()),
         );
         self.items.extend(result);
+        w.set_can_finish_transfer(!self.items.is_empty());
         self.position += 1;
         self.progress(w);
     }
@@ -377,43 +398,30 @@ impl State {
     pub(super) fn transfer(&mut self, w: &Studio, action: i32) {
         let fixture = self.fixture;
         let job = &mut self.import;
-        if job.pending.is_some() && action != 0 {
+        if job.pending.is_some() && action != 0 && action != 12 {
             return;
         }
         match action {
             0 => {
                 Import::links(w);
                 w.set_browsing(false);
+                w.set_can_finish_transfer(false);
                 *job = Import::default();
                 w.set_transfer_message("".into());
                 w.set_transfer_link("".into());
                 w.set_transfer_step(0);
                 w.set_playlist_form(3);
             }
-            10 | 11 if !fixture && matches!(w.get_transfer_step(), 4 | 5) => {
-                let p = if w.get_transfer_step() == 4 {
-                    Provider::Spotify
-                } else {
-                    Provider::YouTube
-                };
-                if action == 10 {
-                    super::accounts::browser(if p == Provider::Spotify {
-                        "https://developer.spotify.com/dashboard"
-                    } else {
-                        "https://console.cloud.google.com/apis/credentials"
-                    });
-                    return;
-                }
-                if let Err(msg) =
-                    p.configure(w.get_client_id().as_str(), w.get_client_secret().as_str())
-                {
-                    w.set_transfer_message(msg.into());
-                    return;
-                }
-                w.set_client_secret("".into());
-                w.set_client_id("".into());
-                let selection = job.setup_selection.take();
-                job.provider(w, p, selection);
+            1 | 4 | 6 | 7 if self.downloads.offline => {
+                w.set_transfer_message("Turn off Offline Mode to connect or match tracks.".into());
+            }
+            12 if job.position > 0 && !job.items.is_empty() && w.get_transfer_step() == 2 => {
+                job.pending = None;
+                let n = job.items.len();
+                job.finish(
+                    w,
+                    &format!("{n} matches ready. Remaining tracks were skipped."),
+                );
             }
             6 | 7 if !fixture => {
                 let p = if action == 6 {
@@ -443,7 +451,11 @@ impl State {
             1 => {
                 if !fixture && let Some(id) = providers::spotify_id(w.get_transfer_link().as_str())
                 {
-                    job.provider(w, Provider::Spotify, Some((id, String::new())));
+                    job.provider(
+                        w,
+                        Provider::Spotify,
+                        Some(Selection::Playlist(id, String::new())),
+                    );
                     return;
                 }
                 let Some(id) = playlist_id(w.get_transfer_link().as_str()) else {
@@ -470,7 +482,7 @@ impl State {
                 job.choices.clear();
                 job.index = 0;
                 w.set_browsing(false);
-                job.provider(w, choice.provider, Some((choice.id, choice.name)));
+                job.provider(w, choice.provider, Some(choice.selection));
             }
             2 | 3 if !job.lists.is_empty() => {
                 let n = job.lists.len();
@@ -540,12 +552,6 @@ impl State {
     pub(super) fn poll_import(&mut self, w: &Studio) {
         let job = &mut self.import;
         if w.get_playlist_form() != 3 {
-            if matches!(w.get_transfer_step(), 4 | 5) {
-                w.set_client_secret("".into());
-                w.set_client_id("".into());
-                w.set_transfer_step(0);
-                job.setup_selection = None;
-            }
             if job.pending.is_some()
                 || !job.choices.is_empty()
                 || !job.lists.is_empty()
@@ -555,6 +561,15 @@ impl State {
             }
             return;
         }
+        if self.downloads.offline
+            && w.get_transfer_step() == 2
+            && (job.pending.is_some() || job.due.is_some())
+        {
+            *job = Import::default();
+            w.set_transfer_step(0);
+            w.set_transfer_message("Import stopped in Offline Mode.".into());
+            return;
+        }
         if let Some(rx) = &job.pending {
             let result = match rx.try_recv() {
                 Ok(r) => r,
@@ -562,18 +577,14 @@ impl State {
                 Err(_) => Err("Import interrupted."),
             };
             job.pending = None;
-            Import::links(w);
+            if !matches!(result, Ok(Loaded::One(_))) {
+                Import::links(w);
+            }
             match result {
                 Ok(Loaded::Choices(choices)) => {
                     job.choices = choices;
                     job.index = 0;
                     job.describe_choice(w)
-                }
-                Ok(Loaded::Videos(name, items, count)) => {
-                    w.set_playlist_name(name.into());
-                    let total = items.len();
-                    job.items = items;
-                    job.finish(w,&format!("{total} of {count} tracks available. Private or deleted videos are skipped."));
                 }
                 Ok(Loaded::Lists(lists)) => {
                     job.index = 0;
@@ -641,6 +652,25 @@ mod tests {
         ] {
             assert!(playlist_id(bad).is_none())
         }
+    }
+    #[test]
+    fn duration_rejects_different_recordings() {
+        let t = Track {
+            track_name: "Track".into(),
+            artist_name: "Artist".into(),
+            album_name: None,
+            duration_ms: Some(95000),
+        };
+        let song = |ms| Song {
+            id: "0123456789a".into(),
+            title: "Track".into(),
+            artist: "Artist".into(),
+            album: None,
+            duration_ms: Some(ms),
+            artwork: None,
+        };
+        assert!(choose(&t, vec![song(150000)]).is_none());
+        assert!(choose(&t, vec![song(95100)]).is_some());
     }
     #[test]
     fn exports_preserve_order_and_avoid_wrong_versions() {

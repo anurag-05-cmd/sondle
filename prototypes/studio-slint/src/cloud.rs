@@ -1,3 +1,6 @@
+mod personal {
+    include!("personal.rs");
+}
 use super::accounts;
 use super::{
     CollectionRef, Document, Duration, Entry, Instant, Item, MAX_LIKES, MAX_PLAYLIST_TRACKS,
@@ -211,6 +214,8 @@ fn session(v: &Value) -> Option<(&str, &str, &str)> {
     .then_some((token, login, id))
 }
 enum Reply {
+    Personal(personal::Saved),
+    PersonalDeleted,
     Device(Value),
     Session(Value),
     Batch(Value, std::collections::BTreeSet<String>),
@@ -230,13 +235,15 @@ pub(super) struct Cloud {
     failures: u8,
     pub history: bool,
     pub metadata: Value,
+    pub personal: Value,
+    pub manual: bool,
     revision: u64,
     submitted: u64,
 }
 impl Cloud {
     pub fn changed(&mut self) {
         self.revision += 1;
-        if !self.token.is_empty() {
+        if !self.manual && (!self.token.is_empty() || self.personal.is_object()) {
             self.due = Some(Instant::now() + Duration::from_secs(15));
         }
     }
@@ -270,6 +277,13 @@ impl State {
             return;
         }
         let c = &mut self.cloud;
+        if c.personal.is_object() {
+            ui.set_cloud_status("Personal storage connected.".into());
+            if !c.manual {
+                c.due = Some(Instant::now() + Duration::from_secs(10));
+            }
+            return;
+        }
         let Some(id) = c.metadata["account"].as_str() else {
             return;
         };
@@ -287,8 +301,12 @@ impl State {
         c.token = token.to_owned();
         c.account = account.to_owned();
         ui.set_account_name(login.into());
-        ui.set_cloud_status("Checking your backup…".into());
-        c.due = Some(Instant::now());
+        if c.manual {
+            ui.set_cloud_status("Manual backup enabled.".into());
+        } else {
+            ui.set_cloud_status("Checking your backup…".into());
+            c.due = Some(Instant::now());
+        }
     }
     fn merge_cloud(&mut self, row: &Value) {
         let Some((kind, id)) = row["key"].as_str().and_then(|s| s.split_once(':')) else {
@@ -389,6 +407,10 @@ impl State {
         }
     }
     pub(super) fn cloud_action(&mut self, ui: &Studio, action: i32) {
+        if (20..=27).contains(&action) {
+            self.personal_action(ui, action);
+            return;
+        }
         if action == 17 && !self.cloud.device.is_empty() {
             self.cloud.job = None;
             self.cloud.device.clear();
@@ -411,6 +433,12 @@ impl State {
             }
             ui.set_sync_history(self.cloud.history);
             self.save(ui);
+            return;
+        }
+        if self.downloads.offline || self.cloud.personal.is_object() {
+            ui.set_cloud_status(
+                "Legacy backup unavailable in offline mode or with personal backup.".into(),
+            );
             return;
         }
         if action == 11 && self.save_library().is_err() {
@@ -514,6 +542,9 @@ impl State {
         let c = &mut self.cloud;
         let Some(rx) = &c.job else {
             if c.due.is_some_and(|t| Instant::now() >= t) {
+                if self.downloads.offline && !c.personal["folder"].is_string() {
+                    return;
+                }
                 if !c.device.is_empty() {
                     if c.expires.is_some_and(|t| Instant::now() >= t) {
                         c.device.clear();
@@ -523,7 +554,7 @@ impl State {
                     } else {
                         self.cloud_action(ui, 16);
                     }
-                } else if !c.token.is_empty()
+                } else if (!c.token.is_empty() || c.personal.is_object())
                     && self.search.is_none()
                     && self.remote_job.is_none()
                     && !matches!(
@@ -531,7 +562,11 @@ impl State {
                         Some(super::PlaybackPhase::Opening | super::PlaybackPhase::Recovering)
                     )
                 {
-                    self.cloud_action(ui, 11);
+                    if c.personal.is_object() {
+                        self.personal_action(ui, 22);
+                    } else {
+                        self.cloud_action(ui, 11);
+                    }
                 }
             }
             return;
@@ -546,6 +581,13 @@ impl State {
             c.failures = 0;
         }
         match answer {
+            Ok(Reply::Personal(result)) => self.apply_personal(ui, result),
+            Ok(Reply::PersonalDeleted) => {
+                c.personal = Value::Null;
+                self.save(ui);
+                self.refresh_backup(ui);
+                ui.set_cloud_status("Personal backup deleted. This library is unchanged.".into());
+            }
             Ok(Reply::Device(v)) => {
                 c.interval = v["interval"].as_u64().unwrap_or(5).clamp(5, 60);
                 c.device = v["code"].as_str().unwrap_or_default().into();
@@ -632,6 +674,8 @@ impl State {
                         } else if !skipped.is_empty() {
                             "Partial backup. Split playlists above 256 tracks or 16 KiB."
                         } else {
+                            self.cloud.metadata["at"] = json!(personal::stamp());
+                            self.refresh_backup(ui);
                             "Library synced"
                         }
                         .into(),
@@ -658,6 +702,7 @@ impl State {
                 ui.set_account_name("".into());
                 ui.set_cloud_status("Signed out".into());
                 self.save(ui);
+                self.refresh_backup(ui);
             }
             Ok(Reply::Exported) => ui.set_cloud_status("Export saved".into()),
             Err(msg @ ("Pending" | "Slow down")) => {
@@ -681,7 +726,7 @@ impl State {
                     c.device.clear();
                     ui.set_account_name("".into());
                 }
-                if retry && (!c.token.is_empty() || !c.device.is_empty()) {
+                if retry && ((!c.token.is_empty() && !c.manual) || !c.device.is_empty()) {
                     c.failures = (c.failures + 1).min(8);
                     c.due = Some(
                         Instant::now()
@@ -691,6 +736,9 @@ impl State {
                                 (5 << c.failures).max(c.interval)
                             }),
                     );
+                }
+                if c.personal.is_object() && !c.manual && c.due.is_none() {
+                    c.due = Some(Instant::now() + Duration::from_secs(600));
                 }
                 ui.set_cloud_status(e.into());
             }

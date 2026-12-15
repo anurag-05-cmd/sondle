@@ -1,7 +1,16 @@
 // Production adapter for the exact approved Studio component.
 // No second playback engine, no network requests on the UI thread.
+mod history {
+    include!("history.rs");
+}
+mod presence {
+    include!("presence.rs");
+}
 mod accounts {
     include!("accounts.rs");
+}
+mod sessions {
+    include!("sessions.rs");
 }
 mod imports {
     include!("imports.rs");
@@ -27,11 +36,17 @@ mod lyrics {
 mod live_art {
     include!("live_art.rs");
 }
+mod audio {
+    include!("audio.rs");
+}
 mod desktop {
     include!("desktop.rs");
 }
 mod discovery {
     include!("discovery.rs");
+}
+mod downloads {
+    include!("downloads.rs");
 }
 mod storage {
     include!("storage.rs");
@@ -231,10 +246,15 @@ fn read_items(v: &serde_json::Value, cap: usize) -> Vec<Item> {
 }
 
 struct State {
+    audio: audio::Audio,
+    sessions: sessions::Sessions,
+    downloads: downloads::Downloads,
     import: imports::Import,
     cloud: cloud::Cloud,
     updates: updates::Updates,
     taste: mixes::Taste,
+    history_log: history::History,
+    presence: presence::Presence,
     lyrics: lyrics::Panel,
     list: Playlist,
     playback: Option<GuiPlayback>,
@@ -299,10 +319,15 @@ impl State {
                 .map(|p| PathBuf::from(p).join("Sondle").join("library.json"))
         };
         let mut state = Self {
+            audio: audio::Audio::default(),
+            sessions: sessions::Sessions::default(),
+            downloads: downloads::Downloads::default(),
             import: imports::Import::default(),
             cloud: cloud::Cloud::default(),
             updates: updates::Updates::default(),
             taste: mixes::Taste::default(),
+            history_log: Default::default(),
+            presence: Default::default(),
             lyrics: lyrics::Panel::default(),
             list: Playlist::from_entries(entries),
             playback: None,
@@ -357,6 +382,13 @@ impl State {
             library_blocked: false,
             session_blocked: false,
         };
+        if let Some(root) = state
+            .library_path
+            .as_deref()
+            .and_then(std::path::Path::parent)
+        {
+            state.downloads.load(root, &serde_json::Value::Null);
+        }
         state.load_library();
         state.load_session();
         state
@@ -374,6 +406,14 @@ impl State {
                 return;
             }
         };
+        self.lyrics.load_preferences(&v);
+        self.history_log.disabled = v["history_disabled"] == true;
+        self.presence.enabled = presence::ready() && v["discord"] == true;
+        if !self.fixture
+            && let Some(root) = path.parent()
+        {
+            self.downloads.load(root, &v["downloads"]);
+        }
         if let Some(stats) = v["listening"].as_object() {
             for (key, value) in stats.iter().take(2048) {
                 if catalog::valid_id(key)
@@ -398,9 +438,14 @@ impl State {
             .as_bool()
             .unwrap_or(self.updates.preview);
         self.cloud.metadata = v["cloud"].clone();
+        self.cloud.personal = v["personal_backup"].clone();
+        self.cloud.manual = v["manual_backup"] == true;
         self.cloud.history = v["sync_history"].as_bool().unwrap_or(false);
         self.likes = read_items(&v["likes"], MAX_LIKES);
         self.list.history = read_items(&v["history"], crate::playlist::LIMIT).into();
+        if self.history_log.disabled {
+            self.history_log.preserved = Some(self.list.history.clone());
+        }
         self.saved_collections = v["collections"]
             .as_array()
             .into_iter()
@@ -408,6 +453,7 @@ impl State {
             .take(MAX_SAVED_COLLECTIONS)
             .filter_map(CollectionRef::from_json)
             .collect();
+        self.audio.load(&v["audio"]);
         self.volume = v["volume"]
             .as_f64()
             .map_or(0.8, |n| n.clamp(0.0, 1.0) as f32);
@@ -483,13 +529,18 @@ impl State {
         let mut document = json!({
             "version": 2,
             "volume": self.volume,
+            "audio":self.audio.document(),
             "ui_zoom": self.ui_zoom,
             "autoplay": self.autoplay,
             "update_mode":self.updates.mode,"preview_channel":self.updates.preview,
-            "cloud":self.cloud.metadata,"sync_history":self.cloud.history,
+            "history_disabled":self.history_log.disabled,"discord":self.presence.enabled,
+        "cloud":self.cloud.metadata,"sync_history":self.cloud.history,
+            "personal_backup":self.cloud.personal,"manual_backup":self.cloud.manual,
             "recent_searches": self.recent_searches,
             "listening":self.taste.stats,"hidden":self.taste.hidden,
         });
+        self.lyrics.save_preferences(&mut document);
+        document["downloads"] = self.downloads.save();
         document["search_matches"] =
             Value::Array(self.taste.hits.iter().filter_map(to_json).collect());
         document["home_albums"] = Value::Array(
@@ -505,7 +556,15 @@ impl State {
                 .collect(),
         );
         document["likes"] = Value::Array(self.likes.iter().filter_map(to_json).collect());
-        document["history"] = Value::Array(self.list.history.iter().filter_map(to_json).collect());
+        document["history"] = Value::Array(
+            self.history_log
+                .preserved
+                .as_ref()
+                .unwrap_or(&self.list.history)
+                .iter()
+                .filter_map(to_json)
+                .collect(),
+        );
         document["collections"] = Value::Array(
             self.saved_collections
                 .iter()
@@ -600,6 +659,9 @@ impl State {
     fn checkpoint(&mut self) -> crate::Result<()> {
         self.last_checkpoint = Instant::now();
         self.checkpoint_pending = false;
+        if self.sessions.following() {
+            return Ok(());
+        }
         let Some(path) = self.session_path() else {
             return Ok(());
         };
@@ -692,16 +754,23 @@ impl State {
         {
             self.autoplay_seen.insert(item.entry.clone());
         }
-        self.playback = Some(if self.resume_ms > 0 {
-            GuiPlayback::start_at(self.list.clone(), self.volume, self.fixture, self.resume_ms)
-        } else {
-            GuiPlayback::start(self.list.clone(), self.volume, self.fixture)
-        });
+        self.playback = Some(GuiPlayback::start_configured(
+            self.list.clone(),
+            self.volume,
+            self.fixture,
+            self.resume_ms,
+            self.audio.profile,
+            self.audio.output.clone(),
+        ));
         self.snapshot = None;
         self.seek_pending = None;
     }
 
-    fn play_item(&mut self, item: Item) {
+    fn play_item(&mut self, mut item: Item) {
+        self.downloads.local(&mut item);
+        if self.downloads.offline && !matches!(item.entry, Entry::File(_)) {
+            return;
+        }
         if self.playback.as_ref().is_some_and(|p| {
             matches!(
                 p.snapshot().phase,
@@ -730,7 +799,10 @@ impl State {
     }
 
     fn command(&mut self, command: PlaybackCommand) {
-        if command == PlaybackCommand::Next {
+        if command == PlaybackCommand::Next && self.sessions.next() {
+            return;
+        }
+        if command == PlaybackCommand::Next && !self.history_log.disabled {
             self.taste.observe(
                 self.list.current.as_ref(),
                 self.position_ms(),
@@ -739,6 +811,7 @@ impl State {
             );
         }
         if matches!(command, PlaybackCommand::Next | PlaybackCommand::Previous) {
+            self.history_log.finish("skip");
             self.resume_ms = 0;
             self.snapshot = None;
             self.seek_pending = None;
@@ -757,6 +830,9 @@ impl State {
     }
 
     fn toggle_play(&mut self) {
+        if self.sessions.toggle() {
+            return;
+        }
         if self.playback.as_ref().is_some_and(|p| {
             matches!(
                 p.snapshot().phase,
@@ -780,6 +856,10 @@ impl State {
     }
 
     fn seek_to(&mut self, target: u64) {
+        self.history_log.discontinuity();
+        if self.sessions.seek(target) {
+            return;
+        }
         self.checkpoint_pending = true;
         let target = self.duration().map_or(target, |d| target.min(d));
         if let Some(playback) = &self.playback {
@@ -806,6 +886,9 @@ impl State {
     }
 
     fn search(&mut self, ui: &Studio, query: String) {
+        if self.downloads.offline && ui.get_page() != 13 {
+            ui.set_page(13)
+        }
         let query: String = query.trim().chars().take(256).collect();
         self.dismiss_search(ui);
         if ui.get_page() == 13 {
@@ -889,7 +972,7 @@ impl State {
     }
 
     fn launch_search(&mut self) {
-        if self.search.is_some() {
+        if self.downloads.offline || self.search.is_some() {
             return;
         }
         let Some(query) = self.wanted_query.clone() else {
@@ -1010,6 +1093,10 @@ impl State {
     }
 
     fn request_remote(&mut self, mode: &str, value: &str) {
+        if self.downloads.offline {
+            self.detail_status = "Offline Mode is on".into();
+            return;
+        }
         self.remote_pending = Some((mode.to_owned(), value.to_owned()));
         self.launch_remote();
     }
@@ -1282,6 +1369,7 @@ impl State {
             self.notice(ui, "Liked-song limit reached");
             return;
         } else {
+            self.history_log.action(&item, "like");
             self.likes.insert(0, item);
         }
         if ui.get_page() == 4 {
@@ -1302,6 +1390,7 @@ impl State {
             self.notice(ui, "Already saved or playlist full");
             return;
         }
+        self.history_log.action(&item, "playlist_add");
         p.items.push(item);
         if let Some(g) = &mut self.detail
             && g.saved == Some(index)
@@ -1600,7 +1689,17 @@ impl State {
         })
     }
 
-    fn play_items(&mut self, ui: &Studio, items: Vec<Item>, shuffle: bool) {
+    fn play_items(&mut self, ui: &Studio, mut items: Vec<Item>, shuffle: bool) {
+        for item in &mut items {
+            self.downloads.local(item)
+        }
+        if self.downloads.offline {
+            items.retain(|i| matches!(i.entry, Entry::File(_)));
+            if items.is_empty() {
+                self.notice(ui, "No offline tracks available");
+                return;
+            }
+        }
         if items.is_empty() {
             return;
         }
@@ -1617,7 +1716,21 @@ impl State {
         }
     }
 
-    fn play_context(&mut self, ui: &Studio, items: Vec<Item>, index: usize, shuffle: bool) {
+    fn play_context(&mut self, ui: &Studio, mut items: Vec<Item>, mut index: usize, shuffle: bool) {
+        for item in &mut items {
+            self.downloads.local(item)
+        }
+        if self.downloads.offline && index < items.len() {
+            if !matches!(items[index].entry, Entry::File(_)) {
+                self.notice(ui, "This recording is not available offline");
+                return;
+            }
+            index = items[..index]
+                .iter()
+                .filter(|i| matches!(i.entry, Entry::File(_)))
+                .count();
+            items.retain(|i| matches!(i.entry, Entry::File(_)));
+        }
         if index >= items.len() {
             return;
         }
@@ -1640,6 +1753,14 @@ impl State {
     }
 
     fn select_visible(&mut self, ui: &Studio, item: Item) {
+        if self.downloads.offline {
+            let mut local = item.clone();
+            self.downloads.local(&mut local);
+            if !matches!(local.entry, Entry::File(_)) {
+                self.notice(ui, "This recording is not available offline");
+                return;
+            }
+        }
         let items = self.library_view(ui.get_page());
         if let Some(index) = items.iter().position(|i| i.entry == item.entry) {
             let shuffle = self.list.shuffle;
@@ -1784,7 +1905,13 @@ impl State {
             },
             |item| self.row(item, 256),
         );
+        ui.set_history_enabled(!self.history_log.disabled);
+        ui.set_discord_ready(presence::ready());
+        ui.set_share_discord(self.presence.enabled);
         ui.set_sync_history(self.cloud.history);
+        if ui.get_backup_open() {
+            self.refresh_backup(ui);
+        }
         ui.set_update_mode(i32::from(self.updates.mode));
         ui.set_preview_channel(self.updates.preview);
         ui.set_can_hide(matches!(
@@ -2246,6 +2373,7 @@ impl State {
     }
 
     fn poll(&mut self, ui: &Studio) {
+        self.poll_audio(ui);
         let mut dirty = false;
         if let Some(playback) = &self.playback {
             let snapshot = playback.snapshot();
@@ -2293,6 +2421,7 @@ impl State {
                 self.playback.take();
                 dirty = true;
                 if finished
+                    && !self.sessions.following()
                     && self.autoplay
                     && self.list.current.is_none()
                     && self.list.upcoming.is_empty()
@@ -2344,8 +2473,10 @@ impl State {
             }
             self.launch_search();
         }
-        self.poll_suggestions(ui);
-        if self.playback.is_some() {
+        if !self.downloads.offline {
+            self.poll_suggestions(ui);
+        }
+        if self.playback.is_some() && !self.history_log.disabled {
             self.taste.observe(
                 self.list.current.as_ref(),
                 self.position_ms(),
@@ -2353,14 +2484,22 @@ impl State {
                 false,
             );
         }
+        self.tick_history(ui);
+        self.tick_presence();
         self.tick_lyrics(ui);
-        self.poll_updates(ui);
+        self.poll_downloads(ui);
+        if !self.downloads.offline {
+            self.poll_updates(ui);
+        }
         self.poll_cloud(ui);
         self.poll_import(ui);
-        self.poll_albums(ui);
+        self.poll_sessions(ui);
+        if !self.downloads.offline {
+            self.poll_albums(ui);
+        }
         dirty |= self.poll_cover(ui);
         dirty |= self.poll_remote(ui);
-        if !self.fixture {
+        if !self.fixture && !self.downloads.offline {
             dirty |= self.artwork.poll();
         }
         if dirty || self.deferred_render {
@@ -2407,6 +2546,9 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
             });
         }};
     }
+    action!(on_session_action, |s, w, action| {
+        s.session_action(&w, action);
+    });
     action!(on_transfer, |s, w, action| {
         s.transfer(&w, action);
     });
@@ -2440,7 +2582,26 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
             }
         });
     }
+    {
+        let weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_audio_action(move |action, value| {
+            if let Some(w) = weak.upgrade() {
+                state.borrow_mut().audio_action(&w, action, value);
+            }
+        });
+    }
+    action!(on_download_action, |s, w, action, index| {
+        s.downloads_action(&w, action, index);
+    });
+    action!(on_insights, |s, w, n| {
+        s.insights_action(&w, n);
+    });
     action!(on_preferences, |s, w, action| {
+        if s.downloads.offline && matches!(action, 0 | 1) && !s.updates.ready() {
+            w.set_update_status("Offline Mode is on".into());
+            return;
+        }
         if action >= 10 {
             s.cloud_action(&w, action);
             return;
@@ -2664,7 +2825,16 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
         }
     });
     action!(on_queue_track, |s, w, id| {
-        if let Some(item) = s.item(id) {
+        if let Some(mut item) = s.item(id) {
+            s.downloads.local(&mut item);
+            if s.downloads.offline && !matches!(item.entry, Entry::File(_)) {
+                s.notice(&w, "This recording is not available offline");
+                return;
+            }
+            if s.sessions.queue(&item) {
+                s.notice(&w, "Requested a song for the session");
+                return;
+            }
             let mut added = false;
             s.edit(false, |list| {
                 added = list.add(item);
@@ -2951,12 +3121,18 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
         } else if !source.is_empty() {
             match Entry::parse(source.into()) {
                 Ok(entry) => {
+                    let mut item = Item::from(entry);
+                    s.downloads.local(&mut item);
+                    if s.downloads.offline && !matches!(item.entry, Entry::File(_)) {
+                        s.notice(&w, "Offline Mode requires a local audio file");
+                        return;
+                    }
                     if play {
-                        s.play_item(entry.into());
+                        s.play_item(item);
                     } else {
                         let mut added = false;
                         s.edit(false, |l| {
-                            added = l.add(entry.into());
+                            added = l.add(item);
                             added
                         });
                         if !added {
@@ -3014,14 +3190,13 @@ fn setup(entries: Vec<Entry>, fixture: bool) -> crate::Result<(Studio, Rc<RefCel
     ui.set_update_status(concat!("Sondle ", env!("CARGO_PKG_VERSION")).into());
     ui.set_cloud_configured(true);
     ui.set_release_notes(updates::installed_notes().into());
-    ui.set_cloud_status(
-        "Optional backup · GitHub sign-in. Library metadata is visible to the sync operator."
-            .into(),
-    );
+    ui.set_cloud_status("Your library stays on this PC until you connect a backup.".into());
     ui.set_playing(false);
     ui.set_position(0.0);
     let state = Rc::new(RefCell::new(State::new(entries, fixture)));
+    state.borrow().refresh_audio(&ui);
     ui.set_volume(state.borrow().volume);
+    state.borrow().refresh_backup(&ui);
     ui.set_ui_zoom(state.borrow().ui_zoom);
     if state.borrow().library_blocked || state.borrow().session_blocked {
         state.borrow_mut().notice(
@@ -3064,6 +3239,12 @@ pub fn run(entries: Vec<Entry>) -> crate::Result<()> {
     ui.run()?;
     timer.stop();
     let mut s = save_on_exit.borrow_mut();
+    s.history_log.finish("interrupted");
+    if !s.fixture
+        && let Some(path) = s.library_path.clone()
+    {
+        s.history_log.flush(&path);
+    }
     if let Some(p) = &s.playback {
         let snapshot = p.snapshot();
         s.list = (*snapshot.list).clone();
@@ -3154,6 +3335,22 @@ pub fn snapshots(folder: OsString) -> crate::Result<()> {
             window.set_settings_open(true);
             save("Settings.png")?;
             window.set_settings_open(false);
+            window.set_audio_open(true);
+            window.invoke_audio_action(17, 6);
+            save("Audio.png")?;
+            window.set_audio_open(false);
+            window.set_downloads_open(true);
+            save("Downloads.png")?;
+            window.set_downloads_open(false);
+            window.set_sessions_open(true);
+            save("Sessions.png")?;
+            window.set_sessions_open(false);
+            window.set_backup_open(true);
+            save("Backup.png")?;
+            window.set_backup_open(false);
+            window.set_insights_open(true);
+            save("Activity.png")?;
+            window.set_insights_open(false);
             window.invoke_navigate(14);
             save("Updates.png")?;
             window.invoke_transfer(0);
