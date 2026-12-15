@@ -1,26 +1,26 @@
 ## Sondle for Windows 10 and 11 x64
 
-**[Download the Windows installer](https://github.com/anurag-05-cmd/sondle/releases/download/windows-0.1.0-preview.4/Sondle-Setup-x64.exe)** | [Portable ZIP](https://github.com/anurag-05-cmd/sondle/releases/download/windows-0.1.0-preview.4/Sondle-Portable-x64.zip)
+**[Download the Windows installer](https://github.com/anurag-05-cmd/sondle/releases/download/windows-0.1.0-preview.5/Sondle-Setup-x64.exe)** | [Portable ZIP](https://github.com/anurag-05-cmd/sondle/releases/download/windows-0.1.0-preview.5/Sondle-Portable-x64.zip)
 
 Close Sondle and run **Sondle-Setup-x64.exe** over your existing installation. Your local library and preferences stay in place. For a portable copy, extract the **entire ZIP**, including the **_internal** folder, into a new directory. Open **sondle.exe**. No separate Python or Rust installation is needed.
 
-### Playback
+### Search and playback
 
-The app tries a compatible direct AAC stream first. If no format is available before any audio arrives, Sondle can use the full QuickJS resolver. Verification and access denials stop the queue. The next queued song can be prepared earlier after a slow start.
-
-The Windows helper is now unpacked during installation. This uses about 18 MB more disk space and avoids unpacking it on each play. Actual startup time depends on the recording and connection.
+Songs that are missing from the music catalogue can now appear from YouTube video search. Try a title and artist together. For example, search for **Wishes by Talwiinder**. Matching recordings rank above covers. A temporary connection refusal or 502–504 response before playback can retry once. Sign-in requirements, rate limits and access restrictions still apply.
 
 ### Lyrics
 
-Open the wave icon and select **Look up**. Sondle requests a matching recording from LRCLIB. When the full list of singers yields no match, a YouTube song with a known album can be checked once under the lead singer. The title, album and duration checks still apply. For YouTube tracks without a match, the bundled yt-dlp checks for timed captions on the same video. Automatic captions are labelled and can be inaccurate. Some songs have neither source. Local .lrc files still work offline.
+Open the wave icon and choose **Look up**. Sondle checks LRCLIB first, then YouTube captions for a matching video if needed. Paired lines, including the bilingual format used on **Despacito**, now start with one text. Switch with **Show English** or **Show alternate** and **Show original**. **Find English** looks for an English caption track on the same recording. Availability depends on the provider. Local LRC files work offline.
+
+### Signed player updates
+
+Upgrade manually once from Preview 4 or earlier. Future compatible player updates appear under **Settings → Software updates**. Select **Check for updates**, then **Download update** and **Restart and install**. Choose automatic checks, automatic downloads or manual checks, and switch between prereleases and stable releases. The player verifies an Ed25519 signature and SHA-256 before replacing itself. Runtime changes still require a complete package.
 
 ### Verification and limits
 
-The installer and portable tests use controlled AAC streams with delayed startup, format fallback, queue transitions and verification refusal. They also test metadata extraction using the packaged yt-dlp. Live availability varies by provider. Use only recordings you have permission to play.
+The installer does not carry a Windows Authenticode signature. Windows may show a publisher warning. Keep security protections enabled. SHA256SUMS covers both packages and both updater assets. The standalone sondle.exe is for the updater and requires the rest of the package. Cloud accounts remain disabled.
 
-This preview is unsigned. Keep Windows security protections enabled. SHA256SUMS is available for download integrity. Cloud accounts and automatic updates remain disabled.
-
-[Windows checks](https://github.com/anurag-05-cmd/sondle/actions/runs/49508207958) | [Player source](https://github.com/anurag-05-cmd/sondle/tree/8a15c90562549a83429361f251d571b766b3e874bebe924e9e9dfcf3ac57e0f4)
+[Windows checks](https://github.com/anurag-05-cmd/sondle/actions/runs/49517833747) | [Player source](https://github.com/anurag-05-cmd/sondle/tree/4536fda9b8187d6f75697d31708a94a889fab3d690db38ef41f49860a2b282b6)
 
 ### Included tools and source
 
