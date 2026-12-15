@@ -494,6 +494,20 @@ mod tests {
         assert_eq!(&buf, b"abc");
         assert_eq!(reader.metrics().requests, 1);
         assert_eq!(reader.metrics().verified_blocks, 1);
+        assert_eq!(reader.metrics().received_bytes, 5);
+        let original = reader.identity.clone();
+        reader.renew_before_expiry(1, |_| {
+            Ok((
+                reqwest::Url::parse("https://example.invalid/stale").unwrap(),
+                1,
+            ))
+        });
+        assert_eq!(
+            reader.fetch().unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(reader.identity, original);
+        assert_eq!(reader.metrics().requests, 1);
     }
 
     #[test]

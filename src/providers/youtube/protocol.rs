@@ -1,5 +1,4 @@
 use super::{ProviderError, Result};
-use std::time::Duration;
 
 pub(super) fn check_status(status: u16) -> Result<()> {
     match status {

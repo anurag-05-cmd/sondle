@@ -1031,10 +1031,11 @@ impl Lookahead {
         {
             self.attempted = candidate.clone();
             #[cfg(feature = "lean-provider")]
-            if let result @ (Ok(true) | Err(_)) = media::native_enabled() {
-                if result.is_err() {
-                    return;
-                }
+            let Ok(native) = media::native_enabled() else {
+                return;
+            };
+            #[cfg(feature = "lean-provider")]
+            if native {
                 let stop = veloce::transport::Cancellation::default();
                 let worker = stop.clone();
                 let id = id.clone();

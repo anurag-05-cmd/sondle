@@ -285,12 +285,19 @@ pub(crate) fn native_enabled() -> crate::Result<bool> {
 }
 
 #[cfg(feature = "lean-provider")]
+static POOL: Mutex<Option<veloce::providers::youtube::LeanProvider>> = Mutex::new(None);
+
+#[cfg(all(feature = "lean-provider", studio_frontend))]
+pub(crate) fn cached_captions(id: &str) -> Option<Arc<serde_json::Value>> {
+    Some(POOL.try_lock().ok()?.as_ref()?.cached(id)?.captions.clone())
+}
+
+#[cfg(feature = "lean-provider")]
 pub(crate) fn recording(
     id: &str,
     stop: Cancellation,
 ) -> crate::Result<veloce::providers::youtube::Recording> {
     use veloce::providers::youtube::LeanProvider;
-    static POOL: Mutex<Option<LeanProvider>> = Mutex::new(None);
     let start = std::time::Instant::now();
     stop.check()?;
     if OFFLINE.load(Ordering::Acquire) {
@@ -298,10 +305,10 @@ pub(crate) fn recording(
     }
     let mut guard = POOL.lock().map_err(|_| "Native resolver unavailable")?;
     stop.check()?;
-    let provider = match guard.as_mut() {
-        Some(p) => p,
-        None => guard.insert(LeanProvider::new()?),
-    };
+    if guard.is_none() {
+        *guard = Some(LeanProvider::new()?);
+    }
+    let provider = guard.as_mut().ok_or("Native resolver unavailable")?;
     let (requests, bytes) = provider.metrics();
     let answer = provider.recording(id, stop);
     let (total, size) = provider.metrics();
@@ -318,7 +325,13 @@ fn native_open(id: &str, stop: Cancellation) -> crate::Result<Prepared> {
     let record = recording(id, stop.clone())?;
     let ticket = record.ticket;
     ticket.ensure_fresh()?;
-    let mut source = ResumableReader::open(&ticket.url, stop)?;
+    let mut source =
+        ResumableReader::open(&ticket.url, stop).map_err(|error| match error.kind() {
+            io::ErrorKind::PermissionDenied => veloce::providers::ProviderError::HttpForbidden,
+            io::ErrorKind::WouldBlock => veloce::providers::ProviderError::RateLimited,
+            io::ErrorKind::TimedOut => veloce::providers::ProviderError::TransientNetwork,
+            _ => veloce::providers::ProviderError::InvalidResponse,
+        })?;
     if let Some(expiry) = ticket.expires_at {
         let id = id.to_owned();
         let duration = record.song.duration_ms;

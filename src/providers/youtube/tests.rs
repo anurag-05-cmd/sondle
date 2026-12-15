@@ -266,3 +266,52 @@ fn fresh_hit_and_stale_ticket_rules() {
     provider.cache[0].recording.ticket.expires_at = Some(1);
     assert!(!provider.cache[0].fresh());
 }
+
+#[test]
+fn hundred_synthetic_recordings_bound_cache_and_keep_only_explicit_json3() {
+    let mut provider = LeanProvider::new().unwrap();
+    for i in 0..100 {
+        let id = format!("{i:011}");
+        let mut data = metadata(&id, &(1 + i * 600).to_string());
+        data["captions"] = json!({"playerCaptionsTracklistRenderer":{"captionTracks":[
+            {"languageCode":"bn","baseUrl":format!("https://www.youtube.com/api/timedtext?v={id}&lang=bn&fmt=json3")},
+            {"languageCode":"es","baseUrl":"https://www.youtube.com/api/timedtext?lang=es"}
+        ]}});
+        let item = parse_recording(&id, &data).unwrap();
+        assert_eq!(
+            item.captions["requested_subtitles"]
+                .as_object()
+                .unwrap()
+                .len(),
+            1
+        );
+        provider.remember(&item);
+        assert!(provider.cache.len() <= 4);
+        assert!(provider.cached(&id).is_some());
+    }
+    assert_eq!(provider.cache.len(), 4);
+    assert!(provider.cached("00000000000").is_none());
+    assert_eq!(provider.metrics(), (0, 0));
+}
+
+#[test]
+fn never_accept_expired_ambiguous_or_protected_media() {
+    let mut data = metadata("AAAAAAAAAAA", "180");
+    let first = data["streamingData"]["adaptiveFormats"][0].clone();
+    for url in [
+        "https://evil.googlevideo.com:8443/audio",
+        "https://r.googlevideo.com/audio?expire=bad",
+        "https://r.googlevideo.com/audio?expire=9&expire=10",
+        "https://r.googlevideo.com/audio#fragment",
+    ] {
+        data["streamingData"]["adaptiveFormats"] = json!([first]);
+        data["streamingData"]["adaptiveFormats"][0]["url"] = json!(url);
+        assert!(select_direct_audio(&data).is_err());
+    }
+    data["streamingData"]["adaptiveFormats"] = json!([first]);
+    data["streamingData"]["adaptiveFormats"][0]["drmFamilies"] = json!(["x"]);
+    assert!(matches!(
+        select_direct_audio(&data),
+        Err(ProviderError::ProtectedAudio)
+    ));
+}

@@ -77,7 +77,7 @@ impl Session {
                     .block_on(self.stop.run(async { Ok(response.await) }))
                     .map_err(|_| ProviderError::ResolverFailed)?
             },
-            std::thread::sleep,
+            || std::thread::sleep(Duration::from_millis(150)),
         )
     }
 

@@ -18,6 +18,8 @@ use std::{
 pub struct Recording {
     pub song: super::catalog::Song,
     pub ticket: StreamTicket,
+    // Selected by Studio's existing trusted-host, language and ID checks.
+    pub captions: std::sync::Arc<serde_json::Value>,
 }
 struct Cached {
     created: Instant,
@@ -61,8 +63,41 @@ fn parse_recording(id: &str, value: &serde_json::Value) -> Result<Recording> {
             .rev()
             .find_map(|v| super::catalog::artwork_url(v["url"].as_str()?))
     });
+    let mut tracks = serde_json::Map::new();
+    if let Some(rows) = value
+        .pointer("/captions/playerCaptionsTracklistRenderer/captionTracks")
+        .and_then(serde_json::Value::as_array)
+    {
+        for row in rows.iter().take(12) {
+            let Some(lang) = row["languageCode"].as_str().filter(|l| {
+                l.len() <= 20
+                    && !l.is_empty()
+                    && l.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+            }) else {
+                continue;
+            };
+            let Some(raw) = row["baseUrl"].as_str().filter(|s| s.len() <= MAX_URL) else {
+                continue;
+            };
+            // Never rewrite a signed URL or request translations.
+            if !reqwest::Url::parse(raw)
+                .is_ok_and(|u| u.query_pairs().any(|(k, v)| k == "fmt" && v == "json3"))
+            {
+                continue;
+            }
+            let key = if row["kind"] == "asr" {
+                format!("{lang}-orig")
+            } else {
+                lang.to_owned()
+            };
+            tracks.insert(key, json!({"ext":"json3","url":raw}));
+        }
+    }
     Ok(Recording {
         ticket,
+        captions: std::sync::Arc::new(
+            json!({"id":id,"duration":secs,"requested_subtitles":tracks}),
+        ),
         song: super::catalog::Song {
             id: id.to_owned(),
             title: field("title")?,
@@ -93,25 +128,13 @@ impl LeanProvider {
     pub fn metrics(&self) -> (u64, u64) {
         (self.session.requests, self.session.bytes)
     }
-    pub fn forget(&mut self, id: &str) {
-        self.cache.retain(|item| item.recording.song.id != id);
+    pub fn cached(&self, id: &str) -> Option<&Recording> {
+        self.cache
+            .iter()
+            .find(|v| v.recording.song.id == id && v.fresh())
+            .map(|v| &v.recording)
     }
-    pub fn recording(&mut self, id: &str, stop: Cancellation) -> Result<Recording> {
-        if !valid_id(id) {
-            return Err(ProviderError::InvalidInput);
-        }
-        stop.check().map_err(|_| ProviderError::ResolverFailed)?;
-        self.cache.retain(Cached::fresh);
-        if let Some(hit) = self.cache.iter().find(|v| v.recording.song.id == id) {
-            return Ok(hit.recording.clone());
-        }
-        self.session.stop = stop;
-        let response = self.session.request("player", json!({"videoId":id}));
-        let previous = std::mem::take(&mut self.session.stop);
-        previous
-            .check()
-            .map_err(|_| ProviderError::ResolverFailed)?;
-        let recording = parse_recording(id, &response?)?;
+    fn remember(&mut self, recording: &Recording) {
         if recording.ticket.expires_at.is_some() {
             if self.cache.len() >= 4 {
                 self.cache.pop_front();
@@ -121,6 +144,24 @@ impl LeanProvider {
                 recording: recording.clone(),
             });
         }
+    }
+    pub fn recording(&mut self, id: &str, stop: Cancellation) -> Result<Recording> {
+        if !valid_id(id) {
+            return Err(ProviderError::InvalidInput);
+        }
+        stop.check().map_err(|_| ProviderError::ResolverFailed)?;
+        self.cache.retain(Cached::fresh);
+        if let Some(hit) = self.cached(id) {
+            return Ok(hit.clone());
+        }
+        self.session.stop = stop;
+        let response = self.session.request("player", json!({"videoId":id}));
+        let previous = std::mem::take(&mut self.session.stop);
+        previous
+            .check()
+            .map_err(|_| ProviderError::ResolverFailed)?;
+        let recording = parse_recording(id, &response?)?;
+        self.remember(&recording);
         Ok(recording)
     }
     /// Explicit songs-only catalog; does not resolve media or fall back to video search.
