@@ -1166,8 +1166,8 @@ export component Studio inherits Window {
                 if !root.backup-linked && root.account-name == "" && root.device-code == "": Rectangle {
                     x: 0px; y: 125px * Theme.ui-scale; width: parent.width; height: 166px * Theme.ui-scale;
                     Primary { x: 0px; y: 0px; width: 232px * Theme.ui-scale; label: "Choose folder"; glyph: @image-url("assets/playlist.svg"); clicked => { root.preferences(21); } }
-                    if root.cf-ready: Nav { x: 0px; y: 51px * Theme.ui-scale; width: parent.width; label: "Connect Cloudflare · Workers Free only"; glyph: @image-url("assets/forward.svg"); clicked => { root.preferences(20); } }
-                    Label { x: 0px; y: (root.cf-ready ? 102px : 51px) * Theme.ui-scale; width: parent.width; height: 61px * Theme.ui-scale; color: Theme.muted; wrap: word-wrap; text: root.cf-ready ? "Select only a Workers Free account. Sondle needs D1 write access and creates a personal database." : "Cloudflare sign-in awaits app registration. For multiple devices choose the same synced folder. The file is readable by anyone with folder access."; }
+                    if root.cf-ready: Nav { x: 0px; y: 51px * Theme.ui-scale; width: parent.width; label: "Connect Cloudflare · Private test"; glyph: @image-url("assets/forward.svg"); clicked => { root.preferences(20); } }
+                    Label { x: 0px; y: (root.cf-ready ? 102px : 51px) * Theme.ui-scale; width: parent.width; height: 61px * Theme.ui-scale; color: Theme.muted; wrap: word-wrap; text: root.cf-ready ? "Private testers only. Select one Workers Free account. D1 write permission covers all databases in it." : "Cloudflare sign-in awaits app registration. For multiple devices choose the same synced folder. The file is readable by anyone with folder access."; }
                 }
                 if root.backup-linked: Rectangle {
                     x: 0px; y: 125px * Theme.ui-scale; width: parent.width; height: 185px * Theme.ui-scale;

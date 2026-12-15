@@ -1,10 +1,13 @@
+#[cfg(not(studio_frontend))]
 use std::ffi::{c_char, c_int, c_void};
+#[cfg(not(studio_frontend))]
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::System::{
     ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX},
     Threading::{GetCurrentProcess, GetProcessHandleCount},
 };
 
+#[cfg(not(studio_frontend))]
 #[link(name = "winsqlite3", kind = "raw-dylib")]
 unsafe extern "C" {
     fn sqlite3_open(name: *const c_char, db: *mut *mut c_void) -> c_int;
@@ -18,6 +21,16 @@ unsafe extern "C" {
     fn sqlite3_close(db: *mut c_void) -> c_int;
 }
 
+// Probe the actual SQLite implementation linked by each binary.
+#[cfg(studio_frontend)]
+pub fn sqlite_probe() -> super::Result<()> {
+    let db = rusqlite::Connection::open_in_memory()?;
+    db.execute_batch("CREATE TABLE tracks(id INTEGER PRIMARY KEY); INSERT INTO tracks VALUES(1); SELECT id FROM tracks;")?;
+    println!("sqlite=ok");
+    Ok(())
+}
+
+#[cfg(not(studio_frontend))]
 pub fn sqlite_probe() -> super::Result<()> {
     let mut db = null_mut();
     // SAFETY: SQLite owns the local handle, both strings live through the calls.

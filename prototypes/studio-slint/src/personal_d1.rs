@@ -5,8 +5,15 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use reqwest::blocking::{Client, RequestBuilder};
 use sha2::{Digest, Sha256};
 use std::{io::Read, net::TcpListener, sync::atomic::AtomicBool};
-const CLIENT: Option<&str> = option_env!("SONDLE_CLOUDFLARE_CLIENT_ID");
-const SCOPES: Option<&str> = option_env!("SONDLE_CLOUDFLARE_SCOPES");
+// Private PKCE client. Users outside the registering account cannot consent yet.
+const CLIENT: Option<&str> = match option_env!("SONDLE_CLOUDFLARE_CLIENT_ID") {
+    Some(v) if !v.is_empty() => Some(v),
+    _ => Some("06edd3ecd1cbc964469b8a1d74bf78df"),
+};
+const SCOPES: Option<&str> = match option_env!("SONDLE_CLOUDFLARE_SCOPES") {
+    Some(v) if !v.is_empty() => Some(v),
+    _ => Some("account-settings.read d1.write offline_access"),
+};
 const REDIRECT: &str = "http://127.0.0.1:45831/callback";
 const API: &str = "https://api.cloudflare.com/client/v4/accounts";
 const NAME: &str = "sondle-personal-v1";
