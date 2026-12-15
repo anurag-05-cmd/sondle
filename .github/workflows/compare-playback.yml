@@ -1,0 +1,33 @@
+{
+  "name": "Compare Windows playback helpers",
+  "on": {
+    "push": {
+      "branches": [
+        "playback-checks"
+      ]
+    },
+    "workflow_dispatch": {}
+  },
+  "permissions": {
+    "contents": "read"
+  },
+  "jobs": {
+    "compare": {
+      "runs-on": "windows-2025",
+      "timeout-minutes": 6,
+      "steps": [
+        {
+          "name": "Check exact preview and upstream release digests",
+          "env": {
+            "GH_TOKEN": "${{ github.token }}"
+          },
+          "run": "$ErrorActionPreference='Stop'\ngh release download windows-0.1.0-preview.1 --repo anurag-05-cmd/sondle --pattern Sondle-Portable-x64.zip\nif ((Get-FileHash Sondle-Portable-x64.zip).Hash -ne '69dd7e830e45ab83cf79e6fef6dd267a7b16c309606109533296a7b091c8d57d') { throw 'Bad archive' }\nExpand-Archive Sondle-Portable-x64.zip -DestinationPath app\ngh release view --repo yt-dlp/yt-dlp --json tagName,assets --jq '.tagName, (.assets[]|select(.name==\"yt-dlp.exe\")|.digest)'\ngh release download 2026.12.12 --repo yt-dlp/yt-dlp --pattern yt-dlp.exe -O updated.exe\nif ((Get-FileHash updated.exe).Hash -ne '4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6') { throw 'Resolver mismatch' }"
+        },
+        {
+          "name": "Compare same authorized Blender Foundation CC BY test clip without credentials",
+          "run": "@'\nimport subprocess, os, pathlib, json\napp=pathlib.Path(\"app/sondle.exe\").resolve()\nfor resolver in (\"app/yt-dlp.exe\",\"updated.exe\"):\n env=dict(os.environ,SONDLE_YT_DLP=str(pathlib.Path(resolver).resolve()))\n p=subprocess.run([app,\"yt-profile\",\"wuRe9VnV1js\"],env=env,capture_output=True,text=True,timeout=125)\n print(resolver,p.returncode,flush=True)\n for line in (p.stdout+p.stderr).splitlines():\n  if line.startswith((\"resolver_failure=\",\"pipe_bytes_consumed=\",\"rate=\",\"youtube_full_track=\",\"sondle: \")) and '://' not in line: print(line[:480])\n'@ | python -"
+        }
+      ]
+    }
+  }
+}
