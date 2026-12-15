@@ -114,7 +114,24 @@ struct Group {
     remote: Option<CollectionRef>,
 }
 
+fn same_pick(a: &Item, b: &Item) -> bool {
+    a.entry == b.entry
+        || (!a.subtitle.is_empty()
+            && a.title.eq_ignore_ascii_case(&b.title)
+            && a.subtitle.eq_ignore_ascii_case(&b.subtitle))
+}
+
 impl Group {
+    fn badge(&self) -> &'static str {
+        match &self.remote {
+            Some(r) if r.is_artist() => "ARTIST",
+            Some(r) if r.album => "RELEASE",
+            Some(_) => "PLAYLIST",
+            None if self.saved.is_some() => "PLAYLIST",
+            None => "MIX",
+        }
+    }
+
     fn summary(&self) -> Self {
         Self {
             name: self.name.clone(),
@@ -1125,8 +1142,9 @@ impl State {
                             .collect();
                         self.known.truncate(MAX_KNOWN);
                         self.detail_status = format!(
-                            "{} available songs{}",
+                            "{} available song{}{}",
                             items.len(),
+                            if items.len() == 1 { "" } else { "s" },
                             if items.len() >= catalog::MAX_COLLECTION_TRACKS {
                                 " · collection safety limit reached"
                             } else {
@@ -1456,6 +1474,7 @@ impl State {
         };
         Collection {
             id,
+            badge: g.badge().into(),
             title: g.name.as_str().into(),
             subtitle: g.subtitle.as_str().into(),
             art: -1,
@@ -1532,7 +1551,11 @@ impl State {
             if let Some(g) = &self.detail {
                 ui.set_detail_name(g.name.as_str().into());
                 if let Some(r) = g.remote.clone() {
-                    self.detail_status = format!("{} available songs", g.items.len());
+                    self.detail_status = format!(
+                        "{} available song{}",
+                        g.items.len(),
+                        if g.items.len() == 1 { "" } else { "s" }
+                    );
                     if g.items.is_empty() {
                         self.request_remote(
                             if r.is_artist() {
@@ -1813,8 +1836,9 @@ impl State {
                 if picks.len() == 6 {
                     break;
                 }
-                if !picks.iter().any(|x| x.entry == i.entry)
-                    && !current_item.as_ref().is_some_and(|c| c.entry == i.entry)
+                if self.taste.allows(i)
+                    && !picks.iter().any(|x| same_pick(x, i))
+                    && !current_item.as_ref().is_some_and(|c| same_pick(c, i))
                 {
                     picks.push(i.clone());
                 }
@@ -1930,6 +1954,7 @@ impl State {
                 };
                 Collection {
                     id: i as i32,
+                    badge: g.badge().into(),
                     title: g.name.as_str().into(),
                     subtitle: g.subtitle.as_str().into(),
                     art: -1,
@@ -2017,7 +2042,7 @@ impl State {
                 .min(i32::MAX as u64) as i32,
         );
         ui.set_detail_kind(
-            if detail.as_ref().is_some_and(|g| g.saved.is_some()) {
+            if detail.is_some_and(|g| g.remote.is_none()) {
                 "PERSONAL MIX"
             } else if detail
                 .as_ref()
@@ -2030,7 +2055,7 @@ impl State {
                 .and_then(|g| g.remote.as_ref())
                 .is_some_and(|r| r.album)
             {
-                "ALBUM / LINER NOTES"
+                "RELEASE / LINER NOTES"
             } else {
                 "PUBLIC PLAYLIST"
             }
@@ -3610,6 +3635,16 @@ pub fn smoke(path: OsString) -> crate::Result<()> {
     assert_eq!(loaded.likes.len(), 1);
     assert_eq!(loaded.taste.hits.len(), 1);
     assert!(loaded.taste.album_due.is_none());
+    let mut original = loaded.likes[0].clone();
+    original.subtitle = "Example".into();
+    let mut alternate = original.clone();
+    alternate.entry = Entry::External("abcDEF12345".into());
+    assert!(same_pick(&original, &alternate));
+    alternate.title.push_str(" (Live)");
+    assert!(!same_pick(&original, &alternate));
+    for release in loaded.saved_collections.iter().filter(|r| r.album) {
+        assert_eq!(State::remote_group(release).badge(), "RELEASE");
+    }
     assert_eq!(loaded.saved_collections.len(), 2);
     assert_eq!(loaded.playlists[0].name, "Renamed fixture");
     assert_eq!(loaded.playlists[0].description, "Saved liner notes");

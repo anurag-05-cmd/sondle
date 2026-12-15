@@ -248,7 +248,7 @@ impl Import {
         let p = &self.lists[self.index];
         w.set_transfer_message(
             format!(
-                "{} of {}    ·    {} tracks\n{}",
+                "{} of {}    ·    Track count  {}\n{}",
                 self.index + 1,
                 self.lists.len(),
                 p.items.len(),
@@ -272,7 +272,7 @@ impl Import {
             self.finish(
                 w,
                 &format!(
-                    "Matched {} of {} tracks. {} unavailable or uncertain.",
+                    "Matched {} of {}. {} unavailable or uncertain.",
                     self.items.len(),
                     count,
                     count - self.items.len()
@@ -428,7 +428,7 @@ impl State {
                         )
                     } else {
                         job.items = rows;
-                        job.finish(w,&format!("{} available tracks. Private, repeated or inaccessible entries may be missing.",job.items.len()))
+                        job.finish(w,&format!("Found {}. Private, repeated or inaccessible tracks may be missing.",job.items.len()))
                     }
                 }
                 Ok(Loaded::One(found)) => job.accept(w, found),

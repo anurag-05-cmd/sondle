@@ -311,7 +311,7 @@ pub(super) fn shelf(s: &State) -> Vec<Group> {
                     && album_ids.insert(album.id.clone())
                 {
                     let mut group = State::remote_group(&album);
-                    group.subtitle = format!("Album · {}", album.artist);
+                    group.subtitle.clone_from(&album.artist);
                     groups.insert(1.min(groups.len()), group);
                     if album_ids.len() == 2 {
                         return groups;
