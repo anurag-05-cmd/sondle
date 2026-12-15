@@ -1,8 +1,20 @@
-# Veloce
+# Sondle
 
-Native Rust music player for Windows x64 with the Slint / Signal interface. See the [development roadmap](ROADMAP.md) and [live issue tracker](https://github.com/Xolo-Gamerz/Veloce/issues/5) for milestone status.
+A native Rust music player for Windows 10 and 11 (x64).
 
-**Download:** open a successful [Windows x64 build](https://github.com/Xolo-Gamerz/Veloce/actions/workflows/windows.yml) on `main` and download the unarchived `veloce.exe` artifact. This is the production Slint player, built from `prototypes/studio-slint/Cargo.toml` with `live,catalog`. The `core-test-binary` artifact is an internal legacy executable for engine regression tests, and `studio-native-preview` is a design fixture; neither is the app download. Version tags publish the tested Slint executable to [GitHub Releases](https://github.com/Xolo-Gamerz/Veloce/releases).
+**[Download Sondle for Windows (.exe)](https://github.com/anurag-05-cmd/sondle/releases/download/windows-0.1.0-preview.1/Sondle-Setup-x64.exe)** · 33.62 MB
+
+[Portable ZIP](https://github.com/anurag-05-cmd/sondle/releases/download/windows-0.1.0-preview.1/Sondle-Portable-x64.zip) · [Release notes and checksums](https://github.com/anurag-05-cmd/sondle/releases/tag/windows-0.1.0-preview.1) · [All releases](https://github.com/anurag-05-cmd/sondle/releases)
+
+Run **Sondle-Setup-x64.exe** to install the app for your Windows account. The installer includes yt-dlp and QuickJS. No GitHub account, Rust or Python installation is needed.
+
+**0.1.0 Preview 1** is unsigned. Windows may display a publisher warning. Keep security protections enabled. Cloud sync and automatic updates are disabled in this build.
+
+[Desktop source](https://github.com/anurag-05-cmd/sondle/tree/bcb509bf6cef332551021a23785171c17208650c3b7c8a96b08aa2beddca0164) · [Windows validation](https://github.com/anurag-05-cmd/sondle/blob/sondle-upgrades/docs/VALIDATION.md) · [How previews are published](docs/PREVIEW.md)
+
+## Developer notes
+
+Sondle is based on [Veloce](https://github.com/Xolo-Gamerz/Veloce). The following notes describe the upstream engine and development builds on this branch. The player source linked above matches the public preview.
 
 ```powershell
 .\veloce.exe play "C:\Music\example.m4a"
@@ -127,9 +139,9 @@ Resolver success alone is not audio success. The ignored test runs the full nati
 
 Search-play selects the explicit 1-based result (1–20); search results can change, so use a known video ID or link when identity matters. Links are reduced to validated video IDs before any subprocess starts; playlists are not expanded. The catalog HTTP client is dropped before resolving audio. The resolver reports its elapsed milliseconds and child job peak commit separately. Live playback requires a user-installed yt-dlp/QuickJS, authorized audio and an available Windows output device; a successful profile verifies decoded PCM, not audible speakers. The opt-in Windows live CI accepts the repository variable `VELOCE_AUTHORIZED_YOUTUBE_ID` for a recording you have permission to stream. It is independent of the release gates and never retries provider denial. Without this variable the live job is skipped, not passed.
 
-### Download the Windows build directly
+### Windows downloads
 
-The Windows x64 workflow uploads the production Slint `veloce.exe` as a single unarchived artifact (no ZIP extraction), after its native UI and playback checks. Download it from a successful run on `main` while signed in to GitHub. The separately archived `core-test-binary` is used only by engine integration tests; it is not the desktop app. Tagged releases depend on both the production UI workflow and core checks. Historical artifacts may still contain the old egui frontend.
+Use the [Sondle release page](https://github.com/anurag-05-cmd/sondle/releases) for public installers. Workflow artifacts such as `veloce.exe`, `core-test-binary` and `studio-native-preview` are intended for development and testing.
 
 ### Full-track acceptance and the 1 MiB provider denial
 
