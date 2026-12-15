@@ -2,7 +2,6 @@ use super::{Lookup, Timeline, client, read};
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use veloce::providers::external::caption_manifest;
 
 const MISSING: &str = "No matching lyrics or captions";
 const OFFLINE: &str = "Captions unavailable. Try again later.";
@@ -125,20 +124,7 @@ fn parse(json: &str, ms: u64) -> Option<Timeline> {
 }
 
 pub(super) fn lookup(id: &str, ms: u64, cancelled: &AtomicBool, english: bool) -> Lookup {
-    let reference = || -> Result<std::sync::Arc<Value>, &'static str> {
-        let manifest = caption_manifest(id, cancelled).map_err(|_| OFFLINE)?;
-        serde_json::from_slice(&manifest)
-            .map(std::sync::Arc::new)
-            .map_err(|_| MISSING)
-    };
-    #[cfg(feature = "lean-provider")]
-    let metadata = if crate::media::native_enabled().map_err(|_| OFFLINE)? {
-        crate::media::cached_captions(id).ok_or(MISSING)?
-    } else {
-        reference()?
-    };
-    #[cfg(not(feature = "lean-provider"))]
-    let metadata = reference()?;
+    let metadata = crate::media::cached_captions(id).ok_or(MISSING)?;
     let (url, auto) = if english {
         select_track(&metadata, id, ms, true).ok_or("No English captions for this recording")?
     } else {

@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::io::{self, Read};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
-use veloce::providers::{ProviderError, external::RecoveringAudio};
+use veloce::providers::ProviderError;
 
 #[path = "seek_cache.rs"]
 mod seek_cache;
@@ -534,23 +534,16 @@ fn run_track_with(
     mut lookahead: Option<(&Mutex<LiveQueue>, &mut Lookahead)>,
 ) -> crate::Result<Option<(Decoded, media::Finished)>> {
     let started = Instant::now();
-    let prefetched = lookahead
-        .as_mut()
-        .and_then(|(_, next)| next.take_for(entry));
-    let prepared = match prefetched {
-        Some(pipe) => media::prepare_recovered(pipe, |cancel| control.attach_cancel(cancel)),
-        None => media::open(entry, control.gui, |cancel| control.attach_cancel(cancel))?,
-    };
+    if let Some((_, next)) = lookahead.as_mut() {
+        **next = Lookahead::default();
+    }
+    let prepared = media::open(entry, |cancel| control.attach_cancel(cancel))?;
     let media::Prepared {
         reader,
         byte_len,
         hint,
         mut completion,
     } = prepared;
-    let transfer = match &completion {
-        media::Completion::Recovered(pipe) => Some(pipe.reader()),
-        _ => None,
-    };
     let may_prefetch = matches!(entry, Entry::External(_) | Entry::File(_));
     if control.gui {
         eprintln!("audio_source_open_ms={}", started.elapsed().as_millis());
@@ -566,24 +559,16 @@ fn run_track_with(
             if (control.gui || control.structured) && !reported {
                 reported = true;
                 eprintln!("audio_track_first_pcm_ms={}", started.elapsed().as_millis());
-                if let Some(ms) = transfer.as_ref().and_then(|reader| reader.first_byte_ms()) {
-                    eprintln!("audio_resolver_first_byte_ms={ms}");
-                    if let Some((_, next)) = lookahead.as_mut() {
-                        next.lead_ms = (ms.min(40_000) as u64 + 5000).max(15_000);
-                    }
-                }
             }
             if let Some((queue, next)) = lookahead.as_mut() {
-                let transfer_done =
-                    may_prefetch && transfer.as_ref().is_none_or(|reader| reader.producer_eof());
-                next.update(queue, entry, position, duration, transfer_done);
+                next.update(queue, entry, position, duration, may_prefetch);
             }
         },
     );
     if control.action() != Action::Run {
         return Ok(None);
     }
-    let finished = completion.finish(matches!(&decoded, Ok(Some(_))))?;
+    let finished = completion.finish()?;
     let Some(decoded) = decoded? else {
         return Ok(None);
     };
@@ -722,14 +707,12 @@ pub struct PlaybackSnapshot {
     pub duration_ms: Option<u64>,
     pub phase: PlaybackPhase,
     pub skipped: u64,
-    pub prefetch_hits: usize,
 }
 
 struct LiveQueue {
     list: Arc<Playlist>,
     accepting: bool,
     skipped: u64,
-    prefetch_hits: usize,
 }
 
 pub struct GuiPlayback {
@@ -775,7 +758,6 @@ impl GuiPlayback {
             list: Arc::new(list),
             accepting: true,
             skipped: 0,
-            prefetch_hits: 0,
         }));
         let control = Arc::new(Control {
             gui: true,
@@ -909,7 +891,6 @@ impl GuiPlayback {
             duration_ms: state.duration_ms,
             phase,
             skipped: queue.skipped,
-            prefetch_hits: queue.prefetch_hits,
         }
     }
 }
@@ -923,25 +904,18 @@ impl Drop for GuiPlayback {
     }
 }
 
-// A single speculative source. No second resolver is launched until the
-// current transfer has reached verified EOF and released SINGLE_FLIGHT.
+// One cancellable metadata request. Never fetch speculative media.
 #[derive(Default)]
 struct Lookahead {
-    lead_ms: u64,
-    next: Option<(Entry, RecoveringAudio)>,
-    #[cfg(feature = "lean-provider")]
     native: Option<Speculation>,
     attempted: Option<Entry>,
     checked: Option<Instant>,
-    hits: usize,
 }
 
-#[cfg(feature = "lean-provider")]
 struct Speculation(
     veloce::transport::Cancellation,
     Option<std::thread::JoinHandle<()>>,
 );
-#[cfg(feature = "lean-provider")]
 impl Drop for Speculation {
     fn drop(&mut self) {
         self.0.cancel();
@@ -951,27 +925,6 @@ impl Drop for Speculation {
     }
 }
 impl Lookahead {
-    fn take_for(&mut self, entry: &Entry) -> Option<RecoveringAudio> {
-        #[cfg(feature = "lean-provider")]
-        {
-            self.native = None;
-        }
-        self.attempted = None;
-        self.checked = None;
-        match self.next.take() {
-            Some((saved, pipe)) if &saved == entry => {
-                self.hits += 1;
-                eprintln!(
-                    "audio_prefetch_hit buffered_bytes={} complete={}",
-                    pipe.reader().queued_bytes(),
-                    pipe.reader().producer_eof()
-                );
-                Some(pipe)
-            }
-            _ => None,
-        }
-    }
-
     fn update(
         &mut self,
         queue: &Mutex<LiveQueue>,
@@ -1012,46 +965,27 @@ impl Lookahead {
         };
         if self.attempted != candidate {
             // Drop/reap a stale job before replacing it. No queue lock held.
-            self.next = None;
-            #[cfg(feature = "lean-provider")]
-            {
-                self.native = None;
-            }
+            self.native = None;
             self.attempted = None;
         }
-        if !transfer_done
-            || duration
-                .is_some_and(|total| total.saturating_sub(position) > self.lead_ms.max(15_000))
-        {
+        if !transfer_done || duration.is_some_and(|total| total.saturating_sub(position) > 15_000) {
             return;
         }
         if let Some(Entry::External(id)) = candidate.as_ref()
             && self.attempted.is_none()
             && !media::OFFLINE.load(std::sync::atomic::Ordering::Acquire)
         {
-            self.attempted = candidate.clone();
-            #[cfg(feature = "lean-provider")]
-            let Ok(native) = media::native_enabled() else {
-                return;
-            };
-            #[cfg(feature = "lean-provider")]
-            if native {
-                let stop = veloce::transport::Cancellation::default();
-                let worker = stop.clone();
-                let id = id.clone();
-                if let Ok(handle) = std::thread::Builder::new()
-                    .name("native-prefetch".into())
-                    .spawn(move || {
-                        let _ = media::recording(&id, worker);
-                    })
-                {
-                    self.native = Some(Speculation(stop, Some(handle)))
-                }
-                return;
-            }
-            if let Ok(pipe) = RecoveringAudio::open_for_engine(id) {
-                self.next = candidate.map(|entry| (entry, pipe));
-                eprintln!("audio_prefetch_start");
+            self.attempted = Some(Entry::External(id.clone()));
+            let stop = veloce::transport::Cancellation::default();
+            let worker = stop.clone();
+            let id = id.clone();
+            if let Ok(handle) = std::thread::Builder::new()
+                .name("native-prefetch".into())
+                .spawn(move || {
+                    let _ = media::recording(&id, worker);
+                })
+            {
+                self.native = Some(Speculation(stop, Some(handle)))
             }
         }
     }
@@ -1135,7 +1069,6 @@ fn run_gui_queue(
         };
         let result = run_track_with(control, &entry, device, Some((queue, &mut lookahead)));
         let mut q = queue.lock().unwrap();
-        q.prefetch_hits = lookahead.hits;
         match control.end() {
             Action::Quit => break,
             Action::Skip => {} // The explicit command already selected the next item.
@@ -1168,57 +1101,6 @@ fn run_gui_queue(
         }
     }
     Ok(())
-}
-
-/// Test the exact GUI queue (with a fake resolver in CI), without a physical device.
-pub fn prefetch_smoke(entries: Vec<Entry>) -> crate::Result<()> {
-    if !(2..=3).contains(&entries.len()) {
-        return Err("prefetch probe requires two or three external fixtures".into());
-    }
-    let removed = (entries.len() == 3).then(|| entries[1].clone());
-    let last = entries.last().unwrap().clone();
-    let mut removed_once = false;
-    let playback = GuiPlayback::start(Playlist::from_entries(entries), 0.5, true);
-    let started = Instant::now();
-    loop {
-        let snapshot = playback.snapshot();
-        if let Some(entry) = &removed
-            && !removed_once
-            && snapshot.decoded_ms >= 750
-        {
-            playback.edit(false, |list| list.remove(entry));
-            removed_once = true;
-        }
-        match snapshot.phase {
-            PlaybackPhase::Finished => {
-                if snapshot.prefetch_hits != 1
-                    || snapshot.skipped != 0
-                    || snapshot
-                        .list
-                        .history
-                        .front()
-                        .is_none_or(|i| i.entry != last)
-                    || removed.as_ref().is_some_and(|entry| {
-                        snapshot.list.history.iter().any(|i| &i.entry == entry)
-                    })
-                {
-                    return Err("prefetch was not promoted exactly once".into());
-                }
-                println!(
-                    "gui_prefetch=PASS hits={} elapsed_ms={} removed={removed_once}",
-                    snapshot.prefetch_hits,
-                    started.elapsed().as_millis()
-                );
-                return Ok(());
-            }
-            PlaybackPhase::Failed(reason) => return Err(reason.into()),
-            _ => {}
-        }
-        if started.elapsed() > Duration::from_secs(45) {
-            return Err("prefetch fixture timed out".into());
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
 }
 
 /// Deterministic fragmented MP4 seek probe. No sound device or network.

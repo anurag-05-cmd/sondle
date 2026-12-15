@@ -7,7 +7,7 @@ use eframe::egui::{self, Align, Color32, Frame, Layout, RichText, Ui, vec2};
 mod art;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
-use veloce::providers::{MusicProvider, ProviderError, catalog::Song};
+use veloce::providers::{ProviderError, catalog::Song};
 
 // Studio design reference: logical pixels, no runtime HTML renderer.
 const BACK: Color32 = Color32::from_rgb(16, 17, 20);
@@ -447,9 +447,7 @@ impl Desktop {
                 ProviderError::UnsupportedCatalogVersion => {
                     "This build does not include the music catalog.".to_owned()
                 }
-                ProviderError::ResolverMissing => {
-                    "Search unavailable: yt-dlp.exe not found".to_owned()
-                }
+                ProviderError::ResolverMissing => "Cannot start the catalogue worker".to_owned(),
                 ProviderError::HttpForbidden
                 | ProviderError::HttpUnauthorized
                 | ProviderError::BotVerificationRequired
@@ -1423,8 +1421,7 @@ pub fn engine_smoke(entries: Vec<Entry>) -> crate::Result<()> {
     }
 }
 
-// Real engine + fake external subprocess contract: the first download remains
-// gated while metadata search must finish. Then append, skip and wrap.
+// Exercise the real queue and the catalogue fixture concurrently.
 pub fn live_queue_smoke(mut entries: Vec<Entry>) -> crate::Result<()> {
     if entries.len() != 2 {
         return Err("queue smoke expects two sources".into());
@@ -1453,8 +1450,7 @@ pub fn live_queue_smoke(mut entries: Vec<Entry>) -> crate::Result<()> {
         }
     };
     wait(&first)?;
-    let mut resolver = veloce::providers::external::YtDlpCliResolver::from_env();
-    let tracks = resolver.search("concurrent fixture")?;
+    let tracks = veloce::providers::external::search_music("concurrent fixture", true)?.songs;
     if tracks.len() != 1 || tracks[0].id != "AAAAAAAAAAA" {
         return Err("unexpected concurrent search result".into());
     }

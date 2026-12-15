@@ -6,7 +6,6 @@ use std::sync::{
     Arc, Mutex, OnceLock,
     atomic::{AtomicBool, Ordering},
 };
-use veloce::providers::external::{PipeAudio, PipeAudioReader, RecoveringAudio, YtDlpCliResolver};
 use veloce::transport::{Cancellation, ResumableReader};
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -53,30 +52,12 @@ impl Entry {
         match self {
             Self::File(_) => "file",
             Self::Http(_) => "http-range",
-            Self::External(_) => "external-pipe",
+            Self::External(_) => "innertube",
         }
     }
 }
 
-#[derive(Clone)]
-pub enum Cancel {
-    Token(Cancellation),
-    Pipe(PipeAudioReader),
-    Recovered(PipeAudioReader, Arc<AtomicBool>),
-}
-
-impl Cancel {
-    pub fn cancel(&self) {
-        match self {
-            Self::Token(token) => token.cancel(),
-            Self::Pipe(reader) | Self::Recovered(reader, _) => reader.cancel(),
-        }
-    }
-
-    pub fn recovering(&self) -> bool {
-        matches!(self, Self::Recovered(_, flag) if flag.load(Ordering::Acquire))
-    }
-}
+pub type Cancel = Cancellation;
 
 struct Local {
     file: std::fs::File,
@@ -125,9 +106,7 @@ pub struct Prepared {
 
 pub enum Completion {
     File(Arc<OnceLock<io::ErrorKind>>),
-    Http(Arc<Mutex<ResumableReader>>),
-    External(PipeAudio),
-    Recovered(RecoveringAudio),
+    Http(Arc<Mutex<ResumableReader>>, Option<f64>),
 }
 
 pub struct Finished {
@@ -136,19 +115,7 @@ pub struct Finished {
 }
 
 impl Completion {
-    pub fn finish(&mut self, decoder_ok: bool) -> crate::Result<Finished> {
-        // The decoder can wrap the originating I/O failure in a probe error.
-        // Preserve a timed-out read even when the producer is still running.
-        if !decoder_ok {
-            let timed_out = match self {
-                Self::Recovered(pipe) => pipe.reader().timed_out(),
-                Self::External(pipe) => pipe.reader().timed_out(),
-                _ => false,
-            };
-            if timed_out {
-                return Err(veloce::providers::ProviderError::MediaPipeIdleTimeout.into());
-            }
-        }
+    pub fn finish(&mut self) -> crate::Result<Finished> {
         let (duration, metrics) = match self {
             Self::File(failure) => {
                 if let Some(kind) = failure.get() {
@@ -156,45 +123,19 @@ impl Completion {
                 }
                 (None, serde_json::json!({}))
             }
-            Self::Http(reader) => {
+            Self::Http(reader, duration) => {
                 let reader = reader.lock().unwrap();
                 if let Some(kind) = reader.failure.get() {
                     return Err(io::Error::new(*kind, "resumable media read failed").into());
                 }
                 let m = reader.metrics();
                 (
-                    None,
+                    *duration,
                     serde_json::json!({
                         "requests": m.requests, "retries": m.retries,"received_bytes":m.received_bytes,
                         "verified_blocks": m.verified_blocks, "discarded_bytes": m.discarded_bytes,
                         "peak_block_bytes": m.peak_block_bytes,
                     }),
-                )
-            }
-            Self::Recovered(pipe) => {
-                if !decoder_ok && !pipe.reader().producer_eof() {
-                    return Ok(Finished {
-                        expected_duration: None,
-                        metrics: serde_json::json!({}),
-                    });
-                }
-                let (duration, peak) = pipe.finish()?;
-                (
-                    Some(duration),
-                    serde_json::json!({"resolver_peak_commit": peak, "prefix_recovery": true}),
-                )
-            }
-            Self::External(pipe) => {
-                if !decoder_ok && !pipe.reader().producer_eof() {
-                    return Ok(Finished {
-                        expected_duration: None,
-                        metrics: serde_json::json!({}),
-                    });
-                }
-                let (duration, peak) = pipe.finish()?;
-                (
-                    Some(duration),
-                    serde_json::json!({"resolver_peak_commit": peak}),
                 )
             }
         };
@@ -205,23 +146,12 @@ impl Completion {
     }
 }
 
-pub fn prepare_recovered(pipe: RecoveringAudio, attach: impl Fn(Cancel)) -> Prepared {
-    let reader = pipe.reader();
-    attach(Cancel::Recovered(reader.clone(), pipe.recovery_flag()));
-    Prepared {
-        reader: Box::new(reader),
-        byte_len: None,
-        hint: Some("m4a"),
-        completion: Completion::Recovered(pipe),
-    }
-}
-
-pub fn open(entry: &Entry, recover: bool, attach: impl Fn(Cancel)) -> crate::Result<Prepared> {
+pub fn open(entry: &Entry, attach: impl Fn(Cancel)) -> crate::Result<Prepared> {
     if !matches!(entry, Entry::File(_)) && OFFLINE.load(Ordering::Acquire) {
         return Err("Offline Mode requires a local audio file".into());
     }
     let token = Cancellation::default();
-    attach(Cancel::Token(token.clone()));
+    attach(token.clone());
     token.check()?;
     match entry {
         Entry::File(path) => {
@@ -250,49 +180,20 @@ pub fn open(entry: &Entry, recover: bool, attach: impl Fn(Cancel)) -> crate::Res
                 reader: Box::new(SharedRange(reader.clone())),
                 byte_len: Some(byte_len),
                 hint: None,
-                completion: Completion::Http(reader),
+                completion: Completion::Http(reader, None),
             })
         }
-        #[cfg(feature = "lean-provider")]
-        Entry::External(id) if native_enabled()? => native_open(id, token),
-        Entry::External(id) if recover => {
-            eprintln!("playback_provider=yt-dlp");
-            let pipe = RecoveringAudio::open_for_engine(id)?;
-            Ok(prepare_recovered(pipe, attach))
-        }
-        Entry::External(id) => {
-            eprintln!("playback_provider=yt-dlp");
-            let pipe = YtDlpCliResolver::from_env().stream_authorized_audio(id)?;
-            let reader = pipe.reader();
-            attach(Cancel::Pipe(reader.clone()));
-            Ok(Prepared {
-                reader: Box::new(reader),
-                byte_len: None,
-                hint: Some("m4a"),
-                completion: Completion::External(pipe),
-            })
-        }
+        Entry::External(id) => native_open(id, token),
     }
 }
 
-#[cfg(feature = "lean-provider")]
-pub(crate) fn native_enabled() -> crate::Result<bool> {
-    match std::env::var("SONDLE_RESOLVER").as_deref() {
-        Ok("innertube") => Ok(true),
-        Err(std::env::VarError::NotPresent) | Ok("yt-dlp") => Ok(false),
-        _ => Err("Expected SONDLE_RESOLVER=innertube or yt-dlp".into()),
-    }
-}
-
-#[cfg(feature = "lean-provider")]
 static POOL: Mutex<Option<veloce::providers::youtube::LeanProvider>> = Mutex::new(None);
 
-#[cfg(all(feature = "lean-provider", studio_frontend))]
+#[cfg(studio_frontend)]
 pub(crate) fn cached_captions(id: &str) -> Option<Arc<serde_json::Value>> {
     Some(POOL.try_lock().ok()?.as_ref()?.cached(id)?.captions.clone())
 }
 
-#[cfg(feature = "lean-provider")]
 pub(crate) fn recording(
     id: &str,
     stop: Cancellation,
@@ -319,7 +220,6 @@ pub(crate) fn recording(
     Ok(answer?)
 }
 
-#[cfg(feature = "lean-provider")]
 fn native_open(id: &str, stop: Cancellation) -> crate::Result<Prepared> {
     eprintln!("playback_provider=innertube");
     let record = recording(id, stop.clone())?;
@@ -357,6 +257,6 @@ fn native_open(id: &str, stop: Cancellation) -> crate::Result<Prepared> {
         reader: Box::new(SharedRange(reader.clone())),
         byte_len: Some(len),
         hint: Some("m4a"),
-        completion: Completion::Http(reader),
+        completion: Completion::Http(reader, record.song.duration_ms.map(|ms| ms as f64 / 1000.0)),
     })
 }

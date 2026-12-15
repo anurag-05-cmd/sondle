@@ -1,4 +1,4 @@
-"""Unified engine integration: real AAC, loopback HTTP faults, external fixture.
+"""Unified engine integration with real AAC and loopback HTTP faults.
 No public network, no physical endpoint required.
 """
 import hashlib
@@ -23,7 +23,7 @@ def events(output):
 
 
 def main():
-    binary, helper = (str(Path(p).resolve()) for p in sys.argv[1:3])
+    binary = str(Path(sys.argv[1]).resolve())
     aac = Path("tests/fixtures/tone.m4a").read_bytes()
     # The nonfragmented short tone is repeated as fragmented MP4 for actual AAC.
     # Make the first response fail during startup; a retry must deliver identical PCM.
@@ -86,34 +86,12 @@ def main():
                               capture_output=True, text=True, timeout=15)
         assert seek.returncode == 0 and "indexed_seek=PASS" in seek.stdout, seek
         print(seek.stdout.strip(), flush=True)
-        gate = root / "fixture.gate"
-        gate.touch()
-        env = dict(os.environ, VELOCE_YT_DLP=helper, VELOCE_TEST_PIPE_AAC=str(media),
-                   VELOCE_TEST_PIPE_DURATION=str(duration), VELOCE_TEST_PIPE_GATE=str(gate))
-        env.pop("VELOCE_PIPE_KIB", None)
-        env.pop("SONDLE_YT_DLP", None)
-        env.pop("SONDLE_QUICKJS", None)
-        env.pop("VELOCE_QUICKJS", None)
-        # Test real GUI queue lookahead using a deliberately slow fake resolver.
-        # Verify one launch per track, ready compressed data at promotion, and
-        # removal of a pending track while the current song is still playing.
-        for ids in [("SSSSSSSSSSS", "TTTTTTTTTTT"), ("SSSSSSSSSSS", "TTTTTTTTTTT", "UUUUUUUUUUU")]:
-            log = gate.with_suffix(".launches")
-            log.unlink(missing_ok=True)
-            result = subprocess.run([binary, "gui-prefetch-smoke", *("yt:" + id for id in ids)],
-                                    env=env, capture_output=True, text=True, timeout=35)
-            assert result.returncode == 0 and "gui_prefetch=PASS hits=1" in result.stdout, result
-            hit = re.search(r"audio_prefetch_hit buffered_bytes=(\d+) complete=true", result.stderr)
-            assert hit and int(hit.group(1)) == len(payload), result
-            assert log.read_text().splitlines() == list(ids), result
-            assert "disk_buffer\":true" in result.stdout, result
-            print(result.stdout.strip(), flush=True)
-        print("gui_prefetch_fixture=PASS ready_bytes=pass single_launch=pass stale_removal=pass", flush=True)
+        env = dict(os.environ,LOCALAPPDATA=temp,TEMP=temp,TMP=temp)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         base = f"http://127.0.0.1:{server.server_port}"
         try:
-            sources = [str(media), base + "/recover", "yt:AAAAAAAAAAA", str(media), base + "/clean"]
+            sources = [str(media), base + "/recover", base + "/clean", str(media), base + "/clean"]
             result = subprocess.run([binary, "engine-headless", *sources], env=env,
                                     stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=65)
             assert result.returncode == 0, result
@@ -125,7 +103,7 @@ def main():
             assert len({e["pcm_fingerprint"] for e in done}) == 1, done
             assert done[1]["transport"]["retries"] >= 1, done
             assert done[1]["transport"]["peak_block_bytes"] <= 65536
-            assert done[2]["duration_verified"]
+            assert done[2]["transport"]["verified_blocks"] > 0
             resources = [e["player"] for e in ev if e["event"] == "resources"]
             assert len(resources) == 5
             assert all(r["working_set_bytes"] > 0 and r["handles"] > 0 for r in resources)

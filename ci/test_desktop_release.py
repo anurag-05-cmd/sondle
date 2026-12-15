@@ -23,7 +23,7 @@ class DesktopReleaseTests(unittest.TestCase):
         return release.stage(self.input, release.ROOT / "LICENSE", self.output, verify)
 
     def test_only_selected_files_are_staged(self):
-        (self.root / "yt-dlp.exe").write_bytes(b"excluded")
+        (self.root / "unrelated.exe").write_bytes(b"excluded")
         result = self.stage(lambda app, _: self.assertEqual(app.read_bytes(), self.input.read_bytes()))
         self.assertEqual({p.name for p in result.iterdir()}, {"LICENSE", "SHA256SUMS", "sondle.exe"})
         self.assertEqual(

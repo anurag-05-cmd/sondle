@@ -77,9 +77,7 @@ fn playback_message(reason: &str) -> &str {
         "ProtectedAudio" => "This recording requires protected playback.",
         "ExpiredTicket" => "The audio link expired. Select the track again.",
         "LiveStreamOffline" => "This live stream is offline.",
-        "ResolverTimeout" | "ResolverTransferTimeout" | "MediaPipeIdleTimeout" => {
-            "Audio provider timed out"
-        }
+        "ResolverTimeout" => "Audio provider timed out",
         "HttpForbidden" => "YouTube denied access (403). Try another recording.",
         "HttpUnauthorized" => "YouTube needs authentication (401).",
         "BotVerificationRequired" => "YouTube requires verification",
@@ -90,11 +88,8 @@ fn playback_message(reason: &str) -> &str {
         "Network" => "Cannot reach the audio provider",
         "TransientNetwork" => "Provider temporarily unavailable. Try again shortly.",
         "RateLimited" => "Provider rate limit reached. Try later.",
-        "ResolverConnectionLost" => "Connection lost",
-        "ResolverTransferIncomplete" => "Audio transfer incomplete",
         "ResolverProcessControl" => "Windows could not start the audio helper",
         "ResolverFailed" | "InvalidResponse" => "Could not resolve this recording",
-        other if other.starts_with("ResolverExited(") => "Audio helper exited before playback",
         _ => reason,
     }
 }

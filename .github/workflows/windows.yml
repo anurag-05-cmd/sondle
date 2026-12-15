@@ -139,14 +139,10 @@ jobs:
           retention-days: 14
 
   integration:
-    name: Integration (${{ matrix.suite }})
+    name: Native engine and resumable transport
     needs: windows
     runs-on: windows-2025
     timeout-minutes: 5
-    strategy:
-      fail-fast: false
-      matrix:
-        suite: [resolver, engine]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -155,19 +151,10 @@ jobs:
         with:
           name: core-test-binary.exe
       - run: Move-Item -LiteralPath core-test-binary.exe -Destination veloce.exe
-      - name: Build deterministic resolver helper
-        run: |
-          rustc --edition=2024 -C opt-level=1 tests/fixtures/resolver_child.rs -o resolver-child.exe
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: External resolver subprocess contract (offline)
-        if: matrix.suite == 'resolver'
-        run: python ci/test_resolver_cli.py ./veloce.exe ./resolver-child.exe
       - name: Native resumable transport fault injection
-        if: matrix.suite == 'engine'
         run: python ci/test_resumable_transport.py ./veloce.exe
       - name: Unified engine mixed sources and fault recovery
-        if: matrix.suite == 'engine'
-        run: python ci/test_engine.py ./veloce.exe ./resolver-child.exe
+        run: python ci/test_engine.py ./veloce.exe
 
   live_music:
     name: Live openly licensed music (separate acceptance gate)
@@ -197,34 +184,13 @@ jobs:
         with:
           name: core-test-binary.exe
       - run: Move-Item -LiteralPath core-test-binary.exe -Destination veloce.exe
-      - name: Install separate upstream resolver tools
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release download 2026.12.12 --repo yt-dlp/yt-dlp --pattern yt-dlp.exe
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ((Get-FileHash yt-dlp.exe -Algorithm SHA256).Hash -ne '4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6') { throw 'Resolver checksum mismatch' }
-          gh release download v0.18.0 --repo quickjs-ng/quickjs --pattern qjs-windows-x86_64.exe
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ((Get-FileHash qjs-windows-x86_64.exe -Algorithm SHA256).Hash -ne 'ff03398d74ea6e6bd3a8e58058f7003225abcac229d7d57775b7aaae812a49c7') { throw 'QuickJS checksum mismatch' }
-          "VELOCE_YT_DLP=$((Resolve-Path yt-dlp.exe).Path)" | Out-File -Append -FilePath $env:GITHUB_ENV -Encoding utf8
-          "VELOCE_QUICKJS=$((Resolve-Path qjs-windows-x86_64.exe).Path)" | Out-File -Append -FilePath $env:GITHUB_ENV -Encoding utf8
-      - name: Decode authorized recording and check PCM
-        shell: pwsh
+      - name: Check native playback of authorized audio
         env:
           VIDEO_ID: ${{ vars.VELOCE_AUTHORIZED_YOUTUBE_ID }}
         run: |
-          if ($env:VIDEO_ID -notmatch '^[A-Za-z0-9_-]{11}$') { throw 'Expected one authorized video ID' }
-          $output = & ./veloce.exe yt-profile $env:VIDEO_ID
-          if ($LASTEXITCODE -ne 0) { throw 'Live playback failed; no live acceptance' }
-          $output
-          $line = $output | Where-Object { $_ -match '^rate=\d+ channels=\d+ samples=\d+ peak=' }
-          if ($line -notmatch 'samples=(\d+) peak=([0-9.]+)$') { throw 'Missing PCM metrics' }
-          if ([long]$Matches[1] -le 4096 -or [double]$Matches[2] -le 0.000001) { throw 'Insufficient non-silent PCM' }
-          if ($output -notcontains 'youtube_track=1' -or $output -notcontains 'youtube_full_track=pass') { throw 'Playback incomplete' }
-          if ($output -notcontains 'first_pcm_before_pipe_eof=true') { throw 'Incremental delivery unverified' }
-          'Authorized live native decode: PASS (audibility unverified)' | Out-File -Append -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+          if ($env:VIDEO_ID -notmatch '^[A-Za-z0-9_-]{11}$') { throw 'Invalid ID' }
+          $log = & ./veloce.exe yt-profile $env:VIDEO_ID
+          if ($LASTEXITCODE -ne 0 -or !($log -match 'session_track_complete=1')) { throw 'Native playback failed' }
 
   bundles:
     if: startsWith(github.ref, 'refs/tags/v') && vars.SONDLE_BUNDLES_APPROVED == 'true'

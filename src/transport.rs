@@ -67,9 +67,12 @@ pub fn with_media_slot<T>(
 }
 
 #[derive(Clone, Default)]
-pub struct Cancellation(Arc<AtomicBool>);
+pub struct Cancellation(Arc<AtomicBool>, Arc<AtomicBool>);
 
 impl Cancellation {
+    pub fn recovering(&self) -> bool {
+        self.1.load(Ordering::Acquire)
+    }
     pub fn cancel(&self) {
         self.0.store(true, Ordering::Release);
     }
@@ -256,6 +259,7 @@ impl ResumableReader {
             });
             match result {
                 Ok(()) => {
+                    self.cancel.1.store(false, Ordering::Release);
                     self.block_start = self.offset;
                     self.pending.set_position(0);
                     return Ok(());
@@ -265,6 +269,7 @@ impl ResumableReader {
                         && attempt < RETRIES_PER_BLOCK
                         && self.metrics.retries < TOTAL_RETRIES =>
                 {
+                    self.cancel.1.store(true, Ordering::Release);
                     self.metrics.retries += 1;
                     self.runtime.block_on(cancel.run(async {
                         tokio::time::sleep(Duration::from_millis(100)).await;

@@ -81,7 +81,7 @@ pub(super) fn valid_version(value: &str) -> bool {
 }
 
 pub(super) fn music_version(script: &str) -> Result<String> {
-    // Read the config object as JSON data without evaluating any JavaScript.
+    // Extract public config fields without evaluating any JavaScript.
     let music = script
         .split_once("\"INNERTUBE_CLIENT_NAME\"")
         .and_then(|(_, tail)| tail.trim_start().strip_prefix(':'))

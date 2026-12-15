@@ -3,7 +3,6 @@ pub mod catalog;
 pub mod direct;
 #[cfg(windows)]
 pub mod external;
-#[cfg(feature = "lean-provider")]
 pub mod youtube;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,22 +41,8 @@ pub enum ProviderError {
     ResolverMissing,
     ResolverTimeout,
     ResolverFailed,
-    InvalidBufferCapacity,
-    MediaPipeIdleTimeout,
-    MediaPipeReadFailed,
-    ResolverTransferTimeout,
-    ResolverTransferIncomplete,
-    ResolverConnectionLost,
-    ReplayPrefixMismatch,
-    ReplayPrefixIncomplete,
-    ReplayMetadataMismatch,
-    FaultInjectionNotReached,
-    FaultInjectionFailed,
-    ResolverExited(i32),
     ResolverOutputTooLarge,
     ResolverProcessControl,
-    UnsupportedHeaders,
-    MediaStagingFailed,
 }
 
 impl std::fmt::Display for ProviderError {
