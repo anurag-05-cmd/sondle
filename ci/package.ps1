@@ -37,4 +37,5 @@ foreach ($player in "$install\sondle.exe", 'Portable Sondle\sondle.exe') {
 Test-SondleSetup "$install\unins000.exe"
 if (Test-Path "$install\_internal") { throw "Resolver runtime left behind" }
 if (Test-Path "$install\sondle.exe") { throw "Uninstall incomplete" }
+Write-Output "Verified player $((Get-FileHash veloce.exe).Hash.ToLowerInvariant()) $((Get-Item veloce.exe).Length)"
 Get-Content dist/SHA256SUMS

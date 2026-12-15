@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import {generateKeyPairSync,verify} from "node:crypto";
-import {envelope} from "./sign-release.mjs";
+import {envelope,signDigest} from "./sign-release.mjs";
 const {publicKey,privateKey}=generateKeyPairSync("ed25519");
 const key=privateKey.export({format:"pem",type:"pkcs8"});
 const pin=Buffer.from(publicKey.export({format:"jwk"}).x,"base64url").toString("hex");
 const data=Buffer.from("test");
 const row=envelope(data,"1.0.0-rc.1",key,pin);
+assert.deepEqual(signDigest(row.sha256,row.size,row.version,key,pin),row);
+assert.throws(()=>signDigest(row.sha256,-1,row.version,key,pin));
+assert.throws(()=>signDigest("bad",row.size,row.version,key,pin));
 const body=Buffer.from(`sondle-windows-x64\n${row.version}\n${row.size}\n${row.sha256}\n`);
 const signature=Buffer.from(row.signature,"hex");
 assert.ok(verify(null,body,publicKey,signature));

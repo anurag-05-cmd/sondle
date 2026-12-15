@@ -17,13 +17,14 @@ use std::{
 const REPO: &str = "anurag-05-cmd/sondle";
 pub(super) const KEY: Option<&str> = match option_env!("SONDLE_UPDATE_KEY") {
     Some(k) if !k.is_empty() => Some(k),
-    _ => None,
+    _ => Some(include_str!("../publisher.hex")),
 };
 const MAX: u64 = 96 * 1024 * 1024;
 type Outcome<T> = Result<T, &'static str>;
 #[derive(Clone)]
 struct Release {
     version: Version,
+    windows_tag: bool,
     size: u64,
     digest: String,
     notes: String,
@@ -53,8 +54,32 @@ fn decode<const N: usize>(s: &str) -> Outcome<[u8; N]> {
     }
     Ok(bytes)
 }
-fn url(v: &Version, file: &str) -> String {
-    format!("https://github.com/{REPO}/releases/download/v{v}/{file}")
+fn url(v: &Version, windows: bool, file: &str) -> String {
+    let prefix = if windows { "windows-" } else { "v" };
+    format!("https://github.com/{REPO}/releases/download/{prefix}{v}/{file}")
+}
+fn channel_version(row: &Value, preview: bool, current: &Version) -> Option<(Version, bool)> {
+    let tag = row["tag_name"].as_str()?;
+    let windows = tag.starts_with("windows-");
+    let version = Version::parse(
+        tag.strip_prefix("windows-")
+            .or_else(|| tag.strip_prefix('v'))?,
+    )
+    .ok()?;
+    if !version.build.is_empty()
+        || version <= *current
+        || row["draft"] != false
+        || (windows && version.pre.is_empty())
+        || (!preview && (row["prerelease"] != false || !version.pre.is_empty()))
+    {
+        return None;
+    }
+    let assets = row["assets"].as_array()?;
+    let player = if windows { "sondle.exe" } else { "veloce.exe" };
+    ["sondle-update.json", player]
+        .iter()
+        .all(|name| assets.iter().any(|a| a["name"] == *name))
+        .then_some((version, windows))
 }
 fn json(url: &str, limit: u64) -> Outcome<Value> {
     let mut data = Vec::new();
@@ -73,30 +98,35 @@ fn json(url: &str, limit: u64) -> Outcome<Value> {
     serde_json::from_slice(&data).map_err(|_| "Invalid release data")
 }
 fn check(preview: bool) -> Outcome<Event> {
-    let key = VerifyingKey::from_bytes(&decode(KEY.ok_or("Publisher key not configured")?)?)
+    let key = VerifyingKey::from_bytes(&decode(KEY.ok_or("Publisher key not configured")?.trim())?)
         .map_err(|_| "Invalid publisher key")?;
     let rows = json(
         &format!("https://api.github.com/repos/{REPO}/releases?per_page=10"),
         512 * 1024,
     )?;
     let current = Version::parse(env!("CARGO_PKG_VERSION")).map_err(|_| "Invalid app version")?;
-    let Some((version, row)) = rows
+    let Some(((version, windows), row)) = rows
         .as_array()
         .ok_or("No release list")?
         .iter()
-        .filter_map(|r| {
-            let v = Version::parse(r["tag_name"].as_str()?.strip_prefix('v')?).ok()?;
-            (v > current
-                && v.build.is_empty()
-                && r["draft"] == false
-                && (preview || (r["prerelease"] == false && v.pre.is_empty())))
-            .then_some((v, r))
-        })
+        .filter_map(|r| channel_version(r, preview, &current).map(|info| (info, r)))
         .max_by(|a, b| a.0.cmp(&b.0))
     else {
         return Ok(Event::Current);
     };
-    let doc = json(&url(&version, "sondle-update.json"), 2048)?;
+    let doc = json(&url(&version, windows, "sondle-update.json"), 2048)?;
+    validate(&doc, &key, version, windows, row)
+}
+fn validate(
+    doc: &Value,
+    key: &VerifyingKey,
+    version: Version,
+    windows_tag: bool,
+    row: &Value,
+) -> Outcome<Event> {
+    if doc["version"] != version.to_string() {
+        return Err("Wrong release version");
+    }
     let size = doc["size"]
         .as_u64()
         .filter(|n| (1..=MAX).contains(n))
@@ -117,6 +147,7 @@ fn check(preview: bool) -> Outcome<Event> {
         .collect();
     Ok(Event::Available(Release {
         version,
+        windows_tag,
         size,
         digest: digest.into(),
         notes,
@@ -139,17 +170,29 @@ fn verify(path: &Path, r: &Release) -> Outcome<()> {
 }
 fn download(r: Release, progress: Arc<AtomicU64>) -> Outcome<Event> {
     let path = stage(&r)?;
-    let mut n = fs::metadata(&path).map_or(0, |m| m.len());
+    let mut n = match fs::symlink_metadata(&path) {
+        Ok(m) if m.is_file() => m.len(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+        _ => return Err("Unsafe partial download"),
+    };
     if n == r.size && verify(&path, &r).is_ok() {
         return Ok(Event::Ready(r));
     }
-    if n >= r.size {
+    if n >= r.size || (n == 0 && path.exists()) {
         fs::remove_file(&path).map_err(|_| "Cannot reset partial file")?;
         n = 0;
     }
     let mut request = client()
         .ok_or("Offline")?
-        .get(url(&r.version, "veloce.exe"))
+        .get(url(
+            &r.version,
+            r.windows_tag,
+            if r.windows_tag {
+                "sondle.exe"
+            } else {
+                "veloce.exe"
+            },
+        ))
         .timeout(Duration::from_secs(600));
     if n > 0 {
         request = request.header("Range", format!("bytes={n}-"));
@@ -199,7 +242,7 @@ impl Default for Updates {
     fn default() -> Self {
         Self {
             mode: 1,
-            preview: false,
+            preview: env!("CARGO_PKG_VERSION").contains('-'),
             checked: None,
             task: None,
             bytes: Arc::default(),
@@ -327,7 +370,9 @@ impl State {
         };
         u.task = None;
         match event {
-            Ok(Event::Current) => ui.set_update_status("Up to date".into()),
+            Ok(Event::Current) => {
+                ui.set_update_status(concat!("Up to date • ", env!("CARGO_PKG_VERSION")).into())
+            }
             Ok(Event::Available(r)) => {
                 ui.set_update_status(format!("Version {} available", r.version).into());
                 ui.set_release_notes(r.notes.as_str().into());
@@ -350,6 +395,47 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preview_channel_and_tamper_checks() {
+        use ed25519_dalek::{Signer, SigningKey};
+        let old = Version::parse("0.1.0-preview.5").unwrap();
+        let next = Version::parse("0.1.0-preview.10").unwrap();
+        let mut row = serde_json::json!({"tag_name":"windows-0.1.0-preview.10","draft":false,"prerelease":true,
+            "assets":[{"name":"sondle.exe"},{"name":"sondle-update.json"}]});
+        assert_eq!(
+            channel_version(&row, true, &old),
+            Some((next.clone(), true))
+        );
+        assert!(channel_version(&row, false, &old).is_none());
+        assert!(channel_version(&row, true, &next).is_none());
+        row["tag_name"] = "v0.1.0".into();
+        row["prerelease"] = false.into();
+        row["assets"][0]["name"] = "veloce.exe".into();
+        assert!(channel_version(&row, false, &old).is_some());
+        row["assets"][1] = Value::Null;
+        assert!(channel_version(&row, true, &old).is_none());
+        let signer = SigningKey::from_bytes(&[7; 32]);
+        let digest = "a".repeat(64);
+        let sig = signer.sign(format!("sondle-windows-x64\n{next}\n3\n{digest}\n").as_bytes());
+        use std::fmt::Write as _;
+        let mut signature = String::new();
+        for b in sig.to_bytes() {
+            write!(&mut signature, "{b:02x}").unwrap();
+        }
+        let doc = serde_json::json!({"version":next.to_string(),"size":3,"sha256":digest,"signature":signature});
+        let check = |d: &Value| validate(d, &signer.verifying_key(), next.clone(), true, &row);
+        assert!(matches!(check(&doc), Ok(Event::Available(_))));
+        for (field, bad) in [
+            ("size", 4.into()),
+            ("version", "1.0.0".into()),
+            ("sha256", "b".repeat(64).into()),
+            ("signature", "0".repeat(128).into()),
+        ] {
+            let mut tampered = doc.clone();
+            tampered[field] = bad;
+            assert!(check(&tampered).is_err());
+        }
+    }
     #[test]
     fn rollback_preserves_data_and_recovers_after_failed_launch() -> std::io::Result<()> {
         let dir = std::env::temp_dir().join(format!(
@@ -374,6 +460,7 @@ mod tests {
         fs::write(&part, b"new")?;
         let r = Release {
             version: Version::new(1, 0, 0),
+            windows_tag: false,
             size: 3,
             digest: format!("{:x}", Sha256::digest(b"new")),
             notes: String::new(),

@@ -9,6 +9,15 @@ const OFFLINE: &str = "Captions unavailable. Try again later.";
 
 // Never expose or persist the signed caption URL, including on request errors.
 fn select(manifest: &Value, id: &str, ms: u64) -> Option<(reqwest::Url, bool)> {
+    select_track(manifest, id, ms, false)
+}
+
+fn select_track(
+    manifest: &Value,
+    id: &str,
+    ms: u64,
+    english: bool,
+) -> Option<(reqwest::Url, bool)> {
     if manifest["id"].as_str()? != id {
         return None;
     }
@@ -64,6 +73,9 @@ fn select(manifest: &Value, id: &str, ms: u64) -> Option<(reqwest::Url, bool)> {
                 return None;
             }
             let lang = lang?;
+            if english && (auto || lang.split('-').next() != Some("en")) {
+                return None;
+            }
             let same = !language.is_empty() && lang.split('-').next() == language.split('-').next();
             // Prefer the recording language, then authored over automatic text.
             let rank = (!same, auto, lang != "en");
@@ -90,7 +102,12 @@ fn parse(json: &str, ms: u64) -> Option<Timeline> {
             .flat_map(str::chars)
             .take(512)
             .collect();
-        let cleaned = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let cleaned = text
+            .lines()
+            .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
         if cleaned.is_empty()
             || matches!(
                 cleaned.to_ascii_lowercase().as_str(),
@@ -107,10 +124,14 @@ fn parse(json: &str, ms: u64) -> Option<Timeline> {
     (!cues.is_empty()).then(|| Timeline::from_cues(cues, 0))
 }
 
-pub(super) fn lookup(id: &str, ms: u64, cancelled: &AtomicBool) -> Lookup {
+pub(super) fn lookup(id: &str, ms: u64, cancelled: &AtomicBool, english: bool) -> Lookup {
     let manifest = caption_manifest(id, cancelled).map_err(|_| OFFLINE)?;
     let metadata: Value = serde_json::from_slice(&manifest).map_err(|_| MISSING)?;
-    let (url, auto) = select(&metadata, id, ms).ok_or(MISSING)?;
+    let (url, auto) = if english {
+        select_track(&metadata, id, ms, true).ok_or("No English captions for this recording")?
+    } else {
+        select(&metadata, id, ms).ok_or(MISSING)?
+    };
     if cancelled.load(Ordering::Acquire) {
         return Err(OFFLINE);
     }
@@ -126,7 +147,9 @@ pub(super) fn lookup(id: &str, ms: u64, cancelled: &AtomicBool) -> Lookup {
     let timeline = parse(&read(response)?, ms).ok_or(MISSING)?;
     Ok((
         timeline,
-        if auto {
+        if english {
+            "English • YouTube captions"
+        } else if auto {
             "YouTube auto-captions"
         } else {
             "YouTube captions"
@@ -150,6 +173,10 @@ mod tests {
         let (found, auto) = select(&data, "aaaaaaaaaaa", 200000).unwrap();
         assert_eq!(found.as_str(), url);
         assert!(!auto);
+        let (en, _) = select_track(&data, "aaaaaaaaaaa", 200000, true).unwrap();
+        assert!(en.as_str().contains("lang=en"));
+        data["requested_subtitles"]["en"] = Value::Null;
+        assert!(select_track(&data, "aaaaaaaaaaa", 200000, true).is_none());
         assert!(select(&data, "bbbbbbbbbbb", 200000).is_none());
         assert!(select(&data, "aaaaaaaaaaa", 204000).is_none());
         data["requested_subtitles"]["hi"] = Value::Null;

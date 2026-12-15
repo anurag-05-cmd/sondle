@@ -3,16 +3,20 @@ import {readFileSync,writeFileSync} from "node:fs";
 import {pathToFileURL} from "node:url";
 
 export function envelope(bytes,version,pem,pin){
-  if(!/^\d+\.\d+\.\d+(-[a-zA-Z0-9.-]+)?$/.test(version)) throw Error("Invalid version");
+  return signDigest(createHash("sha256").update(bytes).digest("hex"),bytes.length,version,pem,pin);
+}
+
+export function signDigest(sha256,size,version,pem,pin){
+  if(!/^[0-9a-f]{64}$/.test(sha256) || !Number.isSafeInteger(size) || size<1 || size>96*1024*1024
+    || !/^\d+\.\d+\.\d+(-[a-zA-Z0-9.-]+)?$/.test(version)) throw Error("Invalid release metadata");
   const privateKey=createPrivateKey(pem);
   const pub=createPublicKey(privateKey);
   if(pub.asymmetricKeyType!=="ed25519" || Buffer.from(pub.export({format:"jwk"}).x,"base64url").toString("hex")!==pin)
     throw Error("Signing key mismatch");
-  const sha256=createHash("sha256").update(bytes).digest("hex");
-  const body=Buffer.from("sondle-windows-x64\n"+version+"\n"+bytes.length+"\n"+sha256+"\n");
+  const body=Buffer.from("sondle-windows-x64\n"+version+"\n"+size+"\n"+sha256+"\n");
   const signature=sign(null,body,privateKey);
   if(!verify(null,body,pub,signature)) throw Error("Invalid signature");
-  return {version,size:bytes.length,sha256,signature:signature.toString("hex")};
+  return {version,size,sha256,signature:signature.toString("hex")};
 }
 
 if(import.meta.url===pathToFileURL(process.argv[1]).href){

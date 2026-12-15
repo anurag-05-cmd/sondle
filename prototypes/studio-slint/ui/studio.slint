@@ -331,6 +331,7 @@ export component Studio inherits Window {
     in property <int> active-line: -1;
     in property <bool> timed;
     in property <int> lyric-offset;
+    in property <string> lyric-switch;
     in property <string> lyric-status: "Choose a song first";
     callback lyric-action(int);
     callback preferences(int);
@@ -783,6 +784,16 @@ export component Studio inherits Window {
         background: Theme.rail; border-width: 1px; border-color: Theme.line; clip: true;
         TouchArea {}
         Kicker { x: 18px; y: 12px; height: 20px; text: "LYRICS"; color: Theme.accent; }
+        if root.lyric-switch != "": Rectangle {
+            x: 84px; y: 8px; height: 26px; width: min(142px, parent.width - 175px);
+            border-radius: 5px; background: switch-hit.has-hover ? Theme.hover : Theme.panel;
+            accessible-role: button;
+            accessible-label: root.lyric-switch;
+            accessible-action-default => { root.lyric-action(-9); }
+            Label { width: parent.width; height: parent.height; horizontal-alignment: center;
+                font-size: 12px; text: root.lyric-switch; color: Theme.accent; }
+            switch-hit := TouchArea { mouse-cursor: pointer; clicked => { root.lyric-action(-9); } }
+        }
         Label { x: 18px; y: 34px; width: parent.width - 125px; height: 30px; text: root.current.title; font-weight: 700; }
         IconButton { x: parent.width - 88px; y: 18px; width: 38px; label: "Toggle full screen"; glyph: @image-url("assets/expand.svg"); clicked => { root.lyric-action(-2); } }
         IconButton { x: parent.width - 46px; y: 18px; width: 38px; label: "Close lyrics"; glyph: @image-url("assets/close.svg"); clicked => { root.lyric-action(-1); } }

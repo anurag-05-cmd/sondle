@@ -70,7 +70,7 @@ fn lookup(item: Item, album: String, duration: u64, cancelled: &AtomicBool) -> L
         lrclib(candidate, &album, duration)
     });
     with_captions(result, &item.entry, cancelled, |id| {
-        captions::lookup(id, duration, cancelled)
+        captions::lookup(id, duration, cancelled, false)
     })
 }
 
@@ -205,6 +205,10 @@ pub(super) struct Panel {
     entry: Option<Entry>,
     job: Option<(Entry, mpsc::Receiver<Lookup>)>,
     timeline: Timeline,
+    english: Option<Timeline>,
+    english_selected: bool,
+    request_english: bool,
+    original_source: &'static str,
     offset: i32,
     start: usize,
     manual: bool,
@@ -216,6 +220,22 @@ pub(super) struct Panel {
 impl Panel {
     fn publish(&mut self, ui: &Studio, now: u64) {
         let t = &self.timeline;
+        let switch = if self.english_selected || t.alternate {
+            "Show original"
+        } else if t.has_alternate() {
+            "Show alternate"
+        } else if self.english.is_some() {
+            "Show English"
+        } else if !t.lines.is_empty()
+            && matches!(self.entry, Some(Entry::External(_)))
+            && self.online
+            && !self.request_english
+        {
+            "Find English"
+        } else {
+            ""
+        };
+        ui.set_lyric_switch(switch.into());
         let active = t.active(now, self.offset);
         self.active = active;
         if !self.manual {
@@ -264,6 +284,7 @@ impl State {
                 ui.window().set_fullscreen(ui.get_wide_lyrics());
             }
             -3 if p.job.is_none() || p.cancelled.load(Ordering::Acquire) => {
+                p.request_english = false;
                 p.online = true;
                 p.due = true;
             }
@@ -278,6 +299,27 @@ impl State {
                 p.start = (p.start + 6).min(p.timeline.lines.len().saturating_sub(1));
             }
             -8 => p.manual = false,
+            -9 if p.job.is_none() => {
+                if let Some(other) = &mut p.english {
+                    std::mem::swap(&mut p.timeline, other);
+                    p.english_selected = !p.english_selected;
+                    ui.set_lyric_status(
+                        if p.english_selected {
+                            "English • YouTube captions"
+                        } else {
+                            p.original_source
+                        }
+                        .into(),
+                    );
+                } else if p.timeline.has_alternate() {
+                    p.timeline.toggle();
+                } else if matches!(p.entry, Some(Entry::External(_))) && p.online {
+                    p.request_english = true;
+                    p.due = true;
+                }
+                p.start = 0;
+                p.manual = false;
+            }
             i if i >= 0 => {
                 if let Some(time) = p.timeline.seek(i + p.start as i32, p.offset) {
                     p.manual = false;
@@ -307,6 +349,10 @@ impl State {
             p.cancelled.store(true, Ordering::Release);
             p.entry = current.map(|i| i.entry.clone());
             p.timeline = Timeline::default();
+            p.english = None;
+            p.english_selected = false;
+            p.request_english = false;
+            p.original_source = "";
             p.manual = false;
             p.offset = 0;
             p.due = true;
@@ -317,7 +363,12 @@ impl State {
         if let Some((entry, rx)) = &p.job {
             let result = match rx.try_recv() {
                 Ok(v) => v,
-                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Empty) => {
+                    if p.active != p.timeline.active(now, p.offset) {
+                        p.publish(ui, now);
+                    }
+                    return;
+                }
                 Err(_) => Err("Lyrics unavailable"),
             };
             if Some(entry) == p.entry.as_ref() && !p.due && !p.cancelled.load(Ordering::Acquire) {
@@ -325,12 +376,21 @@ impl State {
                     Ok((t, label)) if !t.lines.is_empty() => {
                         p.manual = false;
                         p.start = 0;
-                        p.timeline = t;
+                        if p.request_english {
+                            p.english = Some(std::mem::replace(&mut p.timeline, t));
+                            p.english_selected = true;
+                        } else {
+                            p.english = None;
+                            p.english_selected = false;
+                            p.original_source = label;
+                            p.timeline = t;
+                        }
                         ui.set_lyric_status(label.into());
                     }
                     Ok(_) => ui.set_lyric_status("No lyrics found".into()),
                     Err(message) => ui.set_lyric_status(message.into()),
                 }
+                p.request_english = false;
                 p.publish(ui, now);
             }
             p.job = None;
@@ -367,9 +427,21 @@ impl State {
             let ms = duration.or(item.duration_ms).unwrap_or_default();
             let (tx, rx) = mpsc::sync_channel(1);
             p.job = Some((item.entry.clone(), rx));
-            ui.set_lyric_status("Checking lyrics…".into());
+            let english = p.request_english;
+            ui.set_lyric_status(
+                if english {
+                    "Checking English captions…"
+                } else {
+                    "Checking lyrics…"
+                }
+                .into(),
+            );
             std::thread::spawn(move || {
-                let _ = tx.send(lookup(item, album, ms, &cancelled));
+                let _ = tx.send(if english && let Entry::External(id) = &item.entry {
+                    captions::lookup(id, ms, &cancelled, true)
+                } else {
+                    lookup(item, album, ms, &cancelled)
+                });
             });
         } else if p.active != p.timeline.active(now, p.offset) {
             p.publish(ui, now);

@@ -1,8 +1,10 @@
-// One track only. Preserve Unicode and group translations with equal timestamps.
+// One recording at a time. Keep the original and alternate on separate clocks.
 #[derive(Default)]
 pub struct Timeline {
     pub lines: Vec<(i64, String)>,
     pub synced: bool,
+    other: Vec<(i64, String)>,
+    pub alternate: bool,
     offset: i64,
 }
 
@@ -35,6 +37,8 @@ impl Timeline {
         let mut timed = Vec::new();
         let mut plain = Vec::new();
         let mut offset = 0;
+        let mut continuation = None;
+        let mut pairs = Vec::new();
         for line in input.trim_start_matches('\u{feff}').lines().take(4096) {
             let mut rest = line.trim();
             let mut times = Vec::new();
@@ -56,8 +60,12 @@ impl Timeline {
             }
             let text: String = rest.chars().take(512).collect();
             if times.is_empty() {
+                if let Some(time) = continuation.take() {
+                    pairs.push((time, text.clone()));
+                }
                 plain.push((0, text));
             } else {
+                continuation = times.last().copied();
                 for t in times {
                     timed.push((t, text.clone()));
                 }
@@ -67,33 +75,74 @@ impl Timeline {
             }
         }
         if timed.is_empty() {
-            return Self {
+            let mut sheet = Self {
                 lines: plain,
                 ..Self::default()
             };
+            sheet.split_inline();
+            return sheet;
+        }
+        // Some LRC files put untimed translations just below every timed cue.
+        if pairs.len() >= 2 && pairs.len() * 2 >= timed.len() {
+            timed.extend(pairs);
         }
         Self::from_cues(timed, offset)
     }
 
     pub fn from_cues(mut timed: Vec<(i64, String)>, offset: i64) -> Self {
         timed.sort_by_key(|r| r.0);
-        let mut lines: Vec<(i64, String)> = Vec::new();
-        for (time, text) in timed {
-            if let Some((last, previous)) = lines.last_mut()
-                && *last == time
-            {
-                if *previous != text && previous.len() < 1024 {
-                    previous.push_str("  /  ");
-                    previous.push_str(&text);
-                }
-            } else {
-                lines.push((time, text));
-            }
-        }
-        Self {
-            lines,
+        let mut sheet = Self {
             synced: true,
             offset,
+            ..Self::default()
+        };
+        for (time, text) in timed {
+            if let Some((last, previous)) = sheet.lines.last()
+                && *last == time
+            {
+                if *previous != text && sheet.other.last().is_none_or(|row| row.0 != time) {
+                    sheet.other.push((time, text));
+                }
+            } else {
+                sheet.lines.push((time, text));
+            }
+        }
+        if sheet.other.is_empty() {
+            sheet.split_inline();
+        }
+        sheet
+    }
+
+    fn split_inline(&mut self) {
+        // Require a recurring bilingual layout. Ignore isolated slashes,
+        // parenthetical ad-libs, artist names such as AC/DC and section tags.
+        fn pair(text: &str) -> Option<(&str, &str)> {
+            [" / ", " | ", " // ", "\n"]
+                .iter()
+                .find_map(|sep| text.split_once(sep))
+                .map(|(a, b)| (a.trim(), b.trim()))
+                .filter(|(a, b)| !a.is_empty() && !b.is_empty() && a != b)
+        }
+        let count = self.lines.iter().filter(|(_, s)| pair(s).is_some()).count();
+        if count < 2 || count * 3 < self.lines.len() {
+            return;
+        }
+        for (time, text) in &mut self.lines {
+            if let Some((first, second)) = pair(text) {
+                self.other.push((*time, second.to_owned()));
+                *text = first.to_owned();
+            }
+        }
+    }
+
+    pub fn has_alternate(&self) -> bool {
+        !self.other.is_empty()
+    }
+
+    pub fn toggle(&mut self) {
+        if self.has_alternate() {
+            std::mem::swap(&mut self.lines, &mut self.other);
+            self.alternate = !self.alternate;
         }
     }
 
@@ -130,16 +179,39 @@ mod tests {
     use super::*;
     #[test]
     fn seek_and_reverse() {
-        let t = Timeline::parse(
+        let mut t = Timeline::parse(
             "\u{feff}[00:02.5][00:05.12]আলো\n[00:01.008]नमस्ते\n[offset:+100]\n[00:02.500]light",
         );
-        assert_eq!(t.lines[1].1, "আলো  /  light");
+        assert_eq!(t.lines[1].1, "আলো");
+        t.toggle();
+        assert_eq!(t.lines, [(2500, String::from("light"))]);
+        assert_eq!(t.seek(0, -200), Some(2600));
+        t.toggle();
         assert_eq!(t.active(907, 0), -1);
         assert_eq!(t.active(908, 0), 0);
         assert_eq!(t.active(5020, 0), 2);
         assert_eq!(t.active(2400, 0), 1);
         assert_eq!(t.seek(1, -200), Some(2600));
         assert_eq!(t.seek(-1, 0), None);
+    }
+    #[test]
+    fn alternate_is_optional_and_can_have_a_different_length() {
+        for s in [
+            "Hola / Hello\nDía / Day",
+            "[00:01]Hola\nHello\n[00:02]Día\nDay",
+            "[00:01]Hola | Hello\n[00:02]Día | Day",
+        ] {
+            let mut t = Timeline::parse(s);
+            assert_eq!(t.lines[0].1, "Hola");
+            t.toggle();
+            assert_eq!(t.lines[1].1, "Day");
+            t.toggle();
+            assert_eq!(t.lines[1].1, "Día");
+        }
+        let mut t = Timeline::parse("[00:01]AC/DC (oh)\n[00:02]A / B\n[00:02]A / B");
+        t.toggle();
+        assert!(!t.alternate);
+        assert_eq!(t.lines[1].1, "A / B");
     }
     #[test]
     fn plain_and_malformed() {

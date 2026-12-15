@@ -368,7 +368,10 @@ impl State {
             .map(str::to_owned)
             .collect();
         self.updates.mode = v["update_mode"].as_u64().unwrap_or(1).min(2) as u8;
-        self.updates.preview = v["preview"].as_bool().unwrap_or(false);
+        // Earlier builds persisted a false placeholder even when controls were disabled.
+        self.updates.preview = v["preview_channel"]
+            .as_bool()
+            .unwrap_or(self.updates.preview);
         self.cloud.metadata = v["cloud"].clone();
         self.cloud.history = v["sync_history"].as_bool().unwrap_or(false);
         self.likes = read_items(&v["likes"], MAX_LIKES);
@@ -438,7 +441,7 @@ impl State {
             "volume": self.volume,
             "ui_zoom": self.ui_zoom,
             "autoplay": self.autoplay,
-            "update_mode":self.updates.mode,"preview":self.updates.preview,
+            "update_mode":self.updates.mode,"preview_channel":self.updates.preview,
             "cloud":self.cloud.metadata,"sync_history":self.cloud.history,
             "recent_searches": self.recent_searches,
             "listening":self.taste.stats,"hidden":self.taste.hidden,
@@ -2874,6 +2877,7 @@ fn setup(entries: Vec<Entry>, fixture: bool) -> crate::Result<(Studio, Rc<RefCel
     let ui = Studio::new()?;
     ui.set_live(true);
     ui.set_update_configured(updates::KEY.is_some());
+    ui.set_update_status(concat!("Sondle ", env!("CARGO_PKG_VERSION")).into());
     ui.set_cloud_configured(cloud::SERVICE.is_some_and(|s| s.starts_with("https://")));
     ui.set_playing(false);
     ui.set_position(0.0);
