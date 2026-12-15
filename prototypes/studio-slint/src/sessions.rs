@@ -787,6 +787,35 @@ impl State {
     }
 }
 
+// Loopback only. Never advertise fixture sessions on the user's network.
+pub(super) fn probe() -> Option<()> {
+    let code = create_code()?;
+    let a = Room::new(false, &code, "Sender").ok()?;
+    let b = Room::new(false, &code, "Receiver").ok()?;
+    let dest = SocketAddr::from((Ipv4Addr::LOCALHOST, b.socket.local_addr().ok()?.port()));
+    b.socket.set_nonblocking(false).ok()?;
+    b.socket
+        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+        .ok()?;
+    let mut buf = [0; 1401];
+    for n in 1..=8 {
+        let packet = Packet::Sync {
+            recipient: b.id,
+            version: n,
+            ack: n,
+            stamp: a.elapsed(),
+            board: Board::default(),
+        };
+        a.socket.send_to(&seal(&a.cipher, &packet)?, dest).ok()?;
+        let (size, src) = b.socket.recv_from(&mut buf).ok()?;
+        if !src.ip().is_loopback() || open(&b.cipher, &buf[..size])? != packet {
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(125));
+    }
+    Some(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

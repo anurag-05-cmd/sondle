@@ -379,6 +379,13 @@ export component Studio inherits Window {
     in property <string> session-queue;
     in property <string> session-status;
     callback session-action(int);
+    in-out property <bool> insights-open;
+    in-out property <bool> erase-confirm;
+    in property <bool> history-enabled: true;
+    in property <bool> share-discord;
+    in property <bool> discord-ready;
+    in property <string> insight-summary: "0 h 0 min   ·   0 tracks   ·   0 listening days";
+    callback insights(int);
     in-out property <bool> settings-open;
     in-out property <bool> audio-open;
     callback audio-action(int,int);
@@ -977,13 +984,6 @@ export component Studio inherits Window {
             }
         }
     }
-    in-out property <bool> insights-open;
-    in-out property <bool> erase-confirm;
-    in property <bool> history-enabled: true;
-    in property <bool> share-discord;
-    in property <bool> discord-ready;
-    in property <string> insight-summary: "0 h 0 min   ·   0 tracks   ·   0 listening days";
-    callback insights(int);
     if root.insights-open: Rectangle {
         x: 0px; y: 0px; width: parent.width; height: parent.height; background: #00000099;
         TouchArea { clicked => { root.insights-open = false; } }

@@ -529,6 +529,28 @@ impl State {
     }
 }
 
+// Exercise the same bounded writer and read-back verification with a local test tone.
+pub(super) fn probe(path: PathBuf) -> bool {
+    let mut random = [0; 16];
+    if getrandom::fill(&mut random).is_err() {
+        return false;
+    }
+    let temp =
+        std::env::temp_dir().join(format!("sondle-stage-{:032x}", u128::from_le_bytes(random)));
+    if fs::create_dir(&temp).is_err() {
+        return false;
+    }
+    let output = temp.join("fixture.wav");
+    let result = File::open(path).ok().is_some_and(|f| {
+        let len = f.metadata().map_or(0, |m| m.len());
+        stage(f, len, 128 * MIB, &output, &Progress::default())
+            .is_ok_and(|info| verify(&output, &info))
+    });
+    let _ = fs::remove_file(output);
+    let _ = fs::remove_dir(temp);
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

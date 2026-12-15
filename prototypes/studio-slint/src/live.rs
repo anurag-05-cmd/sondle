@@ -3270,7 +3270,7 @@ pub fn snapshots(folder: OsString) -> crate::Result<()> {
     use slint::Model;
     let folder = PathBuf::from(folder);
     std::fs::create_dir(&folder)?;
-    let (ui, _state) = setup(Vec::new(), true)?;
+    let (ui, state) = setup(Vec::new(), true)?;
     ui.set_ui_zoom(120);
     ui.window().set_size(slint::LogicalSize::new(1488.0, 840.0));
     ui.show()?;
@@ -3340,6 +3340,7 @@ pub fn snapshots(folder: OsString) -> crate::Result<()> {
             save("Audio.png")?;
             window.set_audio_open(false);
             window.set_downloads_open(true);
+            state.borrow_mut().poll_downloads(&window);
             save("Downloads.png")?;
             window.set_downloads_open(false);
             window.set_sessions_open(true);
@@ -3610,6 +3611,9 @@ pub fn feature_probe(path: OsString) -> crate::Result<()> {
     use slint::Model;
     let (ui, state) = setup(Vec::new(), true)?;
     let mut tracks = Vec::new();
+    let tone = PathBuf::from(&path);
+    ui.invoke_audio_action(17, 6);
+    ui.invoke_audio_action(14, 0);
     {
         let mut s = state.borrow_mut();
         for n in 0..1000 {
@@ -3629,6 +3633,8 @@ pub fn feature_probe(path: OsString) -> crate::Result<()> {
     ui.invoke_lyric_action(-1);
     ui.set_query("fixture".into());
     ui.invoke_search("fixture".into());
+    let room = std::thread::spawn(sessions::probe);
+    let copy = std::thread::spawn(move || downloads::probe(tone));
     let worker = std::thread::spawn(move || {
         let mut doc = serde_json::json!({"volume":0.5,"autoplay":true});
         doc["likes"] = serde_json::Value::Array(tracks);
@@ -3656,6 +3662,9 @@ pub fn feature_probe(path: OsString) -> crate::Result<()> {
         }
         drop(s);
         std::thread::sleep(Duration::from_millis(20));
+    }
+    if room.join().ok().flatten().is_none() || copy.join().ok() != Some(true) {
+        return Err("Session or download verification failed".into());
     }
     if !saw_first
         || !saw_second

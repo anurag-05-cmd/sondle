@@ -426,6 +426,10 @@ impl State {
             ui.set_cloud_status("Library is read-only".into());
             return;
         }
+        if action == 15 && self.history_log.disabled {
+            ui.set_cloud_status("Enable local listening history before backing it up.".into());
+            return;
+        }
         if action == 15 {
             self.cloud.history = !self.cloud.history;
             if self.cloud.history {
