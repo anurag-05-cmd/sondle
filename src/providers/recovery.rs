@@ -300,6 +300,24 @@ fn run(
         *active.lock().unwrap() = None;
         drop(reader);
         drop(pipe);
+        // A transport failure before the first byte can retry without replay.
+        // Explicit refusals (403, login, rate limits etc.) are terminal.
+        if attempt == 0
+            && prefix.bytes == 0
+            && matches!(
+                outcome,
+                Err(ProviderError::TransientNetwork | ProviderError::ResolverConnectionLost)
+            )
+        {
+            attempt += 1;
+            for _ in 0..6 {
+                if producer.is_cancelled() {
+                    return Err(ProviderError::MediaPipeReadFailed);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(80));
+            }
+            continue;
+        }
         if !javascript
             && outcome == Err(ProviderError::NoDirectAudio)
             && attempt == 0

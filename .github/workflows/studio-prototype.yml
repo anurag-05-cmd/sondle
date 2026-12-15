@@ -46,11 +46,17 @@ jobs:
           workspaces: prototypes/studio-slint -> target
           shared-key: studio-live-v1
           cache-all-crates: true
-          cache-on-failure: true
+          cache-on-failure: false
           save-if: "true"
       - name: Compile both native binaries in a single Cargo invocation
         working-directory: prototypes/studio-slint
-        run: cargo build --release --locked --bins --features live,catalog
+        shell: pwsh
+        run: |
+          cargo build --release --locked --bins --features live,catalog 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/studio-build.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Select-String -Quiet -Path "$env:RUNNER_TEMP/studio-build.log" -Pattern 'warning:.*deprecated|has been deprecated') {
+            throw 'Replace deprecated UI or Rust APIs before publishing.'
+          }
       - name: Verify native preview actions
         working-directory: prototypes/studio-slint
         run: ./target/release/veloce-studio-preview.exe --self-test
@@ -75,7 +81,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pip install pillow
           python -c "from PIL import Image; im=Image.open('snapshots/zoom.ppm'); assert im.size==(1600,900); im.save('snapshots/zoom.png')"
-          python verify_snapshots.py
+          python -W error::DeprecationWarning verify_snapshots.py
       - name: Verify visible Windows minimize and restore
         working-directory: prototypes/studio-slint
         run: python verify_restore.py

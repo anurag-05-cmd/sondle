@@ -846,6 +846,13 @@ fn child_error(stderr: &[u8]) -> ProviderError {
         ProviderError::Network
     } else if reason.contains("video unavailable") || reason.contains("private video") {
         ProviderError::Unplayable
+    } else if reason.contains("connection refused")
+        || reason.contains("actively refused")
+        || ["502", "503", "504"]
+            .iter()
+            .any(|code| reason.contains(&format!("http error {code}:")))
+    {
+        ProviderError::TransientNetwork
     } else if reason.contains("requested format is not available")
         || reason.contains("no video formats found")
         || reason.contains("only images are available for download")
@@ -1373,6 +1380,19 @@ mod tests {
             (
                 "ERROR: Sign in to confirm you are not a bot",
                 ProviderError::BotVerificationRequired,
+            ),
+            (
+                "ERROR: HTTP Error 503: Service Unavailable",
+                ProviderError::TransientNetwork,
+            ),
+            ("ERROR: Connection refused", ProviderError::TransientNetwork),
+            (
+                "ERROR: actively refused, HTTP Error 403",
+                ProviderError::HttpForbidden,
+            ),
+            (
+                "ERROR: HTTP Error 429, HTTP Error 502:",
+                ProviderError::RateLimited,
             ),
             ("ERROR: unknown failure", ProviderError::ResolverFailed),
         ] {

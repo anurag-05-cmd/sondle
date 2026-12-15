@@ -55,13 +55,15 @@ fn playback_message(reason: &str) -> &str {
         "ResolverTimeout" | "ResolverTransferTimeout" | "MediaPipeIdleTimeout" => {
             "Audio provider timed out"
         }
-        "HttpForbidden" | "HttpUnauthorized" => "Provider denied access",
+        "HttpForbidden" => "YouTube denied access (403). Try another recording.",
+        "HttpUnauthorized" => "YouTube needs authentication (401).",
         "BotVerificationRequired" => "YouTube requires verification",
         "LoginRequired" => "YouTube requires sign-in",
         "AgeVerificationRequired" => "Age verification required",
         "Unplayable" => "Recording unavailable on YouTube",
         "NoDirectAudio" => "No compatible AAC stream",
-        "Network" | "TransientNetwork" => "Cannot reach the audio provider",
+        "Network" => "Cannot reach the audio provider",
+        "TransientNetwork" => "Provider temporarily unavailable. Try again shortly.",
         "RateLimited" => "Provider rate limit reached. Try later.",
         "ResolverConnectionLost" => "Connection lost",
         "ResolverTransferIncomplete" => "Audio transfer incomplete",
@@ -846,7 +848,7 @@ impl State {
             };
             let result = report
                 .map(|r| r.songs)
-                .map_err(|e| format!("Music search unavailable: {e:?}"));
+                .map_err(|e| format!("Search unavailable. {}", playback_message(&e.to_string())));
             eprintln!(
                 "studio_search_ms={} expanded={expand}",
                 started.elapsed().as_millis()
@@ -1149,7 +1151,11 @@ impl State {
             self.results.push(record);
         }
         self.known.truncate(MAX_KNOWN);
-        self.search_status = format!("{} songs found", self.results.len());
+        self.search_status = if self.results.is_empty() {
+            "No matches. Try a title or artist.".into()
+        } else {
+            format!("{} results found", self.results.len())
+        };
     }
 
     fn register(&mut self, item: &Item) -> i32 {
@@ -2212,7 +2218,9 @@ impl State {
             });
         if let Some((query, expand, result)) = result {
             self.search = None;
-            if let Ok(tracks) = &result {
+            if let Ok(tracks) = &result
+                && !tracks.is_empty()
+            {
                 self.search_cache
                     .retain(|(q, _, _, _)| !q.eq_ignore_ascii_case(&query));
                 self.search_cache.push_back((

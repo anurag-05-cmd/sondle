@@ -22,6 +22,13 @@ on:
   push:
     branches: [main]
     tags: ['v*']
+    # Preview promotion verifies an already tested, hash-pinned Windows build.
+    # This filter applies to branches. All version tags still run every gate.
+    paths-ignore:
+      - '.github/windows-preview.json'
+      - '.github/windows-preview.md'
+      - 'README.md'
+      - 'docs/**'
   workflow_dispatch:
 
 permissions:

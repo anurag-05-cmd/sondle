@@ -78,7 +78,8 @@ def check(player, helper):
         assert launches.read_text().splitlines() == ["SSSSSSSSSSS"]
         # The full resolver remains available for format misses only.
         env.pop("VELOCE_TEST_SLOW_START")
-        fallback = run(player, "gui-prefetch-smoke", "yt:XXXXXXXXXXX", "yt:WWWWWWWWWWW")
+        fallback = run(player, "gui-prefetch-smoke", "yt:XXXXXXXXXXX", "yt:ZZZZZZZZZZZ")
+        assert gate.with_suffix(".transient").read_text() == "2"
         assert gate.with_suffix(".miss").read_text() == "direct"
         assert fallback.stderr.count("audio_track_first_pcm_ms=") == 2
         denied = run(player, "gui-prefetch-smoke", "yt:VVVVVVVVVVV", "yt:SSSSSSSSSSS", success=False)

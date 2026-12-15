@@ -89,6 +89,19 @@ fn main() {
             args.windows(2)
                 .any(|pair| pair[0] == "--retries" && pair[1] == "0")
         );
+        if id == "ZZZZZZZZZZZ" {
+            assert!(!javascript);
+            let marker =
+                std::path::PathBuf::from(std::env::var_os("VELOCE_TEST_PIPE_GATE").unwrap())
+                    .with_extension("transient");
+            if !marker.exists() {
+                std::fs::write(marker, "1").unwrap();
+                eprintln!("ERROR: HTTP Error 503: Service Unavailable");
+                std::process::exit(1);
+            }
+            assert_eq!(std::fs::read_to_string(&marker).unwrap(), "1");
+            std::fs::write(marker, "2").unwrap();
+        }
         if id == "WWWWWWWWWWW" {
             assert!(!javascript);
         }

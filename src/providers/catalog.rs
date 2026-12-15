@@ -164,6 +164,7 @@ fn decode_bounded(bytes: &[u8], count: usize, limit: usize) -> Result<CatalogRep
             "ResolverTimeout" => ProviderError::ResolverTimeout,
             "InvalidInput" => ProviderError::InvalidInput,
             "Network" => ProviderError::Network,
+            "TransientNetwork" => ProviderError::TransientNetwork,
             "UnsupportedCatalogVersion" => ProviderError::UnsupportedCatalogVersion,
             "ResolverOutputTooLarge" => ProviderError::ResolverOutputTooLarge,
             _ => ProviderError::InvalidResponse,
@@ -244,41 +245,177 @@ fn project_bounded(
 }
 
 #[cfg(feature = "catalog")]
-pub fn search(query: &str) -> Result<Vec<Song>> {
-    use rustypipe::{client::RustyPipe, error::Error};
+fn catalog_error(error: rustypipe::error::Error) -> ProviderError {
+    use rustypipe::error::Error;
+    match error {
+        Error::HttpStatus(401, _) => ProviderError::HttpUnauthorized,
+        Error::HttpStatus(403, _) => ProviderError::HttpForbidden,
+        Error::HttpStatus(429, _) => ProviderError::RateLimited,
+        Error::HttpStatus(502..=504, _) => ProviderError::TransientNetwork,
+        Error::Http(_) => ProviderError::Network,
+        Error::Auth(_) => ProviderError::LoginRequired,
+        _ => ProviderError::InvalidResponse,
+    }
+}
+
+// Keep the music catalogue first for ordinary queries. A search like
+// "title by artist" can miss a duet or a release available only as a video.
+#[cfg(feature = "catalog")]
+fn search_terms(query: &str) -> String {
+    query
+        .split_whitespace()
+        .enumerate()
+        .filter_map(|(i, word)| {
+            if i != 0 && word.eq_ignore_ascii_case("by") {
+                None
+            } else {
+                Some(word)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[cfg(feature = "catalog")]
+fn relevance(terms: &str, row: &Song) -> u8 {
+    let title = row.title.to_lowercase();
+    let artist = row.artist.to_lowercase();
+    let mut title_hit = false;
+    for word in terms.split_whitespace() {
+        let word = word.trim_matches(|c: char| c.is_ascii_punctuation());
+        if word.is_empty() {
+            continue;
+        }
+        if title.contains(word) {
+            title_hit = true;
+        } else if !artist.contains(word) {
+            return 0;
+        }
+    }
+    if !title_hit {
+        return 0;
+    }
+    if title == terms
+        || format!("{title} {artist}") == terms
+        || format!("{artist} {title}") == terms
+    {
+        3
+    } else if [
+        "remix",
+        "cover",
+        "slowed",
+        "live version",
+        "karaoke",
+        "sped up",
+    ]
+    .iter()
+    .any(|v| title.contains(v) && !terms.contains(v))
+    {
+        1
+    } else {
+        2
+    }
+}
+
+#[cfg(feature = "catalog")]
+fn merge_results(terms: &str, mut songs: Vec<Song>, videos: Vec<Song>, limit: usize) -> Vec<Song> {
+    let mut seen: std::collections::HashSet<_> = songs.iter().map(|s| s.id.clone()).collect();
+    songs.extend(videos.into_iter().filter(|s| seen.insert(s.id.clone())));
+    songs.sort_by_cached_key(|s| std::cmp::Reverse(relevance(terms, s)));
+    songs.truncate(limit);
+    songs
+}
+
+#[cfg(feature = "catalog")]
+fn video_song(v: rustypipe::model::VideoItem) -> Option<Song> {
+    let duration = v.duration?;
+    if v.is_live
+        || v.is_upcoming
+        || v.is_short
+        || !(1..=3600).contains(&duration)
+        || !valid_id(&v.id)
+    {
+        return None;
+    }
+    let title = text(&v.name);
+    if title.is_empty() {
+        return None;
+    }
+    Some(Song {
+        id: v.id,
+        title,
+        artist: v.channel.map(|c| text(&c.name)).unwrap_or_default(),
+        album: None,
+        duration_ms: Some(u64::from(duration) * 1000),
+        artwork: v
+            .thumbnail
+            .iter()
+            .filter(|t| t.width <= 1024 && t.height <= 1024)
+            .filter_map(|t| artwork_url(&t.url).map(|url| (t.width.abs_diff(256), url)))
+            .min_by_key(|(d, _)| *d)
+            .map(|(_, url)| url),
+    })
+}
+
+#[cfg(feature = "catalog")]
+fn search_catalog(query: &str, expand: bool) -> Result<Vec<Song>> {
+    use rustypipe::model::VideoItem;
+    use tokio::time::{Duration, timeout};
     if !valid_query(query) {
         return Err(ProviderError::InvalidInput);
     }
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|_| ProviderError::Network)?;
-    runtime.block_on(async {
-        let client = RustyPipe::builder()
-            .no_storage()
-            .no_reporter()
-            .n_http_retries(1)
-            .build()
-            .map_err(|_| ProviderError::Network)?;
-        let result = tokio::time::timeout(std::time::Duration::from_secs(25), async {
-            client
-                .query()
-                .unauthenticated()
-                .music_search_tracks(query)
-                .await
-        })
-        .await
-        .map_err(|_| ProviderError::ResolverTimeout)?
-        .map_err(|error| match error {
-            Error::HttpStatus(401, _) => ProviderError::HttpUnauthorized,
-            Error::HttpStatus(403, _) => ProviderError::HttpForbidden,
-            Error::HttpStatus(429, _) => ProviderError::RateLimited,
-            Error::Http(_) => ProviderError::Network,
-            Error::Auth(_) => ProviderError::LoginRequired,
-            _ => ProviderError::InvalidResponse,
-        })?;
-        Ok(project(result.items.items))
+    let limit = if expand {
+        MAX_SEARCH_RESULTS
+    } else {
+        MAX_SONGS
+    };
+    collection_runtime()?.block_on(async {
+        let client = collection_client()?;
+        let q = client.query().unauthenticated();
+        let normalized = search_terms(query);
+        let terms = normalized.to_lowercase();
+        // Never escalate an authorization, network or rate-limit failure to
+        // a different endpoint. Supplemental results are best effort.
+        let mut rows = timeout(Duration::from_secs(15), q.music_search_tracks(query))
+            .await
+            .map_err(|_| ProviderError::ResolverTimeout)?
+            .map_err(catalog_error)?;
+        if expand {
+            match timeout(Duration::from_secs(6), rows.items.extend_limit(&q, limit)).await {
+                Ok(Ok(_)) => (),
+                _ => return Ok(project_bounded(rows.items.items, limit)),
+            }
+        }
+        let songs = project_bounded(rows.items.items, limit);
+        let mut videos = Vec::new();
+        if expand || !songs.iter().any(|s| relevance(&terms, s) >= 2) {
+            match timeout(
+                Duration::from_secs(5),
+                q.search::<VideoItem, _>(&normalized),
+            )
+            .await
+            {
+                Ok(Ok(rows)) => {
+                    videos = rows
+                        .items
+                        .items
+                        .into_iter()
+                        .take(MAX_SONGS)
+                        .filter_map(video_song)
+                        .collect();
+                }
+                Ok(Err(e)) if songs.is_empty() => return Err(catalog_error(e)),
+                Err(_) if songs.is_empty() => return Err(ProviderError::ResolverTimeout),
+                _ => (),
+            }
+        }
+        Ok(merge_results(&terms, songs, videos, limit))
     })
+}
+
+#[cfg(feature = "catalog")]
+pub fn search(query: &str) -> Result<Vec<Song>> {
+    search_catalog(query, false)
 }
 
 #[cfg(not(feature = "catalog"))]
@@ -523,25 +660,7 @@ pub fn collection_tracks(_id: &str, _album: bool) -> Result<Vec<Song>> {
 
 #[cfg(feature = "catalog")]
 pub fn search_more(query: &str) -> Result<Vec<Song>> {
-    if !valid_query(query) {
-        return Err(ProviderError::InvalidInput);
-    }
-    collection_runtime()?.block_on(async {
-        let client = collection_client()?;
-        tokio::time::timeout(std::time::Duration::from_secs(25), async {
-            let q = client.query().unauthenticated();
-            let mut rows = q.music_search_tracks(query).await?;
-            let _ = tokio::time::timeout(
-                std::time::Duration::from_secs(8),
-                rows.items.extend_limit(&q, MAX_SEARCH_RESULTS),
-            )
-            .await;
-            Ok::<_, rustypipe::error::Error>(project_bounded(rows.items.items, MAX_SEARCH_RESULTS))
-        })
-        .await
-        .map_err(|_| ProviderError::ResolverTimeout)?
-        .map_err(|_| ProviderError::InvalidResponse)
-    })
+    search_catalog(query, true)
 }
 
 #[cfg(not(feature = "catalog"))]
@@ -767,6 +886,42 @@ mod tests {
             decode(encode(Err(ProviderError::HttpForbidden), None, 0).as_bytes()).unwrap_err(),
             ProviderError::HttpForbidden
         );
+    }
+
+    #[cfg(feature = "catalog")]
+    #[test]
+    fn rare_duet_surfaces_without_duplicating_or_displacing_exact_recording() {
+        let row = |id: &str, title: &str, artist: &str| Song {
+            id: id.into(),
+            title: title.into(),
+            artist: artist.into(),
+            album: None,
+            duration_ms: Some(200_000),
+            artwork: None,
+        };
+        let terms = search_terms("Wishes BY Talwiinder").to_lowercase();
+        assert_eq!(terms, "wishes talwiinder");
+        let mut exact = row("aaaaaaaaaaa", "Wishes", "Hasan Raheem, Talwiinder");
+        exact.album = Some("Album".into());
+        let other = row("bbbbbbbbbbb", "Wishes", "Another Artist");
+        let video = row(
+            "ccccccccccc",
+            "Wishes - Talwiinder (Official Video)",
+            "Label",
+        );
+        let cover = row("ddddddddddd", "Wishes (Talwiinder Cover)", "Channel");
+        let tracks = merge_results(&terms, vec![other.clone()], vec![cover, video.clone()], 2);
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0], video);
+        let tracks = merge_results(
+            &terms,
+            vec![other, exact.clone()],
+            vec![exact.clone(), video],
+            20,
+        );
+        assert_eq!(tracks[0], exact);
+        assert_eq!(tracks.len(), 3);
+        assert_eq!(relevance("আলো", &row("eeeeeeeeeee", "আলো", "Artist")), 3);
     }
 
     #[cfg(feature = "catalog")]
