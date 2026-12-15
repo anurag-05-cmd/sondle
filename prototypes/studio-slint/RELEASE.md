@@ -10,4 +10,4 @@
 
 This preview uses local SQLite for listening events. Detailed events stay on this device. Folder backups are readable JSON and retain two versions. No audio is uploaded. Protect the folder and avoid sharing its contents.
 
-Streaming lyrics are cached in memory. Enhanced LRC word highlighting requires actual timestamps. Playback speed changes pitch. Sessions require a trusted IPv4 LAN and an available coordinator. Spotify, YouTube, personal Cloudflare and Discord sign-in availability depends on developer registration and approvals. Importing metadata does not grant download or playback rights.
+Streaming lyrics are cached in memory. Enhanced LRC word highlighting requires actual timestamps. Playback speed changes pitch. Sessions require a trusted IPv4 LAN and an available coordinator. YouTube sign-in is limited to Google test users. Spotify, personal Cloudflare and Discord depend on developer registration and approvals. Importing metadata does not grant download or playback rights.

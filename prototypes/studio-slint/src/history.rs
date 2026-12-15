@@ -218,7 +218,9 @@ impl History {
             .writer
             .get_or_insert_with(|| Writer::start(path.with_file_name("listening.sqlite3")));
         if let Err(e) = writer.tx.try_send(job) {
-            if let Request::Batch(rows) = e.into_inner() {
+            if let mpsc::TrySendError::Full(Request::Batch(rows))
+            | mpsc::TrySendError::Disconnected(Request::Batch(rows)) = e
+            {
                 self.events = rows;
             }
             return false;

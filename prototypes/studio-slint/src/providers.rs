@@ -203,7 +203,12 @@ impl Provider {
         }
         match self {
             Spotify => option_env!("SONDLE_SPOTIFY_CLIENT_ID"),
-            YouTube => option_env!("SONDLE_GOOGLE_CLIENT_ID"),
+            // Public Desktop client ID only. Google Auth is in restricted testing.
+            YouTube => option_env!("SONDLE_GOOGLE_CLIENT_ID")
+                .filter(|v| !v.trim().is_empty())
+                .or(Some(
+                    "542928874401-kf2d8qki3vgblmn6kb8v3033itst2510.apps.googleusercontent.com",
+                )),
         }
         .unwrap_or_default()
         .trim()
@@ -329,8 +334,7 @@ impl Provider {
             return Err("Cancelled.");
         }
         let v = request(client.post(token).form(&body))?;
-        if self == Spotify
-            && let Some(granted) = v["scope"].as_str()
+        if let Some(granted) = v["scope"].as_str()
             && !scope
                 .split_whitespace()
                 .all(|s| granted.split_whitespace().any(|g| g == s))
