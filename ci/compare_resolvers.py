@@ -56,7 +56,8 @@ def run(app, provider, mode, video, timeout):
             continue
         if obj.get("provider") == provider:
             if obj.get("error"):
-                data["error"] = obj["error"]
+                reason = str(obj["error"])
+                data["error"] = reason if re.fullmatch(r"[A-Za-z]{1,64}(?:\(\d{1,10}\))?", reason) else "redacted"
             if obj.get("pass") in ("cold", "warm"):
                 if obj["ok"]:
                     data[obj["pass"]] = obj["ms"]

@@ -61,7 +61,7 @@
         {
           "name": "Measure explicit providers on the licensed Blender reference",
           "if": "github.ref == 'refs/heads/experimental/innertube' && contains(github.event.head_commit.message, '[licensed-probe]')",
-          "run": "python ci/compare_resolvers.py 'Portable Sondle/sondle.exe' --blender"
+          "run": "python ci/compare_resolvers.py 'Portable Sondle/sondle.exe' --blender --full"
         },
         {
           "run": "python -c \"import subprocess; subprocess.run(['./veloce.exe','studio-snapshots','native'],check=True,timeout=60)\"",
