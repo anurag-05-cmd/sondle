@@ -2,23 +2,31 @@
 
 A native Rust music player for Windows 10 and 11 (x64).
 
-**[Download Sondle for Windows (.exe)](https://github.com/anurag-05-cmd/sondle/releases/download/windows-0.1.0-preview.7/Sondle-Setup-x64.exe)**
+**[Download Sondle for Windows (.exe)](https://github.com/anurag-05-cmd/sondle/releases/download/windows-0.1.0-preview.8/Sondle-Setup-x64.exe)**
 
-[Portable ZIP](https://github.com/anurag-05-cmd/sondle/releases/download/windows-0.1.0-preview.7/Sondle-Portable-x64.zip) · [Release notes and checksums](https://github.com/anurag-05-cmd/sondle/releases/tag/windows-0.1.0-preview.7) · [All releases](https://github.com/anurag-05-cmd/sondle/releases)
+[Portable ZIP](https://github.com/anurag-05-cmd/sondle/releases/download/windows-0.1.0-preview.8/Sondle-Portable-x64.zip) · [Release notes and checksums](https://github.com/anurag-05-cmd/sondle/releases/tag/windows-0.1.0-preview.8) · [All releases](https://github.com/anurag-05-cmd/sondle/releases)
 
 Close Sondle first if it is already running. Run **Sondle-Setup-x64.exe** to install the app for your Windows account. The installer includes yt-dlp and QuickJS. No GitHub account, Rust or Python installation is needed.
 
-**Already on Preview 5 or 6?** Choose Settings → Check for updates → Download update → Restart and install with Prereleases selected. Preview 4 and earlier need the full installer or ZIP. Extract the entire portable ZIP including the **_internal** folder. The standalone sondle.exe asset is for the updater.
+**Updating an existing copy?** Open Settings → Software updates in Preview 7. Select Prereleases, check for updates, then download and restart. In Previews 5 and 6 use the update controls in Settings. Preview 4 and earlier need the full installer or ZIP. Extract the complete portable ZIP including the **_internal** folder. The standalone sondle.exe asset is for the updater.
 
-**Preview 7** opens GitHub sign-in in your browser, remembers backup sessions on this PC and recommends songs, playlists and albums on Home. Go to **Settings → Software updates** for release notes and future updates.
+**Preview 8** adds automatic lyrics and per-track timing, a ten-band equaliser with output profiles, private folder backups, listening history controls and Sondle Sessions for friends on the same trusted local network. Downloads currently cover three reviewed CC0 recordings. Discord Rich Presence is optional and off by default.
 
-To bring in music, open **Playlists → Import playlist**. Paste a public YouTube link or a Spotify playlist link, or browse a connected account. Spotify and YouTube account access requires a registered provider app. The setup screen links to each developer dashboard. The owner of a personal Spotify app needs Premium. Review the matches before saving a one-time copy.
+Open **Settings → Connections and imports** to paste a public YouTube playlist link or browse a supported account. Google sign-in is limited to test users. Spotify connections require an existing eligible authorization. Imports are one-time metadata transfers. They do not grant audio rights.
 
-Optional [cloud backup](docs/SYNC.md) uses GitHub device sign-in and Cloudflare Workers Free with D1. Read the limits before relying on sync. It is an experimental service. Keep a local backup.
+Open **Settings → Backup and restore** to select a private synced folder. Personal Cloudflare D1 is in private testing and requires Workers Free. Previous GitHub-based connections use the legacy service. Read [storage and privacy](docs/SYNC.md) before connecting.
 
 The update manifest is signed with Ed25519. The installer has no Windows Authenticode signature. Keep Windows security protections enabled.
 
-[Desktop source](https://github.com/anurag-05-cmd/sondle/tree/0911801fa590fa96c6609e9c18f1afb248db9e56226c4edcd551733be5fc33f4) · [Windows validation](https://github.com/anurag-05-cmd/sondle/actions/runs/49543375079) · [How previews are published](docs/PREVIEW.md)
+[Desktop source](https://github.com/anurag-05-cmd/sondle/tree/b69b418a946b524eedddf78ecefeb0941d41328b280461b696f0744994c492bd) · [Windows validation](https://github.com/anurag-05-cmd/sondle/actions/runs/49573149710) · [How previews are published](docs/PREVIEW.md)
+
+## Preview 8 screenshots
+
+![Lyrics with timed sample lines](docs/screenshots/preview8/Lyrics.png)
+
+![Audio settings and equaliser](docs/screenshots/preview8/Audio.png)
+
+[View all captured screens](docs/screenshots/preview8)
 
 ## Developer notes
 
