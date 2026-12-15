@@ -353,6 +353,15 @@ impl Updates {
         if self.task.is_some() || self.ready {
             return;
         }
+        // These packages have no stable-channel update manifest. Never replace
+        // the experimental executable with a production player.
+        if cfg!(studio_frontend) {
+            self.checked = Some(Instant::now());
+            ui.set_update_status(
+                "InnerTube test build • Get experimental updates from GitHub Releases".into(),
+            );
+            return;
+        }
         if KEY.is_none() {
             ui.set_update_status("No publisher key in this build".into());
             return;

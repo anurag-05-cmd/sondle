@@ -1,5 +1,8 @@
 ### Changelog
 
+- InnerTube experimental player. Native YouTube playback is automatic. No separate resolver or JavaScript runtime is installed.
+- Reads public YouTube Music configuration without opening a browser. Restricted or unsupported streams can still fail. Get new experimental installers from GitHub Releases.
+
 - Preview Spotify links and transfer eligible saved music. Reconnect YouTube to switch accounts. Public playlist links still work without signing in.
 - Lyrics follow playback automatically. Scroll freely, return to the active line, click timed lines to seek and save a timing correction for each recording. Local LRC files work offline.
 - Shape sound in Settings → Audio with a ten-band equaliser, custom presets, device profiles, balance, mono, preamp, limiter, playback speed and a sleep timer.

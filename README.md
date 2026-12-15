@@ -1,10 +1,12 @@
 <img src="prototypes/studio-slint/ui/assets/sondle.svg" width="68" alt="Sondle symbol">
 
-# Sondle
+# Sondle InnerTube · Windows experiment
+
+Download the **Sondle-InnerTube-Setup-x64.exe** or portable ZIP from the [InnerTube prereleases](https://github.com/anurag-05-cmd/sondle/releases?q=innertube). Close Sondle before opening this build. It installs separately but shares the local library. Launch **Sondle InnerTube**. No resolver setting is needed.
 
 Sondle is a native music player for Windows x64. Play a local WAV or AAC-LC recording in an M4A/MP4 container, open an authorised HTTPS stream, or explore the small [open music catalogue](assets/open-music.json). The Rust player uses Slint, Rodio and Symphonia. Local playback needs no account or resolver.
 
-**Development status** — A verified Windows release is pending. The project descends from Veloce. Cargo package names, several commands and CI artefacts retain that name for compatibility.
+This is a test build. Playback is limited to authorized direct AAC streams with compatible HTTP range support. A successful build does not certify live playback. Update manually from the experimental release page.
 
 ## Build the desktop player
 
@@ -45,15 +47,7 @@ The bundled manifest lists three CC0 recordings with their artist, source and li
 
 Online discovery uses a separate RustyPipe metadata worker. Treat this integration as experimental. Upstream changes can disrupt discovery. A matching result does not establish permission or guarantee that a recording will play.
 
-For media you have permission to play, supply a trusted copy of yt-dlp. A compatible QuickJS runtime may be required. Verify both independently and set paths before launching from the same PowerShell session.
-
-```powershell
-$env:VELOCE_YT_DLP = (Resolve-Path .\yt-dlp.exe).Path
-$env:VELOCE_QUICKJS = (Resolve-Path .\qjs.exe).Path
-.\sondle.exe gui
-```
-
-Omit the second line if QuickJS is unavailable. The player does not distribute these tools. Respect access denials, copyright and provider terms. Do not include media URLs with signatures, tokens, private paths or personal listening data in bug reports.
+The player uses only its native InnerTube client for YouTube audio. It reads the public Music service worker configuration as data and never executes downloaded code. It stops on access denials, challenges and protected or ciphered-only tracks. Leave signed media URLs and personal data out of bug reports.
 
 ## Engineering
 
@@ -63,7 +57,7 @@ Omit the second line if QuickJS is unavailable. The player does not distribute t
 - [Keyboard shortcuts](prototypes/studio-slint/KEYBOARD.md) apply to the focused desktop window.
 - [Historical implementation notes](https://github.com/anurag-05-cmd/sondle/blob/126598249f576bb8049987565ab854abb7ad061cde81be9b6e08a401cb208551/README.md) preserve the earlier command reference, experiments and measurement context.
 
-Keep deterministic tests independent of live services. Check formatting, Clippy with warnings denied, locked tests and a release build for each affected manifest. Avoid adding a decoder or runtime without measuring the impact. Preserve the direct input path, resolver process limits and signed URL redaction.
+Keep deterministic tests independent of live services. Check formatting, Clippy with warnings denied, locked tests and a release build for each affected manifest. Avoid adding a decoder or runtime without measuring the impact. Preserve the direct input path, bounded network usage and signed URL redaction.
 
 ## Attribution
 
