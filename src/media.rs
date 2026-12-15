@@ -31,6 +31,9 @@ impl Entry {
                 return Ok(Self::External(crate::youtube_input::video_id(id)?));
             }
             if s.starts_with("http://") || s.starts_with("https://") {
+                if let Ok(id) = crate::youtube_input::video_id(s) {
+                    return Ok(Self::External(id));
+                }
                 if s.len() > 8192 {
                     return Err("media URL too long".into());
                 }
@@ -162,7 +165,7 @@ impl Completion {
                 (
                     None,
                     serde_json::json!({
-                        "requests": m.requests, "retries": m.retries,
+                        "requests": m.requests, "retries": m.retries,"received_bytes":m.received_bytes,
                         "verified_blocks": m.verified_blocks, "discarded_bytes": m.discarded_bytes,
                         "peak_block_bytes": m.peak_block_bytes,
                     }),
@@ -250,11 +253,15 @@ pub fn open(entry: &Entry, recover: bool, attach: impl Fn(Cancel)) -> crate::Res
                 completion: Completion::Http(reader),
             })
         }
+        #[cfg(feature = "lean-provider")]
+        Entry::External(id) if native_enabled()? => native_open(id, token),
         Entry::External(id) if recover => {
+            eprintln!("playback_provider=yt-dlp");
             let pipe = RecoveringAudio::open_for_engine(id)?;
             Ok(prepare_recovered(pipe, attach))
         }
         Entry::External(id) => {
+            eprintln!("playback_provider=yt-dlp");
             let pipe = YtDlpCliResolver::from_env().stream_authorized_audio(id)?;
             let reader = pipe.reader();
             attach(Cancel::Pipe(reader.clone()));
@@ -266,4 +273,77 @@ pub fn open(entry: &Entry, recover: bool, attach: impl Fn(Cancel)) -> crate::Res
             })
         }
     }
+}
+
+#[cfg(feature = "lean-provider")]
+pub(crate) fn native_enabled() -> crate::Result<bool> {
+    match std::env::var("SONDLE_RESOLVER").as_deref() {
+        Ok("innertube") => Ok(true),
+        Err(std::env::VarError::NotPresent) | Ok("yt-dlp") => Ok(false),
+        _ => Err("Expected SONDLE_RESOLVER=innertube or yt-dlp".into()),
+    }
+}
+
+#[cfg(feature = "lean-provider")]
+pub(crate) fn recording(
+    id: &str,
+    stop: Cancellation,
+) -> crate::Result<veloce::providers::youtube::Recording> {
+    use veloce::providers::youtube::LeanProvider;
+    static POOL: Mutex<Option<LeanProvider>> = Mutex::new(None);
+    let start = std::time::Instant::now();
+    stop.check()?;
+    if OFFLINE.load(Ordering::Acquire) {
+        return Err("Offline Mode".into());
+    }
+    let mut guard = POOL.lock().map_err(|_| "Native resolver unavailable")?;
+    stop.check()?;
+    let provider = match guard.as_mut() {
+        Some(p) => p,
+        None => guard.insert(LeanProvider::new()?),
+    };
+    let (requests, bytes) = provider.metrics();
+    let answer = provider.recording(id, stop);
+    let (total, size) = provider.metrics();
+    eprintln!(
+        "resolver_result={}",
+        serde_json::json!({"provider":"innertube","ms":start.elapsed().as_secs_f64()*1000.0,"requests":total-requests,"bytes":size-bytes,"cache_hit":total==requests && answer.is_ok(),"error":answer.as_ref().err().map(|e|e.to_string())})
+    );
+    Ok(answer?)
+}
+
+#[cfg(feature = "lean-provider")]
+fn native_open(id: &str, stop: Cancellation) -> crate::Result<Prepared> {
+    eprintln!("playback_provider=innertube");
+    let record = recording(id, stop.clone())?;
+    let ticket = record.ticket;
+    ticket.ensure_fresh()?;
+    let mut source = ResumableReader::open(&ticket.url, stop)?;
+    if let Some(expiry) = ticket.expires_at {
+        let id = id.to_owned();
+        let duration = record.song.duration_ms;
+        source.renew_before_expiry(expiry, move |stop| {
+            let item = recording(&id, stop.clone())
+                .map_err(|_| io::Error::other("ticket renewal failed"))?;
+            if item.song.duration_ms != duration || ticket.bitrate != item.ticket.bitrate {
+                return Err(io::Error::other("recording changed"));
+            }
+            let renewed = reqwest::Url::parse(&item.ticket.url)
+                .map_err(|_| io::Error::other("bad ticket"))?;
+            Ok((
+                renewed,
+                item.ticket
+                    .expires_at
+                    .ok_or_else(|| io::Error::other("missing expiration"))?,
+            ))
+        });
+    }
+    let len = source.byte_len();
+    let reader = Arc::new(Mutex::new(source));
+    Ok(Prepared {
+        reader: Box::new(SharedRange(reader.clone())),
+        byte_len: Some(len),
+        hint: Some("m4a"),
+        completion: Completion::Http(reader),
+    })
 }

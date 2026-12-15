@@ -116,7 +116,9 @@ pub struct Metrics {
     pub peak_block_bytes: usize,
 }
 
+type Renewal = Box<dyn Fn(&Cancellation) -> io::Result<(reqwest::Url, u64)> + Send>;
 pub struct ResumableReader {
+    renewal: Option<(u64, Renewal)>,
     runtime: tokio::runtime::Runtime,
     client: reqwest::Client,
     url: reqwest::Url,
@@ -184,6 +186,7 @@ impl ResumableReader {
             .enable_all()
             .build()?;
         let mut reader = Self {
+            renewal: None,
             runtime,
             client,
             url,
@@ -207,7 +210,36 @@ impl ResumableReader {
         self.metrics
     }
 
+    /// Only a proactively expired URL may be replaced. Preserve the original
+    /// strong ETag, length and offset, including across seeks.
+    pub fn renew_before_expiry(
+        &mut self,
+        expiry: u64,
+        renew: impl Fn(&Cancellation) -> io::Result<(reqwest::Url, u64)> + Send + 'static,
+    ) {
+        self.renewal = Some((expiry, Box::new(renew)));
+    }
     fn fetch(&mut self) -> io::Result<()> {
+        if let Some((expiry, renew)) = &mut self.renewal {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_| protocol("clock unavailable"))?
+                .as_secs();
+            if *expiry <= now.saturating_add(30) {
+                self.cancel.check()?;
+                let (next, until) = renew(&self.cancel)?;
+                if until <= now.saturating_add(30)
+                    || next.scheme() != "https"
+                    || !next.username().is_empty()
+                    || next.password().is_some()
+                    || next.fragment().is_some()
+                {
+                    return Err(protocol("invalid renewed media ticket"));
+                }
+                self.url = next;
+                *expiry = until;
+            }
+        }
         for attempt in 0..=RETRIES_PER_BLOCK {
             self.cancel.check()?;
             self.metrics.requests += 1;

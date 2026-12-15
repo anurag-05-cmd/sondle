@@ -563,6 +563,10 @@ fn run_track_with(
         hint,
         device,
         |position, duration| {
+            if !reported && control.structured {
+                reported = true;
+                control.emit(String::new(),json!({"event":"first_pcm","elapsed_ms":started.elapsed().as_secs_f64()*1000.0}));
+            }
             if control.gui && !reported {
                 reported = true;
                 eprintln!("audio_track_first_pcm_ms={}", started.elapsed().as_millis());
@@ -929,11 +933,23 @@ impl Drop for GuiPlayback {
 struct Lookahead {
     lead_ms: u64,
     next: Option<(Entry, RecoveringAudio)>,
+    #[cfg(feature = "lean-provider")]
+    native: Option<Speculation>,
     attempted: Option<Entry>,
     checked: Option<Instant>,
     hits: usize,
 }
 
+#[cfg(feature = "lean-provider")]
+struct Speculation(veloce::transport::Cancellation, std::thread::JoinHandle<()>);
+#[cfg(feature = "lean-provider")]
+impl Drop for Speculation {
+    fn drop(&mut self) {
+        if !self.1.is_finished() {
+            self.0.cancel()
+        }
+    }
+}
 impl Lookahead {
     fn take_for(&mut self, entry: &Entry) -> Option<RecoveringAudio> {
         self.attempted = None;
@@ -1006,6 +1022,24 @@ impl Lookahead {
             && !media::OFFLINE.load(std::sync::atomic::Ordering::Acquire)
         {
             self.attempted = candidate.clone();
+            #[cfg(feature = "lean-provider")]
+            if !matches!(media::native_enabled(), Ok(false)) {
+                if media::native_enabled().is_err() {
+                    return;
+                }
+                let stop = veloce::transport::Cancellation::default();
+                let worker = stop.clone();
+                let id = id.clone();
+                if let Ok(handle) = std::thread::Builder::new()
+                    .name("native-prefetch".into())
+                    .spawn(move || {
+                        let _ = media::recording(&id, worker);
+                    })
+                {
+                    self.native = Some(Speculation(stop, handle))
+                }
+                return;
+            }
             if let Ok(pipe) = RecoveringAudio::open_for_engine(id) {
                 self.next = candidate.map(|entry| (entry, pipe));
                 eprintln!("audio_prefetch_start");
