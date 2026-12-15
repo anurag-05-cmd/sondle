@@ -339,7 +339,6 @@ impl State {
         };
         state.load_library();
         state.load_session();
-        state.taste.album_due = Some(Instant::now() + Duration::from_secs(3));
         state
     }
 
@@ -400,6 +399,24 @@ impl State {
         }
         self.autoplay = v["autoplay"].as_bool().unwrap_or(!self.fixture);
         self.taste.hits = read_items(&v["search_matches"], 40);
+        // Replay a small validated set at startup. Only look up new albums on a
+        // deliberate Home visit, never simply because a profile was loaded.
+        let albums: Vec<_> = v["home_albums"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(2)
+            .filter_map(CollectionRef::from_json)
+            .filter(|a| a.album)
+            .collect();
+        if !albums.is_empty() {
+            self.remote_cache.push_back((
+                "albums".into(),
+                String::new(),
+                Instant::now(),
+                catalog::encode_collections(Ok(albums)).into_bytes(),
+            ));
+        }
         self.recent_searches = v["recent_searches"]
             .as_array()
             .into_iter()
@@ -455,6 +472,18 @@ impl State {
         });
         document["search_matches"] =
             Value::Array(self.taste.hits.iter().filter_map(to_json).collect());
+        document["home_albums"] = Value::Array(
+            self.remote_cache
+                .iter()
+                .rev()
+                .filter(|(kind, _, _, _)| kind == "albums" || kind == "song-album")
+                .filter_map(|(_, _, _, b)| catalog::decode_collections(b).ok())
+                .flatten()
+                .filter(|a| a.album)
+                .take(2)
+                .map(|a| a.to_json())
+                .collect(),
+        );
         document["likes"] = Value::Array(self.likes.iter().filter_map(to_json).collect());
         document["history"] = Value::Array(self.list.history.iter().filter_map(to_json).collect());
         document["collections"] = Value::Array(
@@ -2435,6 +2464,8 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
     action!(on_clear_search_history, |s, w| {
         s.recent_searches.clear();
         s.taste.hits.clear();
+        s.remote_cache
+            .retain(|(kind, _, _, _)| kind != "albums" && kind != "song-album");
         s.search_suggestions.clear();
         s.show_suggestions(&w, w.get_query().as_str());
         s.save(&w);
@@ -3578,6 +3609,7 @@ pub fn smoke(path: OsString) -> crate::Result<()> {
     loaded.load_library();
     assert_eq!(loaded.likes.len(), 1);
     assert_eq!(loaded.taste.hits.len(), 1);
+    assert!(loaded.taste.album_due.is_none());
     assert_eq!(loaded.saved_collections.len(), 2);
     assert_eq!(loaded.playlists[0].name, "Renamed fixture");
     assert_eq!(loaded.playlists[0].description, "Saved liner notes");
