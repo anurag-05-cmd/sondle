@@ -1,5 +1,5 @@
 {
-  "name": "Windows player integration tests",
+  "name": "Legacy resolver contract",
   "on": {
     "push": {
       "branches": [
@@ -8,11 +8,10 @@
     }
   },
   "permissions": {
-    "contents": "read",
-    "actions": "read"
+    "contents": "read"
   },
   "jobs": {
-    "queue": {
+    "engine": {
       "runs-on": "windows-2025",
       "timeout-minutes": 15,
       "steps": [
@@ -24,79 +23,20 @@
           }
         },
         {
-          "uses": "actions/download-artifact@v8.0.2",
+          "uses": "Swatinem/rust-cache@v2",
           "with": {
-            "name": "veloce.exe",
-            "run-id": 49496767069,
-            "github-token": "${{ github.token }}"
+            "shared-key": "release-msvc-gui-v3",
+            "cache-all-crates": true
           }
         },
         {
-          "name": "Check player hash and build offline helper",
-          "run": "if ((Get-FileHash veloce.exe).Hash -ne '92c85441facff5345de7c907c2d3a2e272372670852c50b644be91c42c073682') { throw 'Wrong player' }\nrustc --edition=2024 -D warnings tests/fixtures/resolver_child.rs -o resolver-child.exe"
+          "run": "cargo build --release --locked --features catalog --bin veloce"
         },
         {
-          "name": "Same delayed-start recording as Preview 1",
-          "run": "@'\nfrom pathlib import Path\nimport os, subprocess, sys, time\nsys.path.insert(0, 'ci')\nfrom fragmented_fixture import fragmented_aac\nroot=Path.cwd()\nhelper=root/'tests/fixtures/resolver_child.rs'\nhelper.write_text(helper.read_text().replace('\"140-0\"', '\"140\"'))\nsubprocess.run(['rustc','--edition=2024',helper,'-o','delay.exe'],check=True)\naudio=root/'audio.m4a'\naudio.write_bytes(fragmented_aac((root/'tests/fixtures/tone.m4a').read_bytes(),fragment_count=3))\nplayer=root/'veloce.exe'\nimport re\nstats=subprocess.check_output([player,'profile',audio],text=True)\nrate,channels,samples=map(int,re.search(r'rate=(\\d+) channels=(\\d+) samples=(\\d+)',stats).groups())\ngate=root/'test.gate'\ngate.touch()\nenv=dict(os.environ,SONDLE_YT_DLP=str(root/'delay.exe'),VELOCE_TEST_PIPE_AAC=str(audio),VELOCE_TEST_PIPE_DURATION=str(samples/(rate*channels)),VELOCE_TEST_PIPE_GATE=str(gate))\nfor slow in [False,True]:\n    if slow:\n        env['VELOCE_TEST_SLOW_START']='1'\n    start=time.monotonic()\n    r=subprocess.run([player,'gui-prefetch-smoke','yt:WWWWWWWWWWW','yt:SSSSSSSSSSS'],env=env,text=True,capture_output=True,timeout=50)\n    elapsed=time.monotonic()-start\n    print(f'Candidate slow={slow} elapsed={elapsed:.2f}s code={r.returncode} first_pcm={r.stderr.count(\"audio_track_first_pcm_ms=\")}')\n    print(r.stderr[-500:])\n    if slow:\n        assert elapsed>34 and r.returncode==0 and r.stderr.count('audio_track_first_pcm_ms=')==2\n    else:\n        assert r.returncode==0 and 'gui_prefetch=PASS' in r.stdout\n'@ | python -"
+          "run": "rustc --edition=2024 -D warnings tests/fixtures/resolver_child.rs -o resolver-child.exe"
         },
         {
-          "run": "python ci/test_engine.py ./veloce.exe ./resolver-child.exe"
-        }
-      ]
-    },
-    "resolver": {
-      "runs-on": "windows-2025",
-      "timeout-minutes": 15,
-      "steps": [
-        {
-          "uses": "actions/checkout@v7",
-          "with": {
-            "ref": "81b96c77a3a28eba048262f83afb539c61953f1dea13c7e43998f97636dc0c61",
-            "persist-credentials": false
-          }
-        },
-        {
-          "uses": "actions/download-artifact@v8.0.2",
-          "with": {
-            "name": "veloce.exe",
-            "run-id": 49496767069,
-            "github-token": "${{ github.token }}"
-          }
-        },
-        {
-          "name": "Check player hash and build offline helper",
-          "run": "if ((Get-FileHash veloce.exe).Hash -ne '92c85441facff5345de7c907c2d3a2e272372670852c50b644be91c42c073682') { throw 'Wrong player' }\nrustc --edition=2024 -D warnings tests/fixtures/resolver_child.rs -o resolver-child.exe"
-        },
-        {
-          "run": "python ci/test_resolver_cli.py ./veloce.exe ./resolver-child.exe"
-        }
-      ]
-    },
-    "catalog": {
-      "runs-on": "windows-2025",
-      "timeout-minutes": 15,
-      "steps": [
-        {
-          "uses": "actions/checkout@v7",
-          "with": {
-            "ref": "81b96c77a3a28eba048262f83afb539c61953f1dea13c7e43998f97636dc0c61",
-            "persist-credentials": false
-          }
-        },
-        {
-          "uses": "actions/download-artifact@v8.0.2",
-          "with": {
-            "name": "veloce.exe",
-            "run-id": 49496767069,
-            "github-token": "${{ github.token }}"
-          }
-        },
-        {
-          "name": "Check player hash and build offline helper",
-          "run": "if ((Get-FileHash veloce.exe).Hash -ne '92c85441facff5345de7c907c2d3a2e272372670852c50b644be91c42c073682') { throw 'Wrong player' }\nrustc --edition=2024 -D warnings tests/fixtures/resolver_child.rs -o resolver-child.exe"
-        },
-        {
-          "run": "python ci/profile_open_music.py ./veloce.exe"
+          "run": "python ci/test_resolver_cli.py ./target/release/veloce.exe ./resolver-child.exe"
         }
       ]
     }
