@@ -455,7 +455,7 @@ impl State {
                     if p.connected() {
                         "Could not remove the saved connection."
                     } else {
-                        "Disconnected on this PC."
+                        "Disconnected on this PC. Connect again to choose another account."
                     }
                     .into(),
                 );

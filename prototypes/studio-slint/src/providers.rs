@@ -198,7 +198,14 @@ fn callback(line: &str, state: &str, path: &str) -> Option<Outcome<String>> {
         let value = it.next()?.1.into_owned();
         it.next().is_none().then_some(value)
     };
-    if one("state")? != state {
+    if one("state")? != state
+        || url.fragment().is_some()
+        || url
+            .query_pairs()
+            .filter(|(k, _)| k == "error" || k == "code")
+            .count()
+            != 1
+    {
         return None;
     }
     Some(if one("error").is_some() {
@@ -219,7 +226,7 @@ pub(in super::super) fn wait(
         .set_nonblocking(true)
         .map_err(|_| "Cannot listen for sign-in.")?;
     let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(180) && !stop.load(Ordering::Relaxed) {
+    while start.elapsed() < Duration::from_secs(300) && !stop.load(Ordering::Relaxed) {
         let (mut socket, _) = match listener.accept() {
             Ok(s) => s,
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -232,14 +239,23 @@ pub(in super::super) fn wait(
         let _ = socket.set_write_timeout(Some(Duration::from_secs(2)));
         let mut buf = [0u8; 8192];
         let mut n = 0;
-        while n < buf.len() && !buf[..n].contains(&b'\n') {
+        let accepted = Instant::now();
+        while n < buf.len()
+            && !buf[..n].contains(&b'\n')
+            && accepted.elapsed() < Duration::from_secs(3)
+            && !stop.load(Ordering::Relaxed)
+        {
             match socket.read(&mut buf[n..]) {
                 Ok(0) | Err(_) => break,
                 Ok(m) => n += m,
             }
         }
         let line = std::str::from_utf8(&buf[..n]).unwrap_or_default();
-        let answer = callback(line, state, path);
+        let answer = if line.contains('\n') {
+            callback(line, state, path)
+        } else {
+            None
+        };
         let text = match answer {
             Some(Ok(_)) => "Authorization received. Return to Sondle to finish connecting.",
             Some(Err(_)) => "Sign-in declined. Return to Sondle.",
@@ -263,21 +279,26 @@ fn decode_refresh(raw: &str) -> (&str, bool) {
         None => (raw, false),
     }
 }
+const UNAUTHORIZED: &str = "Provider rejected the access token. Disconnect and sign in again.";
 fn request(req: RequestBuilder) -> Outcome<Value> {
     let response = req
         .send()
         .map_err(|_| "Cannot reach the provider. Check your connection.")?;
-    match response.status().as_u16() {
+    let status = response.status().as_u16();
+    match status {
         200..=299 => {}
         400 | 401 => {
             let mut body = Vec::new();
             let _ = response.take(8192).read_to_end(&mut body);
-            let invalid =
-                serde_json::from_slice::<Value>(&body).is_ok_and(|v| v["error"] == "invalid_grant");
-            return Err(if invalid {
-                EXPIRED
-            } else {
-                "Provider rejected the request. Reconnect or check access."
+            let error = serde_json::from_slice::<Value>(&body).unwrap_or_default();
+            return Err(match error["error"].as_str() {
+                Some("invalid_grant") => EXPIRED,
+                Some("invalid_client" | "unauthorized_client") => {
+                    "Provider rejected this app registration. Check the approved desktop client."
+                }
+                Some("invalid_scope") => "This app has not been approved for the requested scope.",
+                _ if status == 401 => UNAUTHORIZED,
+                _ => "Provider rejected the request. Check application access.",
             });
         }
         403 => {
@@ -439,8 +460,16 @@ impl Provider {
                 ("code_challenge_method", "S256"),
             ]);
             if self == YouTube {
-                url.query_pairs_mut()
-                    .extend_pairs([("access_type", "offline"), ("prompt", "consent")]);
+                url.query_pairs_mut().extend_pairs([
+                    ("access_type", "offline"),
+                    ("prompt", "select_account consent"),
+                ]);
+            }
+            if self == Spotify {
+                url.query_pairs_mut().append_pair("show_dialog", "true");
+            }
+            if stop.load(Ordering::Relaxed) {
+                return Err("Cancelled.");
             }
             if !accounts::browser(url.as_str()) {
                 return Err("Set a default browser to sign in.");
@@ -466,11 +495,12 @@ impl Provider {
         }
         let access = v["access_token"]
             .as_str()
+            .filter(|token| !token.trim().is_empty() && token.len() <= 8192)
             .ok_or("No access token returned.")?;
         if stop.load(Ordering::Relaxed) {
             return Err("Cancelled.");
         }
-        if let Some(next) = v["refresh_token"].as_str() {
+        if let Some(next) = v["refresh_token"].as_str().filter(|v| !v.trim().is_empty()) {
             let stored = if self == Spotify && library {
                 format!("v8-library\n{next}")
             } else {
@@ -598,12 +628,29 @@ pub(super) fn load(
         && (likes
             || albums
             || matches!(selection, Some(Selection::Album(..) | Selection::Track(_))));
-    let token = p.grant(client, stop, library)?;
-    let get = |url: &str| client.get(url).bearer_auth(&token);
+    let mut token = p.grant(client, stop, library)?;
+    // Retry a rejected read once per import, using the newest rotated refresh
+    // token. Never replay authorization codes, permission denials or quotas.
+    let mut retried = false;
+    let mut read = |req: RequestBuilder| -> Outcome<Value> {
+        if stop.load(Ordering::Relaxed) {
+            return Err("Cancelled.");
+        }
+        let first = req.try_clone().ok_or("Cannot prepare library request.")?;
+        match request(first.bearer_auth(&token)) {
+            Err(UNAUTHORIZED) if !retried && !stop.load(Ordering::Relaxed) => {
+                retried = true;
+                token = p.grant(client, stop, library)?;
+                request(req.bearer_auth(&token))
+            }
+            result => result,
+        }
+    };
+    let get = |url: &str| client.get(url);
     let mut owner = String::new();
     // Reading a shared playlist is insufficient permission to transfer it.
     if p == Spotify && !library {
-        let user = request(get("https://api.spotify.com/v1/me"))?;
+        let user = read(get("https://api.spotify.com/v1/me"))?;
         owner = user["id"]
             .as_str()
             .filter(|v| !v.is_empty())
@@ -619,7 +666,7 @@ pub(super) fn load(
         } else {
             "album"
         };
-        let membership = request(
+        let membership = read(
             get("https://api.spotify.com/v1/me/library/contains")
                 .query(&[("uris", format!("spotify:{kind}:{id}"))]),
         )?;
@@ -629,7 +676,7 @@ pub(super) fn load(
     }
     let base=match (p,selection){
         (Spotify,Some(Selection::Track(id)))=>{
-            let row=spotify_row(&request(get(&format!("https://api.spotify.com/v1/tracks/{id}")))?);
+            let row=spotify_row(&read(get(&format!("https://api.spotify.com/v1/tracks/{id}")))?);
             let track=row.track.as_ref().ok_or("This recording is unavailable.")?;
             return Ok(Loaded::Lists(vec![Source{name:clean(&track.track_name,48),items:vec![row]}]))
         }
@@ -637,7 +684,7 @@ pub(super) fn load(
         (YouTube,None)=>"https://www.googleapis.com/youtube/v3/playlists?part=snippet,contentDetails&mine=true&fields=nextPageToken,items(id,snippet/title,contentDetails/itemCount)".to_owned(),
         (Spotify,Some(Selection::Playlist(id,label)))=>{
             let addr=format!("https://api.spotify.com/v1/playlists/{id}");
-            let meta=request(get(&addr).query(&[("fields","name,owner(id)")]))?;
+            let meta=read(get(&addr).query(&[("fields","name,owner(id)")]))?;
             if !owned(&meta,&owner){return Err("Only playlists you own can be transferred from Spotify.")}
             name=clean(meta["name"].as_str().unwrap_or(&label),48);
             format!("{addr}/items")
@@ -657,7 +704,7 @@ pub(super) fn load(
         (Spotify,Some(Selection::Albums))=>"https://api.spotify.com/v1/me/albums".to_owned(),
         (Spotify,Some(Selection::Album(id,label)))=>{
             name=if label.is_empty(){
-                let meta=request(get(&format!("https://api.spotify.com/v1/albums/{id}")))?;
+                let meta=read(get(&format!("https://api.spotify.com/v1/albums/{id}")))?;
                 clean(meta["name"].as_str().unwrap_or("Saved album"),48)
             }else{label};
             format!("https://api.spotify.com/v1/albums/{id}/tracks")
@@ -705,7 +752,7 @@ pub(super) fn load(
                 }
             }
         };
-        let v = request(req)?;
+        let v = read(req)?;
         let rows = v["items"]
             .as_array()
             .filter(|r| r.len() <= 50)
@@ -813,6 +860,19 @@ mod tests {
             callback("GET /?state=a&error=denied HTTP/1.1", "a", "/"),
             Some(Err(_))
         ));
+    }
+    #[test]
+    fn rejects_ambiguous_or_incomplete_grants() {
+        for query in [
+            "state=a&code=1&code=2",
+            "state=a&error=x&code=2",
+            "state=a&code=x#fragment",
+            "code=1",
+        ] {
+            assert!(callback(&format!("GET /?{query} HTTP/1.1"), "a", "/").is_none());
+        }
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        assert!(wait(listener, "a", "/", &AtomicBool::new(true)).is_err());
     }
     #[test]
     fn loopback_ignores_unrelated_navigation_and_finishes() {
