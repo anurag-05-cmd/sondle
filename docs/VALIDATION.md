@@ -1,8 +1,33 @@
-# Windows candidate verification
+# Windows playback verification
+
+## Preview 2
+
+The [published Windows preview](https://github.com/anurag-05-cmd/sondle/releases/tag/windows-0.1.0-preview.2) uses [81b96c7](https://github.com/anurag-05-cmd/sondle/tree/81b96c77a3a28eba048262f83afb539c61953f1dea13c7e43998f97636dc0c61). [Publication checks](https://github.com/anurag-05-cmd/sondle/actions/runs/49498334601) fetched the installer, portable ZIP and SHA256SUMS without credentials and compared their digests to the staged files. Windows may flag the unsigned installer as unrecognized. Keep security protections enabled.
+
+### Reproducing the playback regression
+
+These tests run the production search and playlist queue with a paced mixer and no physical output device. A controlled resolver delivered two real fragmented AAC fixtures with the standard format ID. Each track is about 6.7 seconds long. The delayed case waits 21 seconds before the first track sends metadata or audio. Times include decoding and paced playback.
+
+| First track | [Preview 1](https://github.com/anurag-05-cmd/sondle/actions/runs/49497159483) | [Preview 2](https://github.com/anurag-05-cmd/sondle/actions/runs/49497472434/job/152379069363) |
+|---|---|---|
+| Immediate | Both tracks, 13.58 s | Both tracks, 13.56 s |
+| Delayed | First skipped, 26.78 s | Both tracks, 34.59 s |
+
+Preview 1 exhausted the 20-second stall timer while opening the stream. Preview 2 gives startup up to 60 seconds and retains the 20-second limit after data arrives. The first decoded samples in the delayed case arrived after 21.016 seconds. Replacing the helper version alone would not address that timeout.
+
+On a Windows PC, the original search selection failed twice at 0:00. After an in-place upgrade, the installed player and both helpers matched the expected hashes. The same live search selection took roughly 39 seconds to start. The clock advanced to 0:10 and playback was paused. Library history and the liked count remained visible. Startup latency remains high. This single check does not establish universal catalogue availability, a complete live playlist transition or a separate live portable run.
+
+### Checks and limits
+
+- [Windows candidate](https://github.com/anurag-05-cmd/sondle/actions/runs/49496767069) passed 49 desktop tests, formatting, strict Clippy, silent install, reinstall, library sentinel, uninstall and both package tests. The latter checked helper hashes, the actual resolver's offline format selection, delayed alternate AAC, both tracks reaching PCM and a simulated verification denial that stops the queue. The delayed stream uses a test resolver.
+- [Core tests and Clippy](https://github.com/anurag-05-cmd/sondle/actions/runs/49496937605/job/152377226684) passed 86 tests with one opt-in external test ignored. A separate [live catalogue check](https://github.com/anurag-05-cmd/sondle/actions/runs/49497472434/job/152379070026) decoded all three open recordings. The external resolver diagnostic initially invoked legacy-only GUI commands on the Studio executable. The [full legacy suite](https://github.com/anurag-05-cmd/sondle/actions/runs/49497631845) passed on the corresponding engine binary.
+- The hosted player averaged 40.95 MB idle versus 41.05 MB in the previous candidate. Peak working sets across the process tree were 44.85 MB with 1,000 likes, 26.83 MB in the offline smoke test and 15.76 MB in the combined offline probe. All four sample sets were complete. The 30 MB idle target remains unmet. These figures exclude a full concurrent live search, resolver, playback and sync workload, so the 150 MB ceiling remains unverified for that workload.
+
+## Earlier Preview 1 candidate verification
 
 Built from [bcb509b](https://github.com/anurag-05-cmd/sondle/commit/bcb509bf6cef332551021a23785171c17208650c3b7c8a96b08aa2beddca0164) on the sondle-upgrades branch. [Windows checks](https://github.com/anurag-05-cmd/sondle/actions/runs/49378772771) passed. No tag, public release or cloud deployment was created.
 
-## Acceptance decision
+### Original acceptance decision
 
 Hold public rollout. Native idle exceeds 30 MB. The tests do not establish a 150 MB maximum under live concurrent workloads. The packaged build has no account origin or update verification key. The settings page explains these limitations.
 
