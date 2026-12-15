@@ -534,7 +534,7 @@ impl State {
             "autoplay": self.autoplay,
             "update_mode":self.updates.mode,"preview_channel":self.updates.preview,
             "history_disabled":self.history_log.disabled,"discord":self.presence.enabled,
-        "cloud":self.cloud.metadata,"sync_history":self.cloud.history,
+            "cloud":self.cloud.metadata,"sync_history":self.cloud.history,
             "personal_backup":self.cloud.personal,"manual_backup":self.cloud.manual,
             "recent_searches": self.recent_searches,
             "listening":self.taste.stats,"hidden":self.taste.hidden,
@@ -3339,6 +3339,10 @@ pub fn snapshots(folder: OsString) -> crate::Result<()> {
             window.invoke_audio_action(17, 6);
             save("Audio.png")?;
             window.set_audio_open(false);
+            state
+                .borrow_mut()
+                .downloads
+                .load(&std::env::temp_dir(), &serde_json::Value::Null);
             window.set_downloads_open(true);
             state.borrow_mut().poll_downloads(&window);
             save("Downloads.png")?;

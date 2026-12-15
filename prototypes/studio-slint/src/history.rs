@@ -265,15 +265,17 @@ impl State {
         if h.disabled {
             return;
         }
-        if h.events.len() >= 128
+        let due = h.events.len() >= 128
             || h.flush_at
-                .is_some_and(|at| at.elapsed() >= Duration::from_secs(60))
-        {
-            if !h.flush(path) {
-                h.disabled = true;
-                ui.set_insight_summary("History paused. Storage is busy.".into());
-                return;
-            }
+                .is_some_and(|at| at.elapsed() >= Duration::from_secs(60));
+        if due && !h.flush(path) {
+            h.disabled = true;
+            h.preserved = Some(self.list.history.clone());
+            self.cloud.history = false;
+            ui.set_history_enabled(false);
+            ui.set_sync_history(false);
+            ui.set_insight_summary("History paused. Storage is busy.".into());
+            return;
         }
         let Some(s) = &self.snapshot else {
             h.last = None;

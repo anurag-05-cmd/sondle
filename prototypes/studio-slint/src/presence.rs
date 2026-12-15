@@ -9,9 +9,13 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use windows_sys::Win32::System::Pipes::PeekNamedPipe;
-const CLIENT: Option<&str> = option_env!("SONDLE_DISCORD_CLIENT_ID");
+// Discord application identifier. Rich Presence uses no bot token or client secret.
+const CLIENT: &str = match option_env!("SONDLE_DISCORD_CLIENT_ID") {
+    Some(v) if !v.is_empty() => v,
+    _ => "1582413211167097013",
+};
 pub(super) fn ready() -> bool {
-    CLIENT.is_some_and(|v| v.parse::<u64>().is_ok_and(|id| id > 0))
+    CLIENT.parse::<u64>().is_ok_and(|id| id > 0)
 }
 fn send(pipe: &mut File, op: u32, data: Value) -> io::Result<()> {
     let json = data.to_string();
@@ -144,13 +148,12 @@ impl State {
         p.key = Some((id.clone(), paused));
         let short = |t: &str| t.chars().take(96).collect::<String>();
         let mut data = json!({"type":2,"details":short(&i.title),"state":if paused{format!("Paused · {}",short(&i.subtitle))}else{short(&i.subtitle)}});
-        if let Some(r) = self
+        let album = self
             .known
             .iter()
             .find(|r| r.item.entry == i.entry && !r.album.is_empty())
-        {
-            data["assets"] = json!({"large_image":"sondle","large_text":short(&r.album)});
-        }
+            .map_or_else(|| "Sondle".to_owned(), |r| short(&r.album));
+        data["assets"] = json!({"large_image":"sondle","large_text":album});
         if !paused {
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
