@@ -69,7 +69,14 @@ slint::include_modules!();
 
 fn playback_message(reason: &str) -> &str {
     match reason {
-        "ResolverMissing" => "Missing yt-dlp. Reinstall Sondle.",
+        "ResolverMissing" => "Sondle could not start the catalogue.",
+        "BootstrapMissing" => {
+            "YouTube Music configuration unavailable. Check for a newer experimental build."
+        }
+        "CipheredAudio" => "This recording requires a signature the native player cannot process.",
+        "ProtectedAudio" => "This recording requires protected playback.",
+        "ExpiredTicket" => "The audio link expired. Select the track again.",
+        "LiveStreamOffline" => "This live stream is offline.",
         "ResolverTimeout" | "ResolverTransferTimeout" | "MediaPipeIdleTimeout" => {
             "Audio provider timed out"
         }

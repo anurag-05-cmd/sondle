@@ -315,3 +315,21 @@ fn never_accept_expired_ambiguous_or_protected_media() {
         Err(ProviderError::ProtectedAudio)
     ));
 }
+
+#[test]
+fn music_worker_config_needs_no_browser_or_script_execution() {
+    use super::protocol::music_version;
+    let js = r#"self.config={"INNERTUBE_CLIENT_NAME":"WEB_REMIX","INNERTUBE_CLIENT_VERSION":"1.20261213.16.00"};importScripts("/never-execute");"#;
+    assert_eq!(music_version(js).as_deref(), Ok("1.20261213.16.00"));
+    for invalid in [
+        "<title>Your browser is deprecated, please upgrade.</title>".to_owned(),
+        js.replace("WEB_REMIX", "WEB"),
+        js.replace("1.20261213.16.00", "1.2"),
+        format!("<html>{js}"),
+    ] {
+        assert_eq!(
+            music_version(&invalid),
+            Err(ProviderError::BootstrapMissing)
+        );
+    }
+}

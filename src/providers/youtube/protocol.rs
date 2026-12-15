@@ -79,3 +79,17 @@ pub(super) fn valid_version(value: &str) -> bool {
         && value.bytes().all(|c| c.is_ascii_digit() || c == b'.')
         && value.contains('.')
 }
+
+pub(super) fn music_version(script: &str) -> Result<String> {
+    // Read the config object as JSON data without evaluating any JavaScript.
+    let music = script
+        .split_once("\"INNERTUBE_CLIENT_NAME\"")
+        .and_then(|(_, tail)| tail.trim_start().strip_prefix(':'))
+        .is_some_and(|value| value.trim_start().starts_with("\"WEB_REMIX\""));
+    if !music || script.trim_start().starts_with('<') {
+        return Err(ProviderError::BootstrapMissing);
+    }
+    find_client_version(script)
+        .filter(|v| v.starts_with("1.20") && v.len() >= 12)
+        .ok_or(ProviderError::BootstrapMissing)
+}

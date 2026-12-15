@@ -1,12 +1,13 @@
-use super::protocol::{append, check_status, find_client_version, retry_once, valid_version};
+use super::protocol::{append, check_status, retry_once};
 use super::{ProviderError, Result};
 use crate::transport::Cancellation;
 use reqwest::{Client, RequestBuilder};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const MAX_RESPONSE: usize = 1024 * 1024;
-const MAX_BOOTSTRAP: usize = 2 * 1024 * 1024;
+const MAX_BOOTSTRAP: usize = 128 * 1024;
+const CONFIG: &str = "https://music.youtube.com/sw.js";
 const HOME: &str = "https://music.youtube.com/";
 
 pub(super) struct Session {
@@ -15,7 +16,7 @@ pub(super) struct Session {
     pub requests: u64,
     pub bytes: u64,
     pub stop: Cancellation,
-    version: Option<String>,
+    version: Option<(String, Instant)>,
 }
 
 impl Session {
@@ -82,24 +83,21 @@ impl Session {
     }
 
     fn version(&mut self) -> Result<&str> {
-        if self.version.is_none() {
-            let bytes = self.fetch(
-                self.client.get(HOME).header("Accept", "text/html"),
-                MAX_BOOTSTRAP,
-            )?;
-            let page = std::str::from_utf8(&bytes).map_err(|_| ProviderError::InvalidResponse)?;
-            // A pinned public client version is an explicit test configuration,
-            // not an automatic fallback across identities or access controls.
-            // Do not use it after an HTTP denial or a rate limit.
-            let fallback = std::env::var("VELOCE_MUSIC_CLIENT_VERSION").ok();
-            self.version = Some(
-                find_client_version(page)
-                    .or_else(|| fallback.filter(|version| valid_version(version)))
-                    .ok_or(ProviderError::BootstrapMissing)?,
-            );
+        if self
+            .version
+            .as_ref()
+            .is_none_or(|(_, at)| at.elapsed() >= Duration::from_secs(3600))
+        {
+            // Read only the public WEB_REMIX configuration. Never execute scripts,
+            // substitute a different client or retry a refusal with another identity.
+            let bytes = self.fetch(self.client.get(CONFIG), MAX_BOOTSTRAP)?;
+            let script = std::str::from_utf8(&bytes).map_err(|_| ProviderError::InvalidResponse)?;
+            let version = super::protocol::music_version(script)?;
+            self.version = Some((version, Instant::now()));
         }
         self.version
-            .as_deref()
+            .as_ref()
+            .map(|(s, _)| s.as_str())
             .ok_or(ProviderError::InvalidResponse)
     }
 
