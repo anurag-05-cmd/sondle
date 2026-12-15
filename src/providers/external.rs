@@ -9,6 +9,7 @@ use std::os::windows::io::{AsRawHandle, BorrowedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
@@ -81,6 +82,7 @@ impl Drop for Permit<'_> {
     }
 }
 
+static AUDIO_WAITERS: AtomicUsize = AtomicUsize::new(0);
 static SINGLE_FLIGHT: Gate = Gate::new();
 // One metadata-only search can coexist with the audio resolver. Never
 // acquire both locks: search must not wait for a streaming FIFO to drain.
@@ -680,7 +682,10 @@ impl YtDlpCliResolver {
         {
             return Err(ProviderError::InvalidInput);
         }
-        let flight = SINGLE_FLIGHT.acquire(TIMEOUT, cancel)?;
+        AUDIO_WAITERS.fetch_add(1, Ordering::AcqRel);
+        let flight = SINGLE_FLIGHT.acquire(TIMEOUT, cancel);
+        AUDIO_WAITERS.fetch_sub(1, Ordering::AcqRel);
+        let flight = flight?;
         let job = Job::new()?;
         let mut command = self.resolver_command(javascript)?;
         command.args([
@@ -1061,12 +1066,64 @@ fn execute_with_gate(command: Command, timeout: Duration, gate: &Gate) -> Result
 }
 
 fn execute_bounded(
-    mut command: Command,
+    command: Command,
     timeout: Duration,
     gate: &Gate,
     limit: usize,
 ) -> Result<Output> {
     let _flight = gate.acquire(timeout, None)?;
+    supervise(command, timeout, limit, None)
+}
+
+// Metadata only. --simulate prevents writes including subtitle sidecars.
+// URLs in the returned projection are private and must never be logged.
+pub fn caption_manifest(id: &str, cancelled: &AtomicBool) -> Result<Vec<u8>> {
+    if !super::catalog::valid_id(id) {
+        return Err(ProviderError::InvalidInput);
+    }
+    let mut command = YtDlpCliResolver::from_env().resolver_command(false)?;
+    command
+        .args([
+            "--simulate",
+            "--skip-download",
+            "--no-playlist",
+            "--ignore-no-formats-error",
+            "--write-subs",
+            "--write-auto-subs",
+            "--sub-format",
+            "json3",
+            "--sub-langs",
+            "all,-live_chat",
+            "--print",
+            "%(.{id,duration,language,requested_subtitles})j",
+            "--",
+        ])
+        .arg(format!("https://www.youtube.com/watch?v={id}"));
+    // Wait off the UI thread. An audio job may interrupt a running lookup
+    // and never competes with a second yt-dlp process.
+    let stop = || cancelled.load(Ordering::Acquire) || AUDIO_WAITERS.load(Ordering::Acquire) != 0;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let _permit = loop {
+        if stop() || Instant::now() >= deadline {
+            return Err(ProviderError::ResolverTimeout);
+        }
+        match SINGLE_FLIGHT.acquire(Duration::from_millis(150), None) {
+            Err(ProviderError::ResolverTimeout) => continue,
+            result => break result?,
+        }
+    };
+    if stop() {
+        return Err(ProviderError::ResolverTimeout);
+    }
+    Ok(supervise(command, Duration::from_secs(12), 128 * 1024, Some(&stop))?.stdout)
+}
+
+fn supervise(
+    mut command: Command,
+    timeout: Duration,
+    limit: usize,
+    cancel: Option<&dyn Fn() -> bool>,
+) -> Result<Output> {
     let job = Job::new()?;
     let mut child = command
         .creation_flags(CREATE_NO_WINDOW)
@@ -1100,7 +1157,20 @@ fn execute_bounded(
     std::thread::spawn(move || {
         let _ = err_tx.send(drain(stderr));
     });
-    let status = wait_for_child(&mut child, timeout);
+    let status = if let Some(cancel) = cancel {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if cancel() || Instant::now() >= deadline {
+                break Err(ProviderError::ResolverTimeout);
+            }
+            match wait_for_child(&mut child, Duration::from_millis(80)) {
+                Err(ProviderError::ResolverTimeout) => continue,
+                result => break result,
+            }
+        }
+    } else {
+        wait_for_child(&mut child, timeout)
+    };
     let peak_commit = job.peak_commit();
     // Close even on errors: kill remaining assigned descendants before draining pipes.
     drop(job);
@@ -1341,6 +1411,19 @@ ERROR: unable to download video data: HTTP Error 403: Forbidden"#,
         assert_eq!(ambiguous["phase_hint"], "media_bytes_started");
         assert_eq!(ambiguous["reported_http_statuses"], json!([]));
         assert!(!ambiguous.to_string().contains("https://"));
+    }
+
+    #[test]
+    fn captions_validate_before_launch_and_honor_cancellation() {
+        let cancelled = AtomicBool::new(true);
+        assert_eq!(
+            caption_manifest("--help", &cancelled),
+            Err(ProviderError::InvalidInput)
+        );
+        assert_eq!(
+            caption_manifest("aaaaaaaaaaa", &cancelled),
+            Err(ProviderError::ResolverTimeout)
+        );
     }
 
     #[test]

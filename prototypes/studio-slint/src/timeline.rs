@@ -72,6 +72,10 @@ impl Timeline {
                 ..Self::default()
             };
         }
+        Self::from_cues(timed, offset)
+    }
+
+    pub fn from_cues(mut timed: Vec<(i64, String)>, offset: i64) -> Self {
         timed.sort_by_key(|r| r.0);
         let mut lines: Vec<(i64, String)> = Vec::new();
         for (time, text) in timed {

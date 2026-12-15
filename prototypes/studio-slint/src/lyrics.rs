@@ -4,7 +4,13 @@ use super::{
     timeline::{Timeline, matches},
 };
 use std::io::Read;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{
+    Arc, Mutex, OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
+mod captions {
+    include!("captions.rs");
+}
 use std::time::Instant;
 
 pub(super) fn client() -> Option<&'static reqwest::blocking::Client> {
@@ -13,6 +19,17 @@ pub(super) fn client() -> Option<&'static reqwest::blocking::Client> {
         .get_or_init(|| {
             reqwest::blocking::Client::builder()
                 .https_only(true)
+                .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                    // A signed timedtext URL must never leave the validated endpoint.
+                    if attempt.previous().first().is_some_and(|u| {
+                        u.path() == "/api/timedtext" || u.host_str() == Some("lrclib.net")
+                    }) || attempt.previous().len() >= 10
+                    {
+                        attempt.stop()
+                    } else {
+                        attempt.follow()
+                    }
+                }))
                 .user_agent(concat!(
                     "Sondle/",
                     env!("CARGO_PKG_VERSION"),
@@ -39,26 +56,53 @@ fn read(reader: impl Read) -> Result<String, &'static str> {
     }
     Ok(text)
 }
-fn lookup(item: Item, album: String, duration: u64, online: bool) -> Lookup {
+fn lookup(item: Item, album: String, duration: u64, cancelled: &AtomicBool) -> Lookup {
     if let Entry::File(path) = &item.entry {
         let path = PathBuf::from(path).with_extension("lrc");
         let file =
             std::fs::File::open(path).map_err(|_| "No matching .lrc beside the audio file")?;
         return Ok((Timeline::parse(&read(file)?), "Local LRC"));
     }
-    if !online {
-        return Err("Use Look up to send track details to LRCLIB");
+    if cancelled.load(Ordering::Acquire) {
+        return Err("Lookup cancelled");
     }
-    if item.subtitle.is_empty() || item.title.is_empty() || duration == 0 || album.is_empty() {
-        return Err("Missing album, artist or duration for exact match");
+    let result = lrclib(&item, &album, duration);
+    with_captions(result, &item.entry, cancelled, |id| {
+        captions::lookup(id, duration, cancelled)
+    })
+}
+
+fn with_captions(
+    primary: Lookup,
+    entry: &Entry,
+    cancelled: &AtomicBool,
+    fetch: impl FnOnce(&str) -> Lookup,
+) -> Lookup {
+    if let Entry::External(id) = entry
+        && !cancelled.load(Ordering::Acquire)
+        && primary
+            .as_ref()
+            .ok()
+            .is_none_or(|(t, _)| t.lines.is_empty())
+    {
+        return fetch(id);
+    }
+    primary
+}
+
+fn lrclib(item: &Item, album: &str, duration: u64) -> Lookup {
+    if item.subtitle.is_empty() || item.title.is_empty() || !(500..=3_600_000).contains(&duration) {
+        return Err("Missing artist, title or duration");
     }
     let mut url =
-        reqwest::Url::parse("https://lrclib.net/api/get-cached").map_err(|_| "Invalid provider")?;
+        reqwest::Url::parse("https://lrclib.net/api/get").map_err(|_| "Invalid provider")?;
     url.query_pairs_mut()
         .append_pair("track_name", &item.title)
         .append_pair("artist_name", &item.subtitle)
-        .append_pair("album_name", &album)
         .append_pair("duration", &((duration + 500) / 1000).to_string());
+    if !album.trim().is_empty() {
+        url.query_pairs_mut().append_pair("album_name", album);
+    }
     static RETRY: Mutex<Option<Instant>> = Mutex::new(None);
     if RETRY
         .lock()
@@ -70,32 +114,50 @@ fn lookup(item: Item, album: String, duration: u64, online: bool) -> Lookup {
     let response = client()
         .ok_or("Network unavailable")?
         .get(url)
+        .timeout(Duration::from_secs(5))
         .send()
         .map_err(|_| "Offline or timed out")?;
-    if response.status().as_u16() == 429 {
+    if matches!(response.status().as_u16(), 429 | 503) {
         let seconds = response
             .headers()
             .get("Retry-After")
             .and_then(|x| x.to_str().ok())
             .and_then(|s| s.parse::<u64>().ok())
             .unwrap_or(60);
-        *RETRY.lock().map_err(|_| "Provider unavailable")? =
-            Instant::now().checked_add(Duration::from_secs(seconds.max(1)));
+        let jitter = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .subsec_millis()
+            % 300;
+        let delay = Duration::from_secs(seconds.max(1))
+            .saturating_add(Duration::from_millis(jitter.into()));
+        *RETRY.lock().map_err(|_| "Provider unavailable")? = Instant::now()
+            .checked_add(delay)
+            .or_else(|| Instant::now().checked_add(Duration::from_secs(86400)));
         return Err("LRCLIB busy. Try later.");
     }
     let missing = "No exact LRCLIB match";
     if !response.status().is_success() {
         return Err(missing);
     }
-    let v: serde_json::Value = serde_json::from_str(&read(response)?).map_err(|_| missing)?;
+    parse_lrclib(&read(response)?, item, album, duration)
+}
+
+fn parse_lrclib(body: &str, item: &Item, album: &str, duration: u64) -> Lookup {
+    let missing = "No exact LRCLIB match";
+    let v: serde_json::Value = serde_json::from_str(body).map_err(|_| missing)?;
     if !matches(&item.title, v["trackName"].as_str().unwrap_or_default())
         || !matches(&item.subtitle, v["artistName"].as_str().unwrap_or_default())
-        || !matches(&album, v["albumName"].as_str().unwrap_or_default())
+        || (!album.trim().is_empty()
+            && !matches(album, v["albumName"].as_str().unwrap_or_default()))
         || v["duration"]
             .as_f64()
             .is_none_or(|n| (n * 1000.0 - duration as f64).abs() > 1800.0)
     {
         return Err(missing);
+    }
+    if v["instrumental"] == true {
+        return Ok((Timeline::parse("Instrumental"), "LRCLIB"));
     }
     let mut timeline = Timeline::parse(v["syncedLyrics"].as_str().unwrap_or_default());
     if timeline.lines.is_empty() {
@@ -115,6 +177,7 @@ pub(super) struct Panel {
     active: i32,
     due: bool,
     online: bool,
+    cancelled: Arc<AtomicBool>,
 }
 impl Panel {
     fn publish(&mut self, ui: &Studio, now: u64) {
@@ -153,6 +216,7 @@ impl State {
                 if !ui.get_show_lyrics() {
                     ui.window().set_fullscreen(false);
                     ui.set_wide_lyrics(false);
+                    p.cancelled.store(true, Ordering::Release);
                     let pending = p.job.take();
                     *p = Panel {
                         job: pending,
@@ -165,7 +229,7 @@ impl State {
                 ui.set_wide_lyrics(!ui.get_wide_lyrics());
                 ui.window().set_fullscreen(ui.get_wide_lyrics());
             }
-            -3 if p.job.is_none() => {
+            -3 if p.job.is_none() || p.cancelled.load(Ordering::Acquire) => {
                 p.online = true;
                 p.due = true;
             }
@@ -206,6 +270,7 @@ impl State {
         if current.map(|i| &i.entry) != p.entry.as_ref()
             || current.is_none() && !p.timeline.lines.is_empty()
         {
+            p.cancelled.store(true, Ordering::Release);
             p.entry = current.map(|i| i.entry.clone());
             p.timeline = Timeline::default();
             p.manual = false;
@@ -221,9 +286,11 @@ impl State {
                 Err(mpsc::TryRecvError::Empty) => return,
                 Err(_) => Err("Lyrics unavailable"),
             };
-            if Some(entry) == p.entry.as_ref() && !p.due {
+            if Some(entry) == p.entry.as_ref() && !p.due && !p.cancelled.load(Ordering::Acquire) {
                 match result {
                     Ok((t, label)) if !t.lines.is_empty() => {
+                        p.manual = false;
+                        p.start = 0;
                         p.timeline = t;
                         ui.set_lyric_status(label.into());
                     }
@@ -243,6 +310,17 @@ impl State {
         };
         if p.due {
             p.due = false;
+            if !p.online && !matches!(item.entry, Entry::File(_)) {
+                ui.set_lyric_status(
+                    if matches!(item.entry, Entry::External(_)) {
+                        "Look up lyrics on LRCLIB, then YouTube captions if needed."
+                    } else {
+                        "Look up lyrics on LRCLIB."
+                    }
+                    .into(),
+                );
+                return;
+            }
             let album = self
                 .known
                 .iter()
@@ -250,16 +328,74 @@ impl State {
                 .map(|r| r.album.clone())
                 .unwrap_or_default();
             let item = item.clone();
-            let online = p.online;
+            p.cancelled = Arc::new(AtomicBool::new(false));
+            let cancelled = p.cancelled.clone();
             let ms = duration.or(item.duration_ms).unwrap_or_default();
             let (tx, rx) = mpsc::sync_channel(1);
             p.job = Some((item.entry.clone(), rx));
             ui.set_lyric_status("Checking lyrics…".into());
             std::thread::spawn(move || {
-                let _ = tx.send(lookup(item, album, ms, online));
+                let _ = tx.send(lookup(item, album, ms, &cancelled));
             });
         } else if p.active != p.timeline.active(now, p.offset) {
             p.publish(ui, now);
         }
+    }
+}
+
+#[cfg(test)]
+mod lookup_tests {
+    use super::*;
+    #[test]
+    fn exact_match_without_album_and_version_guard() {
+        let mut item = Item::from(Entry::External("aaaaaaaaaaa".into()));
+        item.title = "Test".into();
+        item.subtitle = "Artist".into();
+        let body = r#"{"trackName":"Test","artistName":"Artist","albumName":"Album","duration":122,"plainLyrics":"Line"}"#;
+        let (timeline, label) = parse_lrclib(body, &item, "", 122000).unwrap();
+        assert_eq!(label, "LRCLIB");
+        assert!(!timeline.synced);
+        assert_eq!(timeline.lines[0].1, "Line");
+        assert!(parse_lrclib(body, &item, "Other", 122000).is_err());
+        assert!(parse_lrclib(body, &item, "Album", 110000).is_err());
+        item.title.push_str(" (Live)");
+        assert!(parse_lrclib(body, &item, "Album", 122000).is_err());
+    }
+
+    #[test]
+    fn fallback_only_on_eligible_miss() {
+        let entry = Entry::External("aaaaaaaaaaa".into());
+        let stop = AtomicBool::new(false);
+        let primary = || Ok((Timeline::parse("one line"), "LRCLIB"));
+        let never = |_: &str| -> Lookup { panic!("unexpected helper") };
+        assert_eq!(
+            with_captions(primary(), &entry, &stop, never).unwrap().1,
+            "LRCLIB"
+        );
+        for result in [
+            Err("429"),
+            Err("offline"),
+            Err("no match"),
+            Ok((Timeline::default(), "LRCLIB")),
+        ] {
+            let (timeline, label) = with_captions(result, &entry, &stop, |id| {
+                assert_eq!(id, "aaaaaaaaaaa");
+                Ok((Timeline::parse("[00:00.55]test"), "YouTube captions"))
+            })
+            .unwrap();
+            assert!(timeline.synced);
+            assert_eq!(label, "YouTube captions");
+        }
+        assert!(
+            with_captions(
+                Err("missing"),
+                &Entry::Http("https://example.invalid".into()),
+                &stop,
+                never
+            )
+            .is_err()
+        );
+        stop.store(true, Ordering::Release);
+        assert!(with_captions(Err("missing"), &entry, &stop, never).is_err());
     }
 }

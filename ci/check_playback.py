@@ -43,6 +43,21 @@ def check(player, helper):
                      "--no-remote-components", "--no-cache-dir", "--simulate", "--load-info-json",
                      info, "-f", selector, "--print", "%(format_id)s")
         assert result.stdout.strip() == "140-0"
+        # Use the packaged extractor to project timed captions without writing
+        # sidecars or downloading either recording or subtitle data.
+        metadata = json.loads(info.read_text("utf8"))
+        caption = dict(ext="json3", url="https://www.youtube.com/api/timedtext?v=aaaaaaaaaaa&fmt=json3&lang=hi")
+        metadata.update(id="aaaaaaaaaaa", language="hi", subtitles={"hi":[caption]})
+        info.write_text(json.dumps(metadata), "utf8")
+        result = run(player.with_name("yt-dlp.exe"), "--ignore-config", "--no-plugin-dirs",
+                     "--no-remote-components", "--no-cache-dir", "--no-js-runtimes",
+                     "--extractor-args", "youtube:skip=hls,dash,translated_subs",
+                     "--simulate", "--skip-download", "--no-playlist", "--ignore-no-formats-error",
+                     "--write-subs", "--write-auto-subs", "--sub-format", "json3",
+                     "--sub-langs", "all,-live_chat", "--print",
+                     "%(.{id,duration,language,requested_subtitles})j", "--load-info-json", info)
+        assert json.loads(result.stdout)["requested_subtitles"]["hi"]["url"] == caption["url"]
+        assert not list(tmp.glob("*.json3"))
         # Feed a real AAC stream through the GUI queue, decoder, mixer and prefetch.
         audio = tmp / "audio.m4a"
         audio.write_bytes(fragmented_aac(Path("tests/fixtures/tone.m4a").read_bytes(), fragment_count=3))
@@ -69,7 +84,7 @@ def check(player, helper):
         denied = run(player, "gui-prefetch-smoke", "yt:VVVVVVVVVVV", "yt:SSSSSSSSSSS", success=False)
         assert "BotVerificationRequired" in denied.stderr
         assert launches.read_text().splitlines() == ["SSSSSSSSSSS"]
-        print("packaged_gui=PASS resolver=2026.12.12 direct=pass js_fallback=pass startup_21s=pass alternate_aac=pass tracks=2 verification_stop=pass")
+        print("packaged_gui=PASS resolver=2026.12.12 captions=pass direct=pass js_fallback=pass startup_21s=pass alternate_aac=pass tracks=2 verification_stop=pass")
 
 
 if __name__ == "__main__":

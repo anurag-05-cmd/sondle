@@ -786,7 +786,7 @@ export component Studio inherits Window {
         Label { x: 18px; y: 34px; width: parent.width - 125px; height: 30px; text: root.current.title; font-weight: 700; }
         IconButton { x: parent.width - 88px; y: 18px; width: 38px; label: "Toggle full screen"; glyph: @image-url("assets/expand.svg"); clicked => { root.lyric-action(-2); } }
         IconButton { x: parent.width - 46px; y: 18px; width: 38px; label: "Close lyrics"; glyph: @image-url("assets/close.svg"); clicked => { root.lyric-action(-1); } }
-        Label { x: 18px; y: 65px; height: 40px; width: parent.width - 36px; text: root.lyric-status; color: Theme.muted; wrap: word-wrap; font-size: 13px; }
+        Label { x: 18px; y: 65px; height: 40px; width: parent.width - (root.timed ? 128px : 36px); text: root.lyric-status; color: Theme.muted; wrap: word-wrap; font-size: 13px; }
         for line[i] in root.verse: Rectangle {
             x: 18px; width: parent.width - 36px; height: max(1px,(parent.height - 163px)/7); y: 106px + i*self.height;
             Label { width: parent.width; height: parent.height; text: line; wrap: word-wrap;
