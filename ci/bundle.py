@@ -70,7 +70,10 @@ def build(binary, tools, output, compiler):
             for p in sorted(source.rglob("*")):
                 if p.is_file():
                     archive.write(p, p.relative_to(source).as_posix())
-        subprocess.run([compiler, f"/DVersion={version}", f"/DPayload={source}",
+        from windows_icon import extract
+        brand = Path(tmp) / "sondle.ico"
+        brand.write_bytes(extract(binary))
+        subprocess.run([compiler, f"/DVersion={version}", f"/DPayload={source}", f"/DBrandIcon={brand}",
                         f"/O{dist}", ROOT / "packaging" / "sondle.iss"], check=True)
         if not (dist / "Sondle-Setup-x64.exe").is_file():
             raise FileNotFoundError("Missing installer")

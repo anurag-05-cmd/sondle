@@ -1,6 +1,6 @@
 [package]
 name = "veloce-studio-preview"
-version = "0.1.0-preview.5"
+version = "0.1.0-preview.6"
 edition = "2024"
 publish = false
 
@@ -47,6 +47,8 @@ path = "../../src/main.rs"
 required-features = ["live"]
 
 [build-dependencies]
+embed-resource = "=3.0.12"
+resvg = { version = "0.47", default-features = false }
 slint-build = "=1.19.1"
 
 [profile.release]
