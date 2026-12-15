@@ -2,21 +2,23 @@
 
 A native Rust music player for Windows 10 and 11 (x64).
 
-**[Download Sondle for Windows (.exe)](https://github.com/anurag-05-cmd/sondle/releases/download/windows-0.1.0-preview.6/Sondle-Setup-x64.exe)**
+**[Download Sondle for Windows (.exe)](https://github.com/anurag-05-cmd/sondle/releases/download/windows-0.1.0-preview.7/Sondle-Setup-x64.exe)**
 
-[Portable ZIP](https://github.com/anurag-05-cmd/sondle/releases/download/windows-0.1.0-preview.6/Sondle-Portable-x64.zip) · [Release notes and checksums](https://github.com/anurag-05-cmd/sondle/releases/tag/windows-0.1.0-preview.6) · [All releases](https://github.com/anurag-05-cmd/sondle/releases)
+[Portable ZIP](https://github.com/anurag-05-cmd/sondle/releases/download/windows-0.1.0-preview.7/Sondle-Portable-x64.zip) · [Release notes and checksums](https://github.com/anurag-05-cmd/sondle/releases/tag/windows-0.1.0-preview.7) · [All releases](https://github.com/anurag-05-cmd/sondle/releases)
 
 Close Sondle first if it is already running. Run **Sondle-Setup-x64.exe** to install the app for your Windows account. The installer includes yt-dlp and QuickJS. No GitHub account, Rust or Python installation is needed.
 
-**Already on Preview 5?** Choose Settings → Check for updates → Download update → Restart and install with Prereleases selected. Preview 4 and earlier need the full installer or ZIP. Extract the entire portable ZIP including the **_internal** folder. The standalone sondle.exe asset is for the updater.
+**Already on Preview 5 or 6?** Choose Settings → Check for updates → Download update → Restart and install with Prereleases selected. Preview 4 and earlier need the full installer or ZIP. Extract the entire portable ZIP including the **_internal** folder. The standalone sondle.exe asset is for the updater.
 
-**Preview 6** adds Windows icons, playlist transfers and Home suggestions from listening and recent searches. Open Playlists → Import playlist for a public YouTube link, Spotify playlist JSON from your account data or a YouTube Takeout playlist CSV. Review the match count, name the playlist, then save. This is a one-time copy. Private and unmatched songs may be missing.
+**Preview 7** opens GitHub sign-in in your browser, remembers backup sessions on this PC and recommends songs, playlists and albums on Home. Go to **Settings → Software updates** for release notes and future updates.
+
+To bring in music, open **Playlists → Import playlist**. Paste a public YouTube link or a Spotify playlist link, or browse a connected account. Spotify and YouTube account access requires a registered provider app. The setup screen links to each developer dashboard. The owner of a personal Spotify app needs Premium. Review the matches before saving a one-time copy.
 
 Optional [cloud backup](docs/SYNC.md) uses GitHub device sign-in and Cloudflare Workers Free with D1. Read the limits before relying on sync. It is an experimental service. Keep a local backup.
 
 The update manifest is signed with Ed25519. The installer has no Windows Authenticode signature. Keep Windows security protections enabled.
 
-[Desktop source](https://github.com/anurag-05-cmd/sondle/tree/c0821dbd068ce32f9a4757fda63d7835473e0e094cf7594f6785ef07fbaa19a8) · [Windows validation](https://github.com/anurag-05-cmd/sondle/actions/runs/49531299663) · [How previews are published](docs/PREVIEW.md)
+[Desktop source](https://github.com/anurag-05-cmd/sondle/tree/0911801fa590fa96c6609e9c18f1afb248db9e56226c4edcd551733be5fc33f4) · [Windows validation](https://github.com/anurag-05-cmd/sondle/actions/runs/49543375079) · [How previews are published](docs/PREVIEW.md)
 
 ## Developer notes
 
