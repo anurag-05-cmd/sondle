@@ -1,24 +1,26 @@
 ## Sondle for Windows 10 and 11 x64
 
-**[Download the Windows installer](https://github.com/anurag-05-cmd/sondle/releases/download/windows-0.1.0-preview.2/Sondle-Setup-x64.exe)** · [Portable ZIP](https://github.com/anurag-05-cmd/sondle/releases/download/windows-0.1.0-preview.2/Sondle-Portable-x64.zip)
+**[Download the Windows installer](https://github.com/anurag-05-cmd/sondle/releases/download/windows-0.1.0-preview.3/Sondle-Setup-x64.exe)** | [Portable ZIP](https://github.com/anurag-05-cmd/sondle/releases/download/windows-0.1.0-preview.3/Sondle-Portable-x64.zip)
 
-Close Sondle and run **Sondle-Setup-x64.exe** over your existing installation. Your local library and preferences stay in place. For a portable copy, extract the entire ZIP to a new folder and open **sondle.exe**. Both editions use the same local library. No separate Rust or Python installation is required.
+Close Sondle and run **Sondle-Setup-x64.exe** over your existing installation. Your local library and preferences stay in place. For a portable copy, extract the **entire ZIP**, including the **_internal** folder, into a new directory. Open **sondle.exe**. No separate Python or Rust installation is needed.
 
-### Search and playlist playback
+### Playback
 
-- Sondle allows up to 60 seconds for the first audio bytes to arrive. The 20-second stall timeout still applies after streaming starts.
-- Both editions include yt-dlp 2026.12.12 and use the adjacent helper by default. The player can select compatible AAC-LC tracks when the provider offers a different format ID.
-- Provider errors such as a network failure or verification request stop playback on the affected song so you can retry without losing your place in the queue.
+The app tries a compatible direct AAC stream first. If no format is available before any audio arrives, Sondle can use the full QuickJS resolver. Verification and access denials stop the queue. The next queued song can be prepared earlier after a slow start.
+
+The Windows helper is now unpacked during installation. This uses about 18 MB more disk space and avoids unpacking it on each play. Actual startup time depends on the recording and connection.
+
+### Lyrics
+
+Open the wave icon and select **Look up**. Sondle requests a matching recording from LRCLIB. For YouTube tracks without a match, the bundled yt-dlp checks for timed captions on the same video. Automatic captions are labelled and can be inaccurate. Some songs have neither source. Local .lrc files still work offline.
 
 ### Verification and limits
 
-In a [Preview 1 comparison](https://github.com/anurag-05-cmd/sondle/actions/runs/49497159483), delaying the first audio by 21 seconds caused the first track to be skipped. The [Preview 2 queue check](https://github.com/anurag-05-cmd/sondle/actions/runs/49497472434/job/152379069363) decoded both tracks under the same delay.
-
-The package tests exercise a delayed start, two-track AAC decoding and a simulated verification refusal in both editions. They use a controlled audio source. Live availability depends on the provider and network. Use only recordings you have permission to play.
+The installer and portable tests use controlled AAC streams with delayed startup, format fallback, queue transitions and verification refusal. They also test metadata extraction using the packaged yt-dlp. Live availability varies by provider. Use only recordings you have permission to play.
 
 This preview is unsigned. Keep Windows security protections enabled. SHA256SUMS is available for download integrity. Cloud accounts and automatic updates remain disabled.
 
-[Windows checks](https://github.com/anurag-05-cmd/sondle/actions/runs/49496767069) · [Player source](https://github.com/anurag-05-cmd/sondle/tree/81b96c77a3a28eba048262f83afb539c61953f1dea13c7e43998f97636dc0c61)
+[Windows checks](https://github.com/anurag-05-cmd/sondle/actions/runs/49503844689) | [Player source](https://github.com/anurag-05-cmd/sondle/tree/05a7352f87f4c4d2d5516ac11821d466cc712dd35348b7f2a36ed260e83ca9b9)
 
 ### Included tools and source
 

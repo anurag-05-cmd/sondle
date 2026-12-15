@@ -1,11 +1,11 @@
 {
-  "tag": "windows-0.1.0-preview.2",
-  "run": 49496767069,
-  "commit": "81b96c77a3a28eba048262f83afb539c61953f1dea13c7e43998f97636dc0c61",
-  "artifact": 16858077894,
-  "archive_sha256": "b3d2798c8f74990b461cc2d5df9957100ac40d334ecd70ec21cb8ee2c2d4718d",
+  "tag": "windows-0.1.0-preview.3",
+  "run": 49503844689,
+  "commit": "05a7352f87f4c4d2d5516ac11821d466cc712dd35348b7f2a36ed260e83ca9b9",
+  "artifact": 16861863843,
+  "archive_sha256": "99f3032fe67e920a78661abfde3c5a3ac79752e417f9181867a88c3ff47cf850",
   "files": {
-    "Sondle-Portable-x64.zip": "8ac82274a41434982227dda4634a87ee1af24aebac58b059fadb05b9ccecae35",
-    "Sondle-Setup-x64.exe": "8bcb08a869ca2e3a6dceee522f2a4b4ce403b8a930b234d720376318cf64531e"
+    "Sondle-Portable-x64.zip": "4ed68895e4690d514af30e004d20b8eaa08530ca12f01bb3b28b6c54a3c11b39",
+    "Sondle-Setup-x64.exe": "2378f1e1fae714ddbf3859e2f411b7568cb767e1baae2d5751e4c65b44dfee5f"
   }
 }
