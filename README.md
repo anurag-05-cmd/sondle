@@ -2,15 +2,17 @@
 
 A native Rust music player for Windows 10 and 11 (x64).
 
-**[Download Sondle for Windows (.exe)](https://github.com/anurag-05-cmd/sondle/releases/download/windows-0.1.0-preview.1/Sondle-Setup-x64.exe)** · 33.62 MB
+**[Download Sondle for Windows (.exe)](https://github.com/anurag-05-cmd/sondle/releases/download/windows-0.1.0-preview.2/Sondle-Setup-x64.exe)**
 
-[Portable ZIP](https://github.com/anurag-05-cmd/sondle/releases/download/windows-0.1.0-preview.1/Sondle-Portable-x64.zip) · [Release notes and checksums](https://github.com/anurag-05-cmd/sondle/releases/tag/windows-0.1.0-preview.1) · [All releases](https://github.com/anurag-05-cmd/sondle/releases)
+[Portable ZIP](https://github.com/anurag-05-cmd/sondle/releases/download/windows-0.1.0-preview.2/Sondle-Portable-x64.zip) · [Release notes and checksums](https://github.com/anurag-05-cmd/sondle/releases/tag/windows-0.1.0-preview.2) · [All releases](https://github.com/anurag-05-cmd/sondle/releases)
 
-Run **Sondle-Setup-x64.exe** to install the app for your Windows account. The installer includes yt-dlp and QuickJS. No GitHub account, Rust or Python installation is needed.
+Close Sondle first if it is already running. Run **Sondle-Setup-x64.exe** to install the app for your Windows account. The installer includes yt-dlp and QuickJS. No GitHub account, Rust or Python installation is needed.
 
-**0.1.0 Preview 1** is unsigned. Windows may display a publisher warning. Keep security protections enabled. Cloud sync and automatic updates are disabled in this build.
+Preview 2 fixes a slow-start playback failure in search and playlists. For the portable edition, extract the full ZIP into a new folder. Both editions keep your existing library.
 
-[Desktop source](https://github.com/anurag-05-cmd/sondle/tree/bcb509bf6cef332551021a23785171c17208650c3b7c8a96b08aa2beddca0164) · [Windows validation](https://github.com/anurag-05-cmd/sondle/blob/sondle-upgrades/docs/VALIDATION.md) · [How previews are published](docs/PREVIEW.md)
+**0.1.0 Preview 2** is unsigned. Windows may display a publisher warning. Keep security protections enabled. Cloud sync and automatic updates are disabled in this build.
+
+[Desktop source](https://github.com/anurag-05-cmd/sondle/tree/81b96c77a3a28eba048262f83afb539c61953f1dea13c7e43998f97636dc0c61) · [Windows validation](https://github.com/anurag-05-cmd/sondle/actions/runs/49496767069) · [How previews are published](docs/PREVIEW.md)
 
 ## Developer notes
 
