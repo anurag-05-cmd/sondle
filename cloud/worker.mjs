@@ -107,6 +107,12 @@ async function handle(request, env) {
   const results = await db.batch(batch);
   const rows = results.pop().results;
   const page = rows.slice(0,16).map(r=>({...r,value:JSON.parse(r.value)}));
+  // Preserve the floating-point representation hashed by Preview 6 at both volume endpoints.
+  for (const row of page) {
+    if (row.key === "settings:volume" && (row.value === 0 || row.value === 1)) {
+      row.value = JSON.rawJSON(row.value.toFixed(1));
+    }
+  }
   return json({page,more:rows.length>16,cursor:page.at(-1)?.seq ?? cursor,
     accepted:results.map(r=>r.results[0]?.seq ?? null)});
 }

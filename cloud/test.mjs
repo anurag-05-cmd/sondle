@@ -25,14 +25,14 @@ const DB = {
 const limit = {limit:()=>({success:true})};
 let user = 1;
 globalThis.fetch = async url => Response.json(url.endsWith("/user") ? {id:user,login:"test"} : {access_token:"test"});
-async function call(route,data,token,status=200) {
+async function call(route,data,token,status=200,raw=false) {
   const body = JSON.stringify(data);
   const res = await worker.fetch(new Request("https://example.org/v1/"+route,{
     method:"POST",body,headers:{"Content-Type":"application/json",
       "Content-Length":Buffer.byteLength(body),Authorization:"Bearer "+token}
   }),{DB,LOGIN:limit,LIMIT:limit,CLIENT_ID:"test"});
   assert.equal(res.status,status);
-  return res.json();
+  return raw ? res.text() : res.json();
 }
 const login = ()=>call("login",{code:"z".repeat(40)});
 test("isolation, stale writes, retries, tombstones, sessions and deletion",async()=>{
@@ -89,5 +89,21 @@ test("device and profile redirects fail closed in Workers",async()=>{
     }
   } finally {
     globalThis.fetch=saved;
+  }
+});
+
+test("volume endpoints round-trip as desktop floats and settle on the next sync",async()=>{
+  user++;
+  const {token}=await login();
+  let cursor=0;
+  for (const value of [1,0,0.375,null]) {
+    const changes=[{key:"settings:volume",base:cursor,value}];
+    const wire=await call("sync",{cursor,changes},token,200,true);
+    const result=JSON.parse(wire);
+    assert.equal(result.page[0].value,value);
+    if (value===0 || value===1) assert.ok(wire.includes('"value":'+value+'.0}'));
+    cursor=result.cursor;
+    assert.deepEqual(await call("sync",{cursor,changes:[]},token),
+      {page:[],more:false,cursor,accepted:[]});
   }
 });
