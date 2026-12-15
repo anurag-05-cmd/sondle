@@ -1,5 +1,35 @@
 # Windows playback verification
 
+## Preview 5
+
+[Release](https://github.com/anurag-05-cmd/sondle/releases/tag/windows-0.1.0-preview.5) | [Player source](https://github.com/anurag-05-cmd/sondle/tree/4536fda9b8187d6f75697d31708a94a889fab3d690db38ef41f49860a2b282b6) | [Candidate checks](https://github.com/anurag-05-cmd/sondle/actions/runs/49517833747) | [Public download checks](https://github.com/anurag-05-cmd/sondle/actions/runs/49520445772) | [Main integration logs](https://github.com/anurag-05-cmd/sondle/actions/runs/49519482757)
+
+The candidate passed 58 desktop and 88 engine tests. The opt-in external audio test did not run on the hosted runner. Rust formatting, strict Clippy and rendered UI checks passed. Twenty-two local Python tests passed with deprecations treated as errors. Two worker tests, the signing suite and four promotion tests passed. Both installed and portable packages decoded two controlled tracks, survived an initial 503, exercised the QuickJS format fallback and stopped at a verification challenge. The Windows installer passed silent install, reinstall and uninstall with library preservation.
+
+The signed player is 27,622,400 bytes. The promotion job verified the Ed25519 manifest and hash of the player extracted from the ZIP, then downloaded and checked five assets anonymously. The first publication attempt was rejected with HTTP 403 after the development branch advanced. Pinning the reviewed commit on its own release branch and retrying succeeded without a new build or permission changes. The 30,233,255-byte installer downloaded on the test machine matched the published hash. The update manifest authenticates the player only. The installer has no Authenticode signature.
+
+### Windows measurements
+
+One GitHub runner per build. All sampled process trees were complete. Units are decimal MB.
+
+| Probe | Preview 4 | Preview 5 |
+| --- | ---: | ---: |
+| Idle working set, mean | 40.95 | 46.22 |
+| Idle private commit, mean | 11.01 | 12.19 |
+| 1,000 likes, peak working set | 45.02 | 44.98 |
+| Local smoke, peak working set | 23.43 | 19.60 |
+| Combined offline, peak working set | 15.62 | 15.92 |
+
+The idle working set exceeded the 30 MB target in both builds. The first candidate with automatic update checks enabled averaged 46.17 MB. The library probe disables checks and showed little change. These results suggest a cost for networking at startup but do not isolate causation. Idle CPU rounded to zero. The combined workload covers playback, LRC, search fixtures, local ranking and sync batch construction. This does not certify the 150 MB limit under all live workloads.
+
+The same release-branch build step took 116 s for Preview 4 and 100 s for Preview 5. Release Clippy took 95 s and 16 s respectively. The package step fell from 146 s to 115 s, including the two isolated playback tests now running in parallel. The main branch's Studio compile fell from 523 s with its old cache to 97 s on the final warm run. These figures exclude queueing and cache restoration. Cold builds can take longer. Preview promotion and homepage links no longer trigger another Windows compile.
+
+### Installed playback
+
+Before upgrading, searching for “Wishes by Talwiinder” returned “Sahiba” first. The LRCLIB record for the 229-second duet version of “Despacito” contained 71 paired cues using a caret. The Rust regression uses synthetic examples covering that format, shared refrains and timing after a language switch.
+
+Windows SmartScreen paused the manual upgrade on the test machine. The Preview 5 live search, lyric switch, in-app check and actual version-to-version replacement still require confirmation. The offline tests above do not establish live playback, helper overlap or feature availability for every region.
+
 ## Preview 4
 
 [Release](https://github.com/anurag-05-cmd/sondle/releases/tag/windows-0.1.0-preview.4) | [Player source](https://github.com/anurag-05-cmd/sondle/tree/8a15c90562549a83429361f251d571b766b3e874bebe924e9e9dfcf3ac57e0f4) | [Candidate checks](https://github.com/anurag-05-cmd/sondle/actions/runs/49508207958) | [Public download checks](https://github.com/anurag-05-cmd/sondle/actions/runs/49510254273)
