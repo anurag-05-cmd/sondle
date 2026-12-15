@@ -128,10 +128,13 @@ jobs:
           name: playback-traces
           path: '*.log'
           retention-days: 14
+      # Transfer the single executable directly. No ZIP extraction or legacy Buffer API.
+      - run: Copy-Item -LiteralPath target/release/veloce.exe -Destination core-test-binary.exe
       - uses: actions/upload-artifact@v7.0.2
         with:
-          name: core-test-binary
-          path: target/release/veloce.exe
+          name: core-test-binary.exe
+          archive: false
+          path: core-test-binary.exe
           if-no-files-found: error
           retention-days: 14
 
@@ -150,7 +153,8 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v8.0.2
         with:
-          name: core-test-binary
+          name: core-test-binary.exe
+      - run: Move-Item -LiteralPath core-test-binary.exe -Destination veloce.exe
       - name: Build deterministic resolver helper
         run: |
           rustc --edition=2024 -C opt-level=1 tests/fixtures/resolver_child.rs -o resolver-child.exe
@@ -177,7 +181,8 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v8.0.2
         with:
-          name: core-test-binary
+          name: core-test-binary.exe
+      - run: Move-Item -LiteralPath core-test-binary.exe -Destination veloce.exe
       - name: Decode a complete real recording via built-in catalog
         run: python ci/profile_open_music.py ./veloce.exe
 
@@ -190,7 +195,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8.0.2
         with:
-          name: core-test-binary
+          name: core-test-binary.exe
+      - run: Move-Item -LiteralPath core-test-binary.exe -Destination veloce.exe
       - name: Install separate upstream resolver tools
         shell: pwsh
         env:

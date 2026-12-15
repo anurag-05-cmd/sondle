@@ -1,7 +1,7 @@
 # Windows upgrade candidate
 
-This branch is for validation. It has no production cloud origin or signing
-identity by default. Do not use its unsigned CI artifacts as an update feed.
+Windows previews use GitHub Releases for distribution. The production
+cloud endpoint remains unset. CI artifacts are only for testing and promotion.
 
 ## Distribution
 
@@ -41,15 +41,27 @@ No release should be tagged merely to try the installer.
 
 ## Updates
 
-Supply a trusted Ed25519 public key as 64 hex characters via repository
-variable SONDLE_UPDATE_KEY. Store its matching PKCS#8 PEM private key only
-as a protected GitHub Actions secret SONDLE_SIGNING_KEY. Restrict tag
-creation and secret access to trusted maintainers. Keep a recovery copy
-offline. A build without the pin fails closed. Changing the pin requires a
-trusted transition build signed by the previously trusted key.
+Preview 4 and earlier require a one-time manual upgrade. Starting with
+Preview 5, open Settings and choose **Check for updates**. Preview builds
+start on **Prereleases**. Select **Stable only** to wait for stable builds.
+The mode control cycles between manual, daily checks and auto-download.
+Automatic checks wait for an idle player and run at most daily within one
+open session. Restarting can trigger another check. Use **Download update**
+and **Restart and install** when ready. Both distributions need write access
+to the player directory.
 
-Run `node ci/test-sign.mjs` without production secrets. The signing step
-requires the tag to equal v followed by the Studio package version.
+The Windows publisher uses an offline Ed25519 key on the maintainer's PC.
+Only the public pin in `prototypes/studio-slint/publisher.hex` belongs in Git.
+The signing tool uses Windows current-user DPAPI. Keep the encrypted key
+and its Windows profile protected. Never attach a private key to a release
+or paste one into a workflow. See the [promotion procedure](https://github.com/anurag-05-cmd/sondle/blob/main/docs/PREVIEW.md).
+The preview tag must be `windows-` followed by the Studio package version.
+For a stable tag beginning with `v`, the existing CI signer is separate.
+It needs SONDLE_UPDATE_KEY and SONDLE_SIGNING_KEY in the protected release
+environment. An unrelated signing key will fail verification on existing clients.
+A change of pin needs an update signed by the previously trusted key or a
+manual reinstall. Run `node ci/test-sign.mjs` with disposable keys.
+
 The signed UTF-8 message is five newline-separated fields including the
 final empty field. They are sondle-windows-x64, version without v, byte
 count, lowercase SHA-256 and empty string. The player checks Ed25519 before
@@ -64,6 +76,16 @@ The current protocol updates the player only. Dependency refreshes require
 the full installer or ZIP. These signatures do not supply Windows Authenticode.
 
 ## Player
+
+Search checks the music catalogue first. A weak title and artist match or
+a request for more songs can add up to 20 video candidates. Live streams,
+shorts, upcoming videos, invalid IDs and recordings longer than an hour
+are excluded from this supplement. Results share a bounded, deduplicated
+list. A failed or denied music search does not trigger another endpoint.
+
+A refused connection or HTTP 502, 503 or 504 before audio arrives can
+retry once after 480 ms. This uses the existing transfer retry budget.
+Authentication and verification errors, 403 and 429 stop the attempt.
 
 The GUI starts yt-dlp with a direct HTTPS AAC-LC selection and skips HLS
 and DASH manifests. If that attempt reports no compatible format before it
@@ -93,6 +115,14 @@ the recording language and labels automatic captions separately. Captions
 can contain transcription mistakes. Some recordings have neither lyrics nor
 captions. Closing the panel or changing tracks cancels pending helper work
 and discards late network responses. Each track requires its own lookup.
+
+Paired lyrics sharing a timestamp or a repeated separator such as `^`
+start on the first text. **Show English** or **Show alternate** switches
+the view and **Show original** returns to the first text. With a single
+view on a YouTube track, **Find English** requests authored English
+captions on demand for that same recording. If none exist, the original
+view stays available. Sondle neither generates translations nor infers
+the language of every recording.
 
 There is no disk lyrics cache. Timestamped lines use the mixer clock. Back,
 More and Follow control the line window. Negative and positive adjustments
