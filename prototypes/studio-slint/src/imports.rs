@@ -1,0 +1,511 @@
+use super::{
+    Duration, Entry, Instant, Item, MAX_PLAYLIST_TRACKS, MAX_PLAYLISTS, PlaybackPhase, SavedList,
+    Song, State, Studio, catalog, lyrics, mpsc,
+};
+use serde::Deserialize;
+use std::{collections::HashMap, io::Read, path::Path};
+use veloce::providers::external;
+
+type Outcome<T> = Result<T, &'static str>;
+const FILE_LIMIT: u64 = 4 * 1024 * 1024;
+
+#[derive(Deserialize)]
+struct Export {
+    playlists: Vec<Source>,
+}
+#[derive(Deserialize)]
+struct Source {
+    name: String,
+    items: Vec<Row>,
+}
+#[derive(Deserialize, Clone)]
+struct Row {
+    track: Option<Track>,
+    #[serde(skip)]
+    video: Option<String>,
+}
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct Track {
+    track_name: String,
+    artist_name: String,
+    album_name: Option<String>,
+}
+
+fn playlist_id(input: &str) -> Option<String> {
+    if input.len() > 2048 || input.chars().any(char::is_control) {
+        return None;
+    }
+    let url = reqwest::Url::parse(input.trim()).ok()?;
+    if url.scheme() != "https"
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || !matches!(
+            url.host_str()?,
+            "youtube.com" | "www.youtube.com" | "music.youtube.com" | "m.youtube.com" | "youtu.be"
+        )
+    {
+        return None;
+    }
+    let mut ids = url.query_pairs().filter(|(k, _)| k == "list");
+    let id = ids.next()?.1.into_owned();
+    (ids.next().is_none()
+        && catalog::collection_id(&id, false)
+        && !catalog::artist_id(&id)
+        && id.len() >= 10)
+        .then_some(id)
+}
+
+fn clean(s: &str, limit: usize) -> String {
+    s.trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(limit)
+        .collect()
+}
+
+fn parse(text: &str, file_name: &str) -> Outcome<Vec<Source>> {
+    let text = text.trim_start_matches('\u{feff}').trim();
+    let mut lists = if text.starts_with('{') {
+        serde_json::from_str::<Export>(text)
+            .map_err(|_| "Choose Playlist1.json from your Spotify account data.")?
+            .playlists
+    } else {
+        let mut lines = text.lines().filter(|line| !line.trim().is_empty());
+        let first = |line: &str| {
+            line.split(',')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .trim_matches('"')
+                .to_owned()
+        };
+        if !lines
+            .next()
+            .is_some_and(|s| first(s).eq_ignore_ascii_case("video id"))
+        {
+            return Err("Choose a YouTube Takeout playlist CSV with a Video ID column.");
+        }
+        let items = lines
+            .take(MAX_PLAYLIST_TRACKS + 1)
+            .map(|line| {
+                let id = first(line);
+                Row {
+                    track: None,
+                    video: catalog::valid_id(&id).then_some(id),
+                }
+            })
+            .collect();
+        vec![Source {
+            name: file_name.into(),
+            items,
+        }]
+    };
+    lists.retain(|p| !p.items.is_empty());
+    if lists.is_empty() {
+        return Err("No playlists with tracks in this export.");
+    }
+    for list in &mut lists {
+        list.name = clean(&list.name, 48);
+        if list.name.is_empty() {
+            list.name = "Imported playlist".into()
+        }
+    }
+    Ok(lists)
+}
+
+fn read(path: &Path) -> Outcome<Vec<Source>> {
+    let file = std::fs::File::open(path).map_err(|_| "Cannot open this file.")?;
+    let mut input = String::new();
+    file.take(FILE_LIMIT + 1)
+        .read_to_string(&mut input)
+        .map_err(|_| "Choose a UTF-8 JSON or CSV file.")?;
+    if input.len() as u64 > FILE_LIMIT {
+        return Err("Export exceeds 4 MiB. Split it by playlist first.");
+    }
+    parse(
+        &input,
+        path.file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default(),
+    )
+}
+
+fn key(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_whitespace() && !c.is_ascii_punctuation())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+fn choose(track: &Track, songs: Vec<Song>) -> Option<Song> {
+    let title = key(&track.track_name);
+    let artist = key(&track.artist_name);
+    if title.is_empty() || artist.is_empty() {
+        return None;
+    }
+    let album = track.album_name.as_deref().map(key);
+    let mut matches = songs.into_iter().filter(|song| {
+        key(&song.title) == title
+            && (key(&song.artist) == artist || song.artist.split(", ").any(|s| key(s) == artist))
+    });
+    let first = matches.next()?;
+    if album.is_none() || first.album.as_deref().map(key) == album {
+        return Some(first);
+    }
+    Some(
+        matches
+            .find(|s| s.album.as_deref().map(key) == album)
+            .unwrap_or(first),
+    )
+}
+fn item(song: Song) -> Item {
+    Item {
+        entry: Entry::External(song.id),
+        title: song.title,
+        subtitle: song.artist,
+        artwork: song.artwork,
+        duration_ms: song.duration_ms,
+    }
+}
+fn lookup(row: &Row) -> Outcome<Option<Item>> {
+    if let Some(track) = &row.track {
+        let query = format!("{} {}", track.track_name, track.artist_name);
+        if !catalog::valid_query(&query)
+            || track.artist_name.trim().is_empty()
+            || track.track_name.trim().is_empty()
+        {
+            return Ok(None);
+        }
+        let report = external::search_music(&query, false)
+            .map_err(|_| "Catalogue unavailable. Try again later.")?;
+        return Ok(choose(track, report.songs).map(item));
+    }
+    let Some(id) = &row.video else {
+        return Ok(None);
+    };
+    let response = lyrics::client()
+        .ok_or("Network unavailable.")?
+        .get("https://www.youtube.com/oembed")
+        .query(&[
+            ("url", format!("https://www.youtube.com/watch?v={id}")),
+            ("format", "json".into()),
+        ])
+        .send()
+        .map_err(|_| "YouTube unavailable.")?;
+    if matches!(response.status().as_u16(), 400 | 401 | 403 | 404) {
+        return Ok(None);
+    }
+    if !response.status().is_success() {
+        return Err("YouTube unavailable. Try again later.");
+    }
+    let mut bytes = Vec::new();
+    response
+        .take(32768)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "Interrupted response.")?;
+    let v: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|_| "Invalid recording metadata.")?;
+    let title = clean(v["title"].as_str().unwrap_or_default(), 160);
+    Ok((!title.is_empty()).then(|| Item {
+        entry: Entry::External(id.clone()),
+        title,
+        subtitle: clean(v["author_name"].as_str().unwrap_or_default(), 160),
+        artwork: None,
+        duration_ms: None,
+    }))
+}
+
+enum Loaded {
+    Lists(Vec<Source>),
+    Public(Vec<Item>),
+    One(Option<Item>),
+}
+#[derive(Default)]
+pub(super) struct Import {
+    lists: Vec<Source>,
+    index: usize,
+    position: usize,
+    items: Vec<Item>,
+    cache: HashMap<String, Option<usize>>,
+    pending: Option<mpsc::Receiver<Outcome<Loaded>>>,
+    due: Option<Instant>,
+}
+impl Import {
+    fn launch(&mut self, f: impl FnOnce() -> Outcome<Loaded> + Send + 'static) {
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.pending = Some(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+    }
+    fn describe(&self, w: &Studio) {
+        let p = &self.lists[self.index];
+        w.set_transfer_message(
+            format!(
+                "{} of {}    ·    {} tracks\n{}",
+                self.index + 1,
+                self.lists.len(),
+                p.items.len(),
+                p.name
+            )
+            .into(),
+        );
+        w.set_transfer_multiple(self.lists.len() > 1);
+        w.set_transfer_step(1);
+    }
+    fn finish(&mut self, w: &Studio, info: &str) {
+        self.due = None;
+        self.cache.clear();
+        self.lists.clear();
+        w.set_transfer_step(if self.items.is_empty() { 0 } else { 3 });
+        w.set_transfer_message(info.into());
+    }
+    fn progress(&mut self, w: &Studio) {
+        let count = self.lists[self.index].items.len();
+        if self.position == count {
+            self.finish(
+                w,
+                &format!(
+                    "Matched {} of {} tracks. {} unavailable or uncertain.",
+                    self.items.len(),
+                    count,
+                    count - self.items.len()
+                ),
+            );
+        } else {
+            w.set_transfer_message(
+                format!(
+                    "Matching track {} of {count}   ·   {} found",
+                    self.position + 1,
+                    self.items.len()
+                )
+                .into(),
+            );
+            self.due = Some(Instant::now() + Duration::from_millis(650));
+        }
+    }
+    fn identifier(row: &Row) -> String {
+        row.track.as_ref().map_or_else(
+            || row.video.clone().unwrap_or_default(),
+            |t| format!("{:?}", (&t.artist_name, &t.track_name, &t.album_name)),
+        )
+    }
+    fn accept(&mut self, w: &Studio, result: Option<Item>) {
+        let row = &self.lists[self.index].items[self.position];
+        self.cache.insert(
+            Self::identifier(row),
+            result.as_ref().map(|_| self.items.len()),
+        );
+        self.items.extend(result);
+        self.position += 1;
+        self.progress(w);
+    }
+}
+
+impl State {
+    pub(super) fn transfer(&mut self, w: &Studio, action: i32) {
+        let job = &mut self.import;
+        match action {
+            0 => {
+                *job = Import::default();
+                w.set_transfer_message("".into());
+                w.set_transfer_link("".into());
+                w.set_transfer_step(0);
+                w.set_playlist_form(3);
+            }
+            1 => {
+                let Some(id) = playlist_id(w.get_transfer_link().as_str()) else {
+                    w.set_transfer_message("Paste a public YouTube playlist link. For Spotify, choose an account export.".into());
+                    return;
+                };
+                w.set_transfer_step(2);
+                w.set_transfer_message("Reading the available tracks…".into());
+                w.set_playlist_name("YouTube playlist".into());
+                job.launch(move || {
+                    let report = external::collection_request("playlist-tracks", &id, false)
+                        .and_then(|b| catalog::decode_collection_tracks(&b))
+                        .map_err(|_| "Could not read playlist. Check access or use Takeout CSV.")?;
+                    Ok(Loaded::Public(report.songs.into_iter().map(item).collect()))
+                });
+            }
+            2 | 3 if !job.lists.is_empty() => {
+                let n = job.lists.len();
+                job.index = (job.index + if action == 2 { n - 1 } else { 1 }) % n;
+                job.describe(w);
+            }
+            4 if !job.lists.is_empty() => {
+                let p = &job.lists[job.index];
+                if p.items.len() > MAX_PLAYLIST_TRACKS {
+                    w.set_transfer_message(
+                        "Too many tracks. Split this playlist before importing.".into(),
+                    );
+                    return;
+                }
+                w.set_playlist_name(p.name.clone().into());
+                w.set_transfer_step(2);
+                job.progress(w);
+            }
+            5 if !job.items.is_empty() && w.get_transfer_step() == 3 => {
+                let stem = clean(w.get_playlist_name().as_str(), 48);
+                if stem.is_empty() {
+                    w.set_transfer_message("Enter a playlist name.".into());
+                    return;
+                }
+                if self.playlists.len() >= MAX_PLAYLISTS {
+                    w.set_transfer_message("Playlist limit reached.".into());
+                    return;
+                }
+                let mut name = stem.clone();
+                let mut i = 2;
+                while self
+                    .playlists
+                    .iter()
+                    .any(|p| p.name.eq_ignore_ascii_case(&name))
+                {
+                    name = format!("{stem} ({i})");
+                    i += 1;
+                }
+                self.playlists.push(SavedList {
+                    name,
+                    description: w.get_transfer_message().to_string(),
+                    cover: None,
+                    items: std::mem::take(&mut job.items),
+                });
+                if self.save_library().is_err() {
+                    self.import.items = self.playlists.pop().unwrap().items;
+                    w.set_transfer_message("Cannot save library. Check storage and retry.".into());
+                    return;
+                }
+                self.cloud.changed();
+                w.set_playlist_form(0);
+                if let Some(g) = self.local_group(self.playlists.len() - 1) {
+                    self.open_group(w, g)
+                }
+            }
+            _ => {}
+        }
+    }
+    pub(super) fn start_export(&mut self, w: &Studio, path: std::path::PathBuf) {
+        if w.get_playlist_form() != 3 || w.get_transfer_step() != 0 {
+            return;
+        }
+        w.set_transfer_step(2);
+        w.set_transfer_message("Reading your export…".into());
+        self.import.launch(move || read(&path).map(Loaded::Lists));
+    }
+    pub(super) fn poll_import(&mut self, w: &Studio) {
+        let job = &mut self.import;
+        if w.get_playlist_form() != 3 {
+            if job.pending.is_some() || !job.lists.is_empty() || !job.items.is_empty() {
+                *job = Import::default()
+            }
+            return;
+        }
+        if let Some(rx) = &job.pending {
+            let result = match rx.try_recv() {
+                Ok(r) => r,
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(_) => Err("Import interrupted."),
+            };
+            job.pending = None;
+            match result {
+                Ok(Loaded::Lists(lists)) => {
+                    job.lists = lists;
+                    job.describe(w)
+                }
+                Ok(Loaded::Public(rows)) => {
+                    if rows.is_empty() || rows.len() > MAX_PLAYLIST_TRACKS {
+                        job.finish(
+                            w,
+                            "No usable list. Try a smaller playlist or a Takeout CSV.",
+                        )
+                    } else {
+                        job.items = rows;
+                        job.finish(w,&format!("{} available tracks. Private, repeated or inaccessible entries may be missing.",job.items.len()))
+                    }
+                }
+                Ok(Loaded::One(found)) => job.accept(w, found),
+                Err(e) => {
+                    let info = if job.items.is_empty() {
+                        e.into()
+                    } else {
+                        format!("{e} Save {} matches so far?", job.items.len())
+                    };
+                    job.finish(w, &info);
+                }
+            }
+        }
+        if job.due.is_none_or(|due| Instant::now() < due)
+            || self.search.is_some()
+            || self.remote_job.is_some()
+            || matches!(
+                self.snapshot.as_ref().map(|s| &s.phase),
+                Some(PlaybackPhase::Opening | PlaybackPhase::Recovering)
+            )
+        {
+            return;
+        }
+        job.due = None;
+        let row = &job.lists[job.index].items[job.position];
+        if let Some(hit) = job.cache.get(&Import::identifier(row)) {
+            job.accept(w, hit.map(|i| job.items[i].clone()));
+        } else {
+            let row = row.clone();
+            job.launch(move || lookup(&row).map(Loaded::One));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_youtube_list_ids() {
+        let id = "PL0123456789";
+        assert_eq!(
+            playlist_id(&format!(
+                "https://music.youtube.com/watch?v=example&list={id}&si=x"
+            ))
+            .as_deref(),
+            Some(id)
+        );
+        for bad in [
+            "https://youtube.com.example.org/playlist?list=PL0123456789",
+            "https://youtube.com/playlist?list=PL0123456789&list=PL9876543210",
+            "https://youtube.com/playlist?list=PL0123456789%2f",
+        ] {
+            assert!(playlist_id(bad).is_none())
+        }
+    }
+    #[test]
+    fn exports_preserve_order_and_avoid_wrong_versions() {
+        let lists=parse(r#"{"playlists":[{"name":"আমার গান","items":[{"track":{"trackName":"Wishes","artistName":"Talwiinder","albumName":"Wishes"}},{"episode":{}}]}]}"#,"unused").unwrap();
+        let track = lists[0].items[0].track.as_ref().unwrap();
+        let song = |title: &str, artist: &str| Song {
+            id: "0123456789a".into(),
+            title: title.into(),
+            artist: artist.into(),
+            album: None,
+            duration_ms: None,
+            artwork: None,
+        };
+        assert!(
+            choose(
+                track,
+                vec![song("Wishes (Live)", "Talwiinder"), song("Wishes", "Other")]
+            )
+            .is_none()
+        );
+        assert!(choose(track, vec![song("Wishes", "Hasan Raheem, Talwiinder")]).is_some());
+        assert!(lists[0].items[1].track.is_none());
+        let csv = parse(
+            "\u{feff}Video ID,Time Added\r\n\"0123456789a\",date\r\nbad,date\r\n0123456789a,date",
+            "Test",
+        )
+        .unwrap();
+        assert_eq!(csv[0].items.len(), 3);
+        assert!(csv[0].items[1].video.is_none());
+        assert_eq!(csv[0].items[0].video, csv[0].items[2].video);
+    }
+}

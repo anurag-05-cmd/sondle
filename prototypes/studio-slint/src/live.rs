@@ -1,5 +1,8 @@
 // Production adapter for the exact approved Studio component.
 // No second playback engine, no network requests on the UI thread.
+mod imports {
+    include!("imports.rs");
+}
 mod cloud {
     include!("cloud.rs");
 }
@@ -208,6 +211,7 @@ fn read_items(v: &serde_json::Value, cap: usize) -> Vec<Item> {
 }
 
 struct State {
+    import: imports::Import,
     cloud: cloud::Cloud,
     updates: updates::Updates,
     taste: mixes::Taste,
@@ -275,6 +279,7 @@ impl State {
                 .map(|p| PathBuf::from(p).join("Sondle").join("library.json"))
         };
         let mut state = Self {
+            import: imports::Import::default(),
             cloud: cloud::Cloud::default(),
             updates: updates::Updates::default(),
             taste: mixes::Taste::default(),
@@ -2263,6 +2268,7 @@ impl State {
         self.tick_lyrics(ui);
         self.poll_updates(ui);
         self.poll_cloud(ui);
+        self.poll_import(ui);
         dirty |= self.poll_cover(ui);
         dirty |= self.poll_remote(ui);
         if !self.fixture {
@@ -2311,6 +2317,39 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
                 }
             });
         }};
+    }
+    action!(on_transfer, |s, w, action| {
+        s.transfer(&w, action);
+    });
+    {
+        let weak = ui.as_weak();
+        let state = Rc::downgrade(state);
+        ui.on_choose_export(move || {
+            let Some(window) = weak.upgrade() else { return };
+            if window.get_choosing_audio() {
+                return;
+            }
+            window.set_choosing_audio(true);
+            let dialog = rfd::AsyncFileDialog::new()
+                .set_parent(&window.window().window_handle())
+                .set_title("Spotify playlists or YouTube Takeout")
+                .add_filter("Playlist exports", &["json", "csv"]);
+            let target = weak.clone();
+            let owner = state.clone();
+            if slint::spawn_local(async move {
+                let selection = dialog.pick_file().await;
+                let Some(ui) = target.upgrade() else { return };
+                ui.set_choosing_audio(false);
+                if let (Some(file), Some(s)) = (selection, owner.upgrade()) {
+                    s.borrow_mut().start_export(&ui, file.path().to_owned());
+                }
+            })
+            .is_err()
+            {
+                window.set_choosing_audio(false);
+                window.set_transfer_message("Cannot open file picker.".into());
+            }
+        });
     }
     action!(on_preferences, |s, w, action| {
         if action >= 10 {

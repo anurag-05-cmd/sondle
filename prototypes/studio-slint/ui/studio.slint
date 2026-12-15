@@ -352,6 +352,12 @@ export component Studio inherits Window {
     in property <bool> can-hide;
     callback seek(float);
     callback seek-relative(int);
+    in property <int> transfer-step;
+    in property <string> transfer-message;
+    in property <bool> transfer-multiple;
+    in-out property <string> transfer-link;
+    callback transfer(int);
+    callback choose-export();
     callback create-playlist();
     callback play-collection();
     callback toggle-play();
@@ -694,6 +700,7 @@ export component Studio inherits Window {
                 Primary { x: (140px * Theme.ui-scale); y: (57px * Theme.ui-scale); width: (148px * Theme.ui-scale); glyph: @image-url("assets/plus.svg"); label: "Add to queue"; clicked => { root.open-source(root.source-path,false); } }
             }
             if root.live && root.page == 6: Primary { x: 0px; y: (82px * Theme.ui-scale); width: (146px * Theme.ui-scale); glyph: @image-url("assets/plus.svg"); label: "New playlist"; clicked => { root.new-mix(); } }
+            if root.live && root.page == 6: Primary { x: (158px * Theme.ui-scale); y: (82px * Theme.ui-scale); width: (180px * Theme.ui-scale); glyph: @image-url("assets/playlist.svg"); label: "Import playlist"; clicked => { root.transfer(0); } }
             if !root.collection-grid && !root.home && root.page != 11 && !(root.live && root.page == 4 && root.sort-mode == 0 && root.library-filter == ""): Label { x: 0px; y: root.song-y - (26px * Theme.ui-scale); width: parent.width - (100px * Theme.ui-scale); height: (30px * Theme.ui-scale); text: root.list-title; font-size: (20px * Theme.ui-scale); font-weight: 600; visible: root.page != 7; }
             if root.live && root.page == 2: Nav { x: 0px; y: (170px * Theme.ui-scale); width: (210px * Theme.ui-scale); height: (32px * Theme.ui-scale); glyph: @image-url("assets/repeat.svg"); label: root.autoplay ? "Library autoplay: on" : "Library autoplay: off"; active: root.autoplay; clicked => { root.toggle-autoplay(); } }
             if root.page == 2: IconButton { label: "Clear queue"; x: parent.width - (40px * Theme.ui-scale); y: (10px * Theme.ui-scale); glyph: @image-url("assets/trash.svg"); clicked => { root.confirm-clear = true; } }
@@ -907,7 +914,29 @@ export component Studio inherits Window {
             Primary { x: (230px * Theme.ui-scale); y: (170px * Theme.ui-scale); width: (160px * Theme.ui-scale); label: "Import artwork"; glyph: @image-url("assets/check.svg"); clicked => { root.import-cover(root.cover-path); } }
         }
     }
-    if root.playlist-form > 0: Rectangle { x: 0px; y: 0px; width: parent.width; height: parent.height; background: #00000088;
+    if root.playlist-form == 3: Rectangle { x: (0px * Theme.ui-scale); y: (0px * Theme.ui-scale); width: parent.width; height: parent.height; background: #00000088;
+        TouchArea { x: (0px * Theme.ui-scale); y: (0px * Theme.ui-scale); width: parent.width; height: parent.height; clicked => { root.playlist-form = 0; } }
+        Rectangle { x: (parent.width - (498px * Theme.ui-scale))/2; y: (parent.height - (375px * Theme.ui-scale))/2; width: (498px * Theme.ui-scale); height: (375px * Theme.ui-scale); border-radius: (16px * Theme.ui-scale); background: Theme.panel; border-width: (1px * Theme.ui-scale); border-color: Theme.line;
+            TouchArea { x: (0px * Theme.ui-scale); y: (0px * Theme.ui-scale); width: parent.width; height: parent.height; }
+            Kicker { x: (22px * Theme.ui-scale); y: (19px * Theme.ui-scale); width: (330px * Theme.ui-scale); height: (15px * Theme.ui-scale); text: "YOUR LIBRARY"; color: Theme.accent; }
+            Label { x: (22px * Theme.ui-scale); y: (40px * Theme.ui-scale); width: (330px * Theme.ui-scale); height: (38px * Theme.ui-scale); text: root.transfer-step == 3 ? "Save playlist" : "Import playlist"; font-size: (24px * Theme.ui-scale); font-weight: 700; }
+            IconButton { label: "Close playlist form"; x: parent.width - (48px * Theme.ui-scale); y: (20px * Theme.ui-scale); glyph: @image-url("assets/close.svg"); clicked => { root.playlist-form = 0; } }
+            if root.transfer-step == 0 || root.transfer-step == 3: Label { x: (22px * Theme.ui-scale); y: (80px * Theme.ui-scale); width: parent.width - (44px * Theme.ui-scale); height: (28px * Theme.ui-scale); text: root.transfer-step == 0 ? "Public YouTube or YouTube Music link" : "Playlist name"; }
+            if root.transfer-step == 0 || root.transfer-step == 3: Rectangle { x: (22px * Theme.ui-scale); y: (114px * Theme.ui-scale); width: (454px * Theme.ui-scale); height: (42px * Theme.ui-scale); border-radius: (9px * Theme.ui-scale); background: Theme.bg; border-width: (1px * Theme.ui-scale); border-color: Theme.line;
+                if root.transfer-step == 3: TextInput { accessible-role: text-input; accessible-label: "Playlist name"; x: (12px * Theme.ui-scale); y: (0px * Theme.ui-scale); width: parent.width - (24px * Theme.ui-scale); height: parent.height; single-line: true; vertical-alignment: center; color: Theme.text; text <=> root.playlist-name; accepted => { root.transfer(5); } }
+                if root.transfer-step == 0: TextInput { accessible-role: text-input; accessible-label: "YouTube playlist URL"; x: (12px * Theme.ui-scale); y: (0px * Theme.ui-scale); width: parent.width - (24px * Theme.ui-scale); height: parent.height; single-line: true; vertical-alignment: center; color: Theme.text; text <=> root.transfer-link; accepted => { root.transfer(1); } }
+            }
+            if root.transfer-step == 0: Primary { x: (22px * Theme.ui-scale); y: (171px * Theme.ui-scale); width: (165px * Theme.ui-scale); label: "Read link"; glyph: @image-url("assets/forward.svg"); clicked => { root.transfer(1); } }
+            if root.transfer-step == 0: Nav { x: (192px * Theme.ui-scale); y: (171px * Theme.ui-scale); width: (280px * Theme.ui-scale); glyph: @image-url("assets/playlist.svg"); label: "Spotify JSON or Takeout CSV"; clicked => { root.choose-export(); } }
+            Label { x: (22px * Theme.ui-scale); y: root.transfer-step == 0 ? (225px * Theme.ui-scale) : root.transfer-step == 3 ? (164px * Theme.ui-scale) : (85px * Theme.ui-scale); height: (82px * Theme.ui-scale); width: parent.width - (44px * Theme.ui-scale); font-size: (15px * Theme.ui-scale); wrap: word-wrap; text: root.transfer-message == "" ? "Choose a playlist from your Spotify account data or a YouTube Takeout playlist. Only tracks you confirm are saved." : root.transfer-message; }
+            if root.transfer-step == 1 && root.transfer-multiple: Nav { x: (22px * Theme.ui-scale); y: (170px * Theme.ui-scale); width: (158px * Theme.ui-scale); label: "Previous"; glyph: @image-url("assets/playlist.svg"); clicked => { root.transfer(2); } }
+            if root.transfer-step == 1 && root.transfer-multiple: Nav { x: (190px * Theme.ui-scale); y: (170px * Theme.ui-scale); width: (140px * Theme.ui-scale); label: "Next"; glyph: @image-url("assets/forward.svg"); clicked => { root.transfer(3); } }
+            if root.transfer-step == 1: Label { x: (22px * Theme.ui-scale); y: (219px * Theme.ui-scale); width: parent.width - (44px * Theme.ui-scale); height: (82px * Theme.ui-scale); font-size: (15px * Theme.ui-scale); wrap: word-wrap; text: "Matching sends song names and artists or video IDs to YouTube. Your export stays on this device."; }
+            Nav { x: (22px * Theme.ui-scale); y: (311px * Theme.ui-scale); width: (140px * Theme.ui-scale); glyph: @image-url("assets/close.svg"); label: "Cancel"; clicked => { root.playlist-form = 0; } }
+            if root.transfer-step == 1 || root.transfer-step == 3: Primary { x: parent.width - (212px * Theme.ui-scale); y: (311px * Theme.ui-scale); width: (190px * Theme.ui-scale); glyph: @image-url("assets/check.svg"); label: root.transfer-step == 1 ? "Match tracks" : "Save playlist"; clicked => { root.transfer(root.transfer-step == 1 ? 4 : 5); } }
+        }
+    }
+    if root.playlist-form > 0 && root.playlist-form < 3: Rectangle { x: 0px; y: 0px; width: parent.width; height: parent.height; background: #00000088;
         TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; clicked => { root.playlist-form = 0; } }
         Rectangle { x: (parent.width - (410px * Theme.ui-scale))/2; y: (parent.height - (318px * Theme.ui-scale))/2; width: (410px * Theme.ui-scale); height: (318px * Theme.ui-scale); border-radius: (16px * Theme.ui-scale); background: Theme.panel; border-width: (1px * Theme.ui-scale); border-color: Theme.line;
             TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; }

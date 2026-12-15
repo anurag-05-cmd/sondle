@@ -201,10 +201,20 @@ fn project_bounded(
     items: impl IntoIterator<Item = rustypipe::model::TrackItem>,
     limit: usize,
 ) -> Vec<Song> {
+    project_tracks(items, limit, false)
+}
+
+#[cfg(feature = "catalog")]
+fn project_tracks(
+    items: impl IntoIterator<Item = rustypipe::model::TrackItem>,
+    limit: usize,
+    playlist: bool,
+) -> Vec<Song> {
     let mut songs = Vec::<Song>::new();
     let mut seen = std::collections::HashSet::new();
     for t in items {
-        if !t.track_type.is_track() || !valid_id(&t.id) || !seen.insert(t.id.clone()) {
+        if (!playlist && !t.track_type.is_track()) || !valid_id(&t.id) || !seen.insert(t.id.clone())
+        {
             continue;
         }
         let title = text(&t.name);
@@ -649,7 +659,11 @@ pub fn collection_tracks(id: &str, album: bool) -> Result<Vec<Song>> {
                     playlist.tracks.extend_limit(&q, MAX_COLLECTION_TRACKS),
                 )
                 .await;
-                playlist.tracks.items
+                return Ok(project_tracks(
+                    playlist.tracks.items,
+                    MAX_COLLECTION_TRACKS,
+                    true,
+                ));
             };
             Ok::<_, rustypipe::error::Error>(project_bounded(tracks, MAX_COLLECTION_TRACKS))
         })
