@@ -494,6 +494,12 @@ mod tests {
             }
         }
         assert!(channel_version(&row, true, &Version::new(0, 1, 0)).is_none());
+        let mut patch = row;
+        patch["tag_name"] = "v0.1.1".into();
+        assert_eq!(
+            channel_version(&patch, false, &Version::new(0, 1, 0)),
+            Some((Version::new(0, 1, 1), false))
+        );
     }
 
     #[test]

@@ -1,19 +1,17 @@
-# Sondle 0.1.0 for Windows x64
+# Sondle 0.1.1 for Windows x64
 
 ## Changelog
 
-* Sondle now uses native InnerTube playback by default. The installer and portable ZIP include the native player and license notices. No Python, yt-dlp or standalone JavaScript runtime installation is required.
-* Signed updates resume on the stable channel. Local playlists, likes, downloads, listening history, settings and saved connections stay in the same Windows profile.
-* Import YouTube and YouTube Music recordings, public playlists and Music albums. Review the reported count and browse the available recordings before saving. Repeated positions are preserved. Incomplete collections are marked.
-* Spotify track and album links can be matched through an exact MusicBrainz relationship without signing in. When no unique release is available, the app offers a preview. Public Spotify playlist links provide a preview only. Spotify does not offer an anonymous playlist-items API.
-* Retry unmatched metadata or select an individual YouTube link to resolve a row. Matching checks recording titles, artists, editions and known durations. Saving a partial selection keeps the original order.
-* Home uses local listening, completions, skips, likes, playlists and explicit genre and language labels. Search and playback do not require a connected library.
-* Encrypted LAN Sessions, local backups, synced lyrics, offline downloads and optional Discord presence remain available. Private YouTube library access is still restricted to the configured Google audience.
-
-## Upgrading
-
-Close both players before running Sondle-Setup-x64.exe. Preview users can also check for updates in Sondle. The experimental build disabled its updater, so run Setup once, launch **Sondle** and confirm the library, then remove **Sondle InnerTube** in Windows Settings. Portable users should extract the ZIP into a new folder. Keep your existing profile.
+* A refused audio link leaves the playback cache immediately. If YouTube refuses a media request, Sondle can move on to one different track already in your queue. Repeated denials, login requirements and rate limits still stop playback.
+* Paste multiple Spotify track links together, or use **Paste songs** for a list of **Artist - Title** lines. Sondle keeps the original order and repeated tracks and shows how many entries need review.
+* A Spotify playlist link opens a song input with the playlist name. If you already have an authorized Spotify connection, Sondle first checks for an owned playlist it can read directly. A shared playlist URL alone cannot supply a complete track list.
 
 ## Technical details
 
-The x64 Slint application uses native range requests and the Rust audio pipeline. YouTube can decline access to individual recordings. Account sign-in remains optional. The executable delivered through the updater is authenticated with Ed25519. SHA256SUMS lists the downloadable files.
+The native player starts with a small audio prefix. During steady playback it requests up to 256 KiB at once for versioned audio and goes back to 64 KiB after transient failures. It never retries a refused range. These changes reduce requests and the impact of a refusal. YouTube still controls access to each recording.
+
+MusicBrainz checks groups of up to 25 canonical track links. Coverage varies. Unidentified tracks keep their original positions for manual resolution. The count reflects the pasted selection, which can differ from the number of tracks on Spotify. No new runtime or background service is required.
+
+## Installation
+
+Close Sondle and run Sondle-Setup-x64.exe, or extract the portable ZIP into a new directory. Keep your existing Sondle profile. The installer has no Windows Authenticode signature.

@@ -7,17 +7,19 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-fn get(req: reqwest::blocking::RequestBuilder, stop: &AtomicBool) -> Option<Value> {
+fn lookup(req: reqwest::blocking::RequestBuilder, stop: &AtomicBool) -> super::Outcome<Value> {
     static LAST: Mutex<Option<Instant>> = Mutex::new(None);
-    let mut last = LAST.try_lock().ok()?;
+    let mut last = LAST
+        .try_lock()
+        .map_err(|_| "MusicBrainz is busy. Please retry.")?;
     while last.is_some_and(|t| t.elapsed() < Duration::from_millis(1100)) {
         if stop.load(Ordering::Relaxed) {
-            return None;
+            return Err("Cancelled.");
         }
         std::thread::sleep(Duration::from_millis(50));
     }
     if stop.load(Ordering::Relaxed) {
-        return None;
+        return Err("Cancelled.");
     }
     *last = Some(Instant::now());
     request(
@@ -31,7 +33,10 @@ fn get(req: reqwest::blocking::RequestBuilder, stop: &AtomicBool) -> Option<Valu
         )
         .timeout(Duration::from_secs(8)),
     )
-    .ok()
+}
+
+fn get(req: reqwest::blocking::RequestBuilder, stop: &AtomicBool) -> Option<Value> {
+    lookup(req, stop).ok()
 }
 
 fn unique_id<'a>(response: &'a Value, kind: &str, url: &str) -> Option<&'a str> {
@@ -148,10 +153,97 @@ pub(super) fn resolve(link: &SpotifyLink, stop: &AtomicBool) -> Option<Source> {
     parse(&v, kind == "release")
 }
 
+// MusicBrainz accepts repeated resource parameters. Limit query size and never
+// infer ordering from the response, which can omit URLs or reorder them.
+fn page(data: &Value, urls: &[String]) -> Option<Vec<Row>> {
+    let rows = match data.get("urls") {
+        Some(v) => v.as_array()?.as_slice(),
+        None if data["resource"].is_string() => std::slice::from_ref(data),
+        None => return None,
+    };
+    Some(
+        urls.iter()
+            .map(|url| {
+                let mut entries = rows.iter().filter(|r| r["resource"] == url.as_str());
+                let found = entries
+                    .next()
+                    .filter(|_| entries.next().is_none())
+                    .and_then(|r| {
+                        let id = unique_id(r, "recording", url)?;
+                        let record = r["relations"]
+                            .as_array()?
+                            .iter()
+                            .find(|rel| rel["ended"] == false && rel["recording"]["id"] == id)?;
+                        row(&record["recording"], None)
+                    });
+                found.unwrap_or(Row {
+                    video: None,
+                    track: None,
+                })
+            })
+            .collect(),
+    )
+}
+
+pub(in super::super) fn batch(
+    ids: &[String],
+    stop: &AtomicBool,
+    progress: &std::sync::atomic::AtomicUsize,
+) -> super::Outcome<Vec<Row>> {
+    let http = client()?;
+    let mut items = Vec::with_capacity(ids.len());
+    for chunk in ids.chunks(25) {
+        let urls: Vec<_> = chunk
+            .iter()
+            .map(|id| format!("https://open.spotify.com/track/{id}"))
+            .collect();
+        let mut req = http
+            .get("https://musicbrainz.org/ws/2/url")
+            .query(&[("inc", "recording-rels artist-credits"), ("fmt", "json")]);
+        for (i, url) in urls.iter().enumerate() {
+            if !urls[..i].contains(url) {
+                req = req.query(&[("resource", url)]);
+            }
+        }
+        let data = match lookup(req, stop) {
+            Ok(data) => data,
+            Err(super::NOT_FOUND) => serde_json::json!({"urls":[]}),
+            Err(_) => {
+                return Err(
+                    "MusicBrainz lookup failed. Paste the songs again or use Artist - Title lines.",
+                );
+            }
+        };
+        items.extend(page(&data, &urls).ok_or("Invalid MusicBrainz response. No playlist saved.")?);
+        progress.store(items.len(), Ordering::Relaxed);
+    }
+    Ok(items)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn ordered_batch_marks_missing_and_ambiguous_rows() {
+        let id = "30702389-5c67-4438-9ea0-2351c8de0f1d";
+        let valid = serde_json::json!({"resource":"b","relations":[{"ended":false,"target-type":"recording","recording":{"id":id, "title":"Second","artist-credit":[{"name":"Artist"}],"length":188000}}]});
+        let mut duplicate = valid.clone();
+        duplicate["resource"] = "a".into();
+        let data = serde_json::json!({"urls":[valid,duplicate,duplicate]});
+        let out = page(
+            &data,
+            &["a".into(), "b".into(), "absent".into(), "b".into()],
+        )
+        .unwrap();
+        assert_eq!(out.len(), 4);
+        assert!(out[0].track.is_none() && out[2].track.is_none());
+        assert_eq!(out[1].track.as_ref().unwrap().duration_ms, Some(188000));
+        assert_eq!(out[3].track.as_ref().unwrap().artist_name, "Artist");
+        assert_eq!(page(&valid, &["b".into()]).unwrap().len(), 1);
+        assert!(page(&Value::Null, &[]).is_none());
+    }
+
     #[test]
     fn reject_ambiguous_relationships() {
         let mut r = json!({"resource":"url","relations":[{"target-type":"release","ended":false,"release":{"id":"30702389-5c67-4438-9ea0-2351c8de0f1d"}}]});

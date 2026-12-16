@@ -1,6 +1,6 @@
 [package]
 name = "veloce-studio-preview"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 publish = false
 
@@ -61,3 +61,7 @@ opt-level = 2
 lto = false
 debug = 0
 strip = true
+
+# Keep the generated UI compact without changing decoder optimization.
+[profile.release.package.veloce-studio-preview]
+opt-level = "s"

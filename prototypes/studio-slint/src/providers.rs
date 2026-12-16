@@ -41,6 +41,12 @@ pub(super) struct SpotifyLink {
     id: String,
 }
 impl SpotifyLink {
+    pub(super) fn track_id(self) -> Option<String> {
+        (self.kind == "track").then_some(self.id)
+    }
+    pub(super) fn playlist(&self) -> bool {
+        self.kind == "playlist"
+    }
     pub(super) fn url(&self) -> String {
         format!("https://open.spotify.com/{}/{}", self.kind, self.id)
     }
@@ -145,6 +151,7 @@ fn expand(
 mod brainz {
     include!("brainz.rs");
 }
+pub(super) use brainz::batch;
 pub(super) fn preview(addr: Address, stop: &AtomicBool) -> Outcome<Loaded> {
     let http = client()?;
     let link = expand(addr, |url| {
@@ -168,6 +175,13 @@ pub(super) fn preview(addr: Address, stop: &AtomicBool) -> Outcome<Loaded> {
     if stop.load(Ordering::Relaxed) {
         return Err("Cancelled.");
     }
+    if link.playlist() && Spotify.configured() && Spotify.connected() {
+        match load(Spotify, Some(link.clone().selection()), stop) {
+            Ok(lists) => return Ok(lists),
+            Err(NOT_OWNED) => {}
+            Err(e) => return Err(e),
+        }
+    }
     if link.kind != "playlist"
         && let Some(list) = brainz::resolve(&link, stop)
     {
@@ -181,10 +195,15 @@ pub(super) fn preview(addr: Address, stop: &AtomicBool) -> Outcome<Loaded> {
             .query(&[("url", link.url())]),
     ) {
         Ok(meta) => clean(meta["title"].as_str().unwrap_or("Untitled"), 72),
+        Err(_) if link.playlist() => "Imported playlist".into(),
         Err(reason) => format!("Preview unavailable. {reason}"),
     };
     Ok(Loaded::Preview(
-        format!("Spotify {}  ·  {title}", link.kind),
+        if link.playlist() {
+            title
+        } else {
+            format!("Spotify {}  ·  {title}", link.kind)
+        },
         link,
     ))
 }
@@ -299,6 +318,8 @@ pub(in super::super) fn wait(
     }
     Err("Sign-in cancelled or timed out. Try again.")
 }
+const NOT_FOUND: &str = "Item not found, private or unavailable.";
+const NOT_OWNED: &str = "Only playlists you own can be transferred from Spotify.";
 const EXPIRED: &str = "Authorization has expired. Connect again.";
 fn decode_refresh(raw: &str) -> (&str, bool) {
     match raw.strip_prefix("v8-library\n") {
@@ -333,7 +354,7 @@ fn request(req: RequestBuilder) -> Outcome<Value> {
                 "Access denied. Check the app’s test users, quota and playlist permissions.",
             );
         }
-        404 => return Err("Item not found, private or unavailable."),
+        404 => return Err(NOT_FOUND),
         429 => return Err("Provider rate limit. Try again later."),
         _ => return Err("Provider unavailable. Try again later."),
     }
@@ -712,7 +733,7 @@ pub(super) fn load(
         (Spotify,Some(Selection::Playlist(id,label)))=>{
             let addr=format!("https://api.spotify.com/v1/playlists/{id}");
             let meta=read(get(&addr).query(&[("fields","name,owner(id)")]))?;
-            if !owned(&meta,&owner){return Err("Only playlists you own can be transferred from Spotify.")}
+            if !owned(&meta,&owner){return Err(NOT_OWNED)}
             name=clean(meta["name"].as_str().unwrap_or(&label),48);
             format!("{addr}/items")
         }

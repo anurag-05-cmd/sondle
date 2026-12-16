@@ -81,6 +81,7 @@ fn playback_message(reason: &str) -> &str {
         "ExpiredTicket" => "The audio link expired. Select the track again.",
         "LiveStreamOffline" => "This live stream is offline.",
         "ResolverTimeout" => "Audio provider timed out",
+        "MediaForbidden" => "YouTube refused this audio link (403). Select a different recording.",
         "HttpForbidden" => "YouTube denied access (403). Try another recording.",
         "HttpUnauthorized" => "YouTube needs authentication (401).",
         "BotVerificationRequired" => "YouTube requires verification",
@@ -3984,6 +3985,18 @@ pub fn smoke(path: OsString) -> crate::Result<()> {
     ui.invoke_delete_playlist();
     assert_eq!(state.borrow().playlists.len(), count);
     println!("playlist_import_review_and_save=PASS");
+    ui.invoke_transfer(0);
+    ui.invoke_transfer(21);
+    assert_eq!(ui.get_transfer_step(), 5);
+    ui.set_transfer_link("Artist - One\r\nArtist - Two\r\nArtist - One".into());
+    ui.invoke_transfer(20);
+    assert_eq!(ui.get_transfer_step(), 1);
+    assert!(ui.get_transfer_message().contains("Track count  3"));
+    ui.invoke_transfer(0);
+    assert!(ui.get_transfer_link().is_empty());
+    ui.set_playlist_form(0);
+    assert_eq!(state.borrow().playlists.len(), count);
+    println!("copied_tracks_review_cancel=PASS");
     {
         let mut data: Vec<Item> = (0..90)
             .map(|i| Entry::External(format!("{i:011}")).into())
