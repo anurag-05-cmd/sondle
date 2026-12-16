@@ -58,7 +58,7 @@ jobs:
         working-directory: prototypes/studio-slint
         shell: pwsh
         run: |
-          $scope = if ($env:FAST_BUILD -eq 'true') { @('--bin','veloce') } else { @('--bins') }
+          [string[]] $scope = if ($env:FAST_BUILD -eq 'true') { '--bin','veloce' } else { '--bins' }
           cargo build --timings --release --locked @scope --features live,catalog 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/studio-build.log"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (Select-String -Quiet -Path "$env:RUNNER_TEMP/studio-build.log" -Pattern 'warning:.*deprecated|has been deprecated') {
