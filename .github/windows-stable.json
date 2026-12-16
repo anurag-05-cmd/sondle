@@ -1,17 +1,17 @@
 {
-  "tag": "v0.1.3",
-  "run": 49816438310,
-  "artifact": 17008598010,
-  "commit": "50fd2dd9cad92a0b64366d3fa1fa0b50afd250cec0241c6301dfb0e4bbd7abc8",
-  "archive_sha256": "840350559ad5f9744aa0c10ee922a5aa82c3da143560d6a850f019bc47947b9f",
+  "tag": "v0.2.0",
+  "run": 49885323691,
+  "artifact": 17040009616,
+  "commit": "33258238856a98c4d636d566e86a93d9b1570bed2557b285068c1ade033ac2a6",
+  "archive_sha256": "66a7feb546d469a067fc500d83cb322a3865c5fca49474409e4e1113b3fc3463",
   "files": {
-    "Sondle-Portable-x64.zip": "46c1c8f8cddbbbdd9d7cacec59d5812a269abc56992eb474abe61b2d5928bff0",
-    "Sondle-Setup-x64.exe": "a16c00b63c8a37f6b23239891d732ac7925560967cad72e10ddfebe0a8313435"
+    "Sondle-Portable-x64.zip": "5f898dbbb097550f83bbf3d000ed691c6c7c5fefd8f064b01324f11e6425ba9c",
+    "Sondle-Setup-x64.exe": "588299794702f81c7569872c5d01660188f555b10db8207f9148de507560389e"
   },
   "update": {
-    "version": "0.1.3",
-    "size": 32094208,
-    "sha256": "595927255dabe6f3aaf1c7aadf2423619af2b75f5fe539899eed038bb0816b34",
-    "signature": "435f60c97c6d41eeb218d53c7e9dd9466c3121b5c2caa7f8e86d1790d9fc59b132eebb55c4696e61a65ce9f34a2f3b97bf5b7fb8c418a618ae0e6a4695d78800"
+    "version": "0.2.0",
+    "size": 36379648,
+    "sha256": "2b6eb4ee1b5992ce12f9e3e43ce019a2a42674d7e410781847de7d8a7c3d893c",
+    "signature": "144133dd18635dc06fc25759d066a5ab5061f04bc5d25842c1eb71f9b60a1cbde35d3d8ae17bd4e32ffa3ba29acd5ee0aa6cd61763daf6ca51390adddb14550d"
   }
 }

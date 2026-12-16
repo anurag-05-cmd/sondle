@@ -31,7 +31,7 @@ cargo build --target x86_64-pc-windows-msvc --release --locked --manifest-path p
 .\prototypes\studio-slint\target\x86_64-pc-windows-msvc\release\veloce.exe
 ~~~
 
-The production player shares the engine in `src`. The root Cargo package also contains a legacy GUI test target. [Windows verification](docs/WINDOWS.md) covers profiling, packaging and CI. See the [0.1.3 changelog](docs/releases/v0.1.3.md), [measured Windows results](docs/VALIDATION-0.1.3.md), [upgrade guide](docs/UPGRADES.md), [architecture history](docs/INNERTUBE-PERFORMANCE.md) and [license](LICENSE).
+The production player shares the engine in `src`. The root Cargo package also contains a legacy GUI test target. [Windows verification](docs/WINDOWS.md) covers profiling, packaging and CI. See the [0.2.0 changelog](docs/releases/v0.2.0.md), [measured Windows results](docs/VALIDATION-0.2.0.md), [upgrade guide](docs/UPGRADES.md), [architecture history](docs/INNERTUBE-PERFORMANCE.md) and [license](LICENSE).
 
 ## Desktop appearance in 0.2.0
 
