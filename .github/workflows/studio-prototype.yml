@@ -85,7 +85,8 @@ jobs:
       - name: Focused development checks
         if: inputs.fast == true
         working-directory: prototypes/studio-slint
-        run: cargo test --release --locked --bin veloce --features live,catalog -- ranking:: imports::migration::
+        run: |
+          cargo test --release --locked --bin veloce --features live,catalog -- ranking:: imports::migration:: imports::files::
       - name: Identify the tested desktop executable
         id: hash
         run: |
