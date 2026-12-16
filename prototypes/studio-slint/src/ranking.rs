@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 #[derive(Default, Clone)]
 pub struct Signal<'a> {
+    pub topics: u64,
     pub artist: &'a str,
     pub album: &'a str,
     pub liked: bool,
@@ -26,8 +27,96 @@ pub enum Lens {
     Trail,
 }
 
+// Only explicit catalogue and playlist labels supply topics. Never infer
+// language from an artist's name or the user's locale.
+const TOPICS: [&str; 42] = [
+    "jazz",
+    "rock",
+    "pop",
+    "metal",
+    "classical",
+    "edm",
+    "electronic",
+    "blues",
+    "indie",
+    "folk",
+    "soul",
+    "ambient",
+    "house",
+    "rap",
+    "hiphop",
+    "lofi",
+    "reggae",
+    "country",
+    "techno",
+    "punk",
+    "rnb",
+    "dance",
+    "hindi",
+    "bengali",
+    "punjabi",
+    "tamil",
+    "telugu",
+    "malayalam",
+    "kannada",
+    "marathi",
+    "english",
+    "spanish",
+    "french",
+    "japanese",
+    "korean",
+    "urdu",
+    "german",
+    "arabic",
+    "portuguese",
+    "gujarati",
+    "bangla",
+    "instrumental",
+];
+pub fn topics(s: &str) -> u64 {
+    let mut bits = 0;
+    for word in s
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| s.len() >= 3)
+    {
+        if let Some(i) = TOPICS.iter().position(|tag| tag.eq_ignore_ascii_case(word)) {
+            bits |= 1 << i;
+        }
+    }
+    bits
+}
+
+pub fn add_affinity(rows: &[Signal<'_>]) -> Vec<i32> {
+    let mut weights = [0_i32; 64];
+    for row in rows {
+        let evidence = if row.hidden {
+            -4
+        } else {
+            3 * i32::from(row.liked) + i32::from(row.playlist) + 2 * row.finishes.min(4) as i32
+                - 4 * row.skips.min(4) as i32
+        };
+        let mut bits = row.topics;
+        while bits != 0 {
+            weights[bits.trailing_zeros() as usize] += evidence;
+            bits &= bits - 1;
+        }
+    }
+    rows.iter()
+        .map(|row| {
+            let mut bits = row.topics;
+            let mut points = 0;
+            while bits != 0 {
+                points += weights[bits.trailing_zeros() as usize].clamp(-6, 8);
+                bits &= bits - 1;
+            }
+            points.clamp(-10, 14)
+        })
+        .collect()
+}
+
 pub fn rank(rows: &[Signal<'_>], lens: Lens, seed: &str, day: u64) -> Vec<usize> {
     let mut artists = HashMap::new();
+    let affinities = add_affinity(rows);
     let mut albums = HashMap::new();
     let mut scores = Vec::with_capacity(rows.len());
     for s in rows {
@@ -62,7 +151,7 @@ pub fn rank(rows: &[Signal<'_>], lens: Lens, seed: &str, day: u64) -> Vec<usize>
             .copied()
             .unwrap_or(0)
             .clamp(-20, 48);
-        let mut score = scores[i] + artist / 2 + album / 3;
+        let mut score = scores[i] + artist / 2 + album / 3 + affinities[i];
         match lens {
             Lens::Daily if score > 0 => {
                 if s.recent.is_some_and(|n| n < 3) {
@@ -70,7 +159,12 @@ pub fn rank(rows: &[Signal<'_>], lens: Lens, seed: &str, day: u64) -> Vec<usize>
                 }
             }
             Lens::Unheard
-                if s.plays == 0 && s.recent.is_none() && !s.liked && !s.playlist && score > 0 => {}
+                if s.plays == 0
+                    && s.finishes == 0
+                    && s.recent.is_none()
+                    && !s.liked
+                    && !s.playlist
+                    && score > 0 => {}
             Lens::Returns if s.plays >= 2 && s.age_days <= 30 => {
                 score += s.finishes.min(20) as i32 * 4;
             }
@@ -110,6 +204,28 @@ pub fn rank(rows: &[Signal<'_>], lens: Lens, seed: &str, day: u64) -> Vec<usize>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn explicit_topics_connect_new_artists_only_with_positive_history() {
+        let mut seed = Signal {
+            artist: "A",
+            topics: topics("Late jazz · Hindi"),
+            finishes: 3,
+            ..Default::default()
+        };
+        let candidate = Signal {
+            artist: "B",
+            topics: topics("HINDI Jazz"),
+            ..Default::default()
+        };
+        assert_eq!(
+            rank(&[seed.clone(), candidate.clone()], Lens::Unheard, "", 0),
+            [1]
+        );
+        seed.skips = 5;
+        assert!(rank(&[seed, candidate], Lens::Unheard, "", 0).is_empty());
+        assert_eq!(topics("rocking countryside"), 0);
+    }
+
     #[test]
     fn a_search_result_alone_is_not_affinity() {
         let rows = [Signal {

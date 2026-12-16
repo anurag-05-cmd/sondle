@@ -167,13 +167,18 @@ impl State {
             }
             let name = i.subtitle.split(", ").next().unwrap_or_default().trim();
             if catalog::valid_query(name) && !name.contains("://") {
-                let score = 1 + u32::from(
-                    self.taste
-                        .hits
-                        .iter()
-                        .take(4)
-                        .any(|hit| hit.entry == i.entry),
-                ) * 3;
+                let completed = self.taste.stats.get(id).map_or(0, |s| s[1].min(4) as u32);
+                let liked = self.likes.iter().take(512).any(|v| v.entry == i.entry);
+                let score = 1
+                    + completed * 2
+                    + u32::from(liked) * 3
+                    + u32::from(
+                        self.taste
+                            .hits
+                            .iter()
+                            .take(4)
+                            .any(|hit| hit.entry == i.entry),
+                    ) * 3;
                 if let Some((_, total)) = artists
                     .iter_mut()
                     .find(|(artist, _)| artist.eq_ignore_ascii_case(name))
@@ -197,12 +202,22 @@ impl State {
 
 pub(super) fn shelf(s: &State) -> Vec<Group> {
     let likes: HashSet<_> = s.likes.iter().take(512).map(|i| &i.entry).collect();
+    let mut tags = HashMap::new();
     let lists: Vec<_> = s
         .playlists
         .iter()
         .rev()
-        .flat_map(|p| p.items.iter().take(128))
+        .flat_map(|p| {
+            let bits = ranking::topics(&p.name);
+            p.items.iter().take(128).map(move |i| (i, bits))
+        })
         .take(512)
+        .map(|(i, bits)| {
+            if bits != 0 {
+                *tags.entry(&i.entry).or_insert(0_u64) |= bits;
+            }
+            i
+        })
         .collect();
     let saved: HashSet<_> = lists.iter().map(|i| &i.entry).collect();
     let followed: HashSet<_> = s
@@ -256,9 +271,13 @@ pub(super) fn shelf(s: &State) -> Vec<Group> {
                 Entry::External(id) => s.taste.stats.get(id).copied().unwrap_or_default(),
                 _ => [0; 4],
             };
+            let album = albums.get(&i.entry).copied().unwrap_or_default();
             Signal {
+                topics: tags.get(&i.entry).copied().unwrap_or(0)
+                    | ranking::topics(album)
+                    | ranking::topics(&i.title),
                 artist: &i.subtitle,
-                album: albums.get(&i.entry).copied().unwrap_or_default(),
+                album,
                 liked: likes.contains(&i.entry),
                 playlist: saved.contains(&i.entry),
                 search: s.taste.hits.iter().position(|r| r.entry == i.entry),

@@ -93,16 +93,28 @@ fn parse_song(row: &Value) -> Option<Song> {
 }
 
 pub fn encode(result: Result<Vec<Song>>, peak_ws: Option<u64>, elapsed_ms: u128) -> String {
-    encode_bounded(result, peak_ws, elapsed_ms, MAX_SONGS, MAX_WIRE_BYTES)
+    encode_bounded(
+        result,
+        peak_ws,
+        elapsed_ms,
+        MAX_SONGS,
+        MAX_WIRE_BYTES,
+        Value::Null,
+    )
 }
 
 pub fn encode_collection_tracks(result: Result<Vec<Song>>) -> String {
+    encode_details(result, Value::Null)
+}
+
+pub fn encode_details(result: Result<Vec<Song>>, details: Value) -> String {
     encode_bounded(
         result,
         None,
         0,
         MAX_COLLECTION_TRACKS,
         MAX_COLLECTION_WIRE_BYTES,
+        details,
     )
 }
 
@@ -112,6 +124,7 @@ fn encode_bounded(
     elapsed_ms: u128,
     count: usize,
     bytes: usize,
+    details: Value,
 ) -> String {
     let mut envelope = match result {
         Ok(songs) => json!({"version":1,"songs":songs.into_iter().take(count).map(|s| json!({
@@ -120,8 +133,18 @@ fn encode_bounded(
         })).collect::<Vec<_>>() }),
         Err(error) => json!({"version":1,"error":error.to_string()}),
     };
+    if !details.is_null() {
+        envelope["collection"] = details;
+    }
     envelope["worker_peak_ws_bytes"] = json!(peak_ws);
     envelope["worker_elapsed_ms"] = json!(elapsed_ms);
+    let encoded = envelope.to_string();
+    if encoded.len() < bytes {
+        return encoded;
+    }
+    if count == MAX_COLLECTION_TRACKS {
+        return json!({"version":1,"error":"ResolverOutputTooLarge"}).to_string();
+    }
     while envelope.to_string().len() >= bytes {
         if let Some(rows) = envelope["songs"].as_array_mut() {
             rows.pop();
@@ -134,6 +157,7 @@ fn encode_bounded(
 
 #[derive(Debug)]
 pub struct CatalogReport {
+    pub collection: Value,
     pub songs: Vec<Song>,
     pub worker_peak_ws_bytes: Option<u64>,
     pub worker_elapsed_ms: Option<u64>,
@@ -180,11 +204,12 @@ fn decode_bounded(bytes: &[u8], count: usize, limit: usize) -> Result<CatalogRep
     let mut seen = std::collections::HashSet::new();
     for row in rows {
         let song = parse_song(row).ok_or(ProviderError::InvalidResponse)?;
-        if seen.insert(song.id.clone()) {
+        if count == MAX_COLLECTION_TRACKS || seen.insert(song.id.clone()) {
             songs.push(song);
         }
     }
     Ok(CatalogReport {
+        collection: value.get("collection").cloned().unwrap_or_default(),
         songs,
         worker_peak_ws_bytes: value["worker_peak_ws_bytes"].as_u64(),
         worker_elapsed_ms: value["worker_elapsed_ms"].as_u64(),
@@ -213,7 +238,9 @@ fn project_tracks(
     let mut songs = Vec::<Song>::new();
     let mut seen = std::collections::HashSet::new();
     for t in items {
-        if (!playlist && !t.track_type.is_track()) || !valid_id(&t.id) || !seen.insert(t.id.clone())
+        if (!playlist && !t.track_type.is_track())
+            || !valid_id(&t.id)
+            || (!playlist && !seen.insert(t.id.clone()))
         {
             continue;
         }
@@ -626,7 +653,7 @@ pub fn search_collections(_query: &str, _album: bool) -> Result<Vec<CollectionRe
 }
 
 #[cfg(feature = "catalog")]
-pub fn collection_tracks(id: &str, album: bool) -> Result<Vec<Song>> {
+pub fn collection_details(id: &str, album: bool) -> Result<(Vec<Song>, Value)> {
     if !collection_id(id, album) {
         return Err(ProviderError::InvalidInput);
     }
@@ -642,30 +669,37 @@ pub fn collection_tracks(id: &str, album: bool) -> Result<Vec<Song>> {
                     .filter_map(|c| artwork_url(&c.url).map(|url| (c.height.abs_diff(256), url)))
                     .min_by_key(|(distance, _)| *distance)
                     .map(|(_, url)| url);
-                let mut songs = project_bounded(album.tracks, MAX_COLLECTION_TRACKS);
+                let description = album.description.map(|d| d.0.iter().map(|c| c.get_text()).collect::<String>());
+                let details = json!({"title": text(&album.name), "total":album.track_count,
+                     "description":description.as_deref().map(text), "complete":album.tracks.len()<=MAX_COLLECTION_TRACKS});
+                let mut songs = project_tracks(album.tracks, MAX_COLLECTION_TRACKS, true);
                 for song in &mut songs {
                     if cover.is_some() {
                         song.artwork = cover.clone();
                     }
                 }
-                return Ok(songs);
+                return Ok((songs,details));
             } else if artist_id(id) {
                 q.music_artist(id, false).await?.tracks
             } else {
                 let mut playlist = q.music_playlist(id).await?;
                 // Keep the available prefix when a continuation is slow or unavailable.
-                let _ = tokio::time::timeout(
+                let fetched = tokio::time::timeout(
                     std::time::Duration::from_secs(15),
                     playlist.tracks.extend_limit(&q, MAX_COLLECTION_TRACKS),
                 )
                 .await;
-                return Ok(project_tracks(
-                    playlist.tracks.items,
-                    MAX_COLLECTION_TRACKS,
-                    true,
-                ));
+                let complete = matches!(fetched,Ok(Ok(()))) && playlist.tracks.ctoken.is_none()
+                    && playlist.tracks.items.len() <= MAX_COLLECTION_TRACKS;
+                let description = playlist.description.map(|d| d.0.iter().map(|c| c.get_text()).collect::<String>());
+                let total = playlist.track_count.or(playlist.tracks.count);
+                let artwork = playlist.thumbnail.iter().filter_map(|c| artwork_url(&c.url).map(|url| (c.height.abs_diff(256),url))).min_by_key(|c| c.0).map(|c| c.1);
+                let songs = project_tracks(playlist.tracks.items, MAX_COLLECTION_TRACKS, true);
+                let details=json!({"title":text(&playlist.name), "description":description.as_deref().map(text),
+                    "total":total, "complete":complete, "artwork":artwork});
+                return Ok((songs,details));
             };
-            Ok::<_, rustypipe::error::Error>(project_bounded(tracks, MAX_COLLECTION_TRACKS))
+            Ok::<_, rustypipe::error::Error>((project_bounded(tracks, MAX_COLLECTION_TRACKS), Value::Null))
         })
         .await
         .map_err(|_| ProviderError::ResolverTimeout)?;
@@ -674,7 +708,7 @@ pub fn collection_tracks(id: &str, album: bool) -> Result<Vec<Song>> {
 }
 
 #[cfg(not(feature = "catalog"))]
-pub fn collection_tracks(_id: &str, _album: bool) -> Result<Vec<Song>> {
+pub fn collection_details(_id: &str, _album: bool) -> Result<(Vec<Song>, Value)> {
     Err(ProviderError::UnsupportedCatalogVersion)
 }
 
@@ -854,6 +888,25 @@ mod tests {
         let wire = encode_suggestions(Ok(vec!["music".to_owned(); 20]));
         assert_eq!(decode_suggestions(wire.as_bytes()).unwrap().len(), 6);
         assert!(decode_suggestions(br#"{"version":2,"terms":[]}"#).is_err());
+    }
+
+    #[test]
+    fn large_collection_preserves_repeats_and_partial_status() {
+        let tracks: Vec<_> = (0..2500)
+            .map(|i| Song {
+                id: format!("{:011}", i % 100),
+                title: format!("Title {i}"),
+                artist: "A".into(),
+                album: None,
+                duration_ms: Some(50000),
+                artwork: None,
+            })
+            .collect();
+        let wire = encode_details(Ok(tracks.clone()), json!({"total":3000,"complete":false}));
+        let report = decode_collection_tracks(wire.as_bytes()).unwrap();
+        assert_eq!(report.songs, tracks);
+        assert_eq!(report.collection["complete"], false);
+        assert_eq!(report.collection["total"], 3000);
     }
 
     #[test]

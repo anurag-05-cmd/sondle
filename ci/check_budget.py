@@ -25,11 +25,13 @@ def sample(exe, directory, mode, seconds):
                SLINT_BACKEND="winit-software", SLINT_STYLE="fluent-dark", SLINT_SCALE_FACTOR="1")
     root = Path(directory)
     command = [exe]
-    if mode in ("smoke","combined"):
+    if mode in ("smoke","combined","import"):
         desktop_release.write_tone(root / "tone.wav")
-        if mode == "combined":
+        if mode in ("combined","import"):
             (root/"tone.lrc").write_text("[00:00.00]One\n[00:01.25]Two\n", encoding="utf8")
         command.extend(["studio-smoke" if mode=="smoke" else "studio-feature-probe", root / "tone.wav"])
+        if mode == "import":
+            command.append("import")
     if mode == "library":
         folder = root / "Sondle"
         folder.mkdir()
@@ -39,7 +41,7 @@ def sample(exe, directory, mode, seconds):
             "playlists": [{"name": "Order", "items": likes[:80]}], "update_mode": 0}), "utf8")
     with subprocess.Popen(command, cwd=root, env=env) as app:
         try:
-            if mode in ("smoke","combined"):
+            if mode in ("smoke","combined","import"):
                 data = measure(app, 0, 120)
                 if app.wait(timeout=5):
                     raise RuntimeError("Smoke probe failed")
@@ -60,11 +62,12 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     parser.add_argument("--seconds", type=int, choices=range(5, 121), default=15, metavar="5..120")
     parser.add_argument("--combined", action="store_true")
+    parser.add_argument("--import-playback", action="store_true")
     args = parser.parse_args()
     binary = args.binary.resolve()
     desktop_release.check_gui_subsystem(binary)
     reports = []
-    for name in ["idle", "library", "smoke"] + (["combined"] if args.combined else []):
+    for name in ["idle", "library", "smoke"] + (["combined"] if args.combined else []) + (["import"] if args.import_playback else []):
         with tempfile.TemporaryDirectory() as tmp:
             result = sample(binary, tmp, name, args.seconds)
             print(json.dumps(result), flush=True)

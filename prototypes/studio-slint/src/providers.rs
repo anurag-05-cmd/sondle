@@ -142,6 +142,9 @@ fn expand(
     }
     Err("Too many redirects. Copy the full Spotify link.")
 }
+mod brainz {
+    include!("brainz.rs");
+}
 pub(super) fn preview(addr: Address, stop: &AtomicBool) -> Outcome<Loaded> {
     let http = client()?;
     let link = expand(addr, |url| {
@@ -162,6 +165,14 @@ pub(super) fn preview(addr: Address, stop: &AtomicBool) -> Outcome<Loaded> {
             .map(str::to_owned)
             .ok_or("Missing Spotify destination.")
     })?;
+    if stop.load(Ordering::Relaxed) {
+        return Err("Cancelled.");
+    }
+    if link.kind != "playlist"
+        && let Some(list) = brainz::resolve(&link, stop)
+    {
+        return Ok(Loaded::Lists(vec![list]));
+    }
     if stop.load(Ordering::Relaxed) {
         return Err("Cancelled.");
     }
@@ -752,7 +763,8 @@ pub(super) fn load(
     let mut tracks = Vec::new();
     let mut offset = 0;
     let mut page_token = String::new();
-    let max_pages = if browse { 20 } else { 100 };
+    let max_pages = if browse { 20 } else { 200 };
+    let mut expected = None;
     for page in 0..max_pages {
         if stop.load(Ordering::Relaxed) {
             return Err("Cancelled.");
@@ -769,6 +781,17 @@ pub(super) fn load(
             }
         };
         let v = read(req)?;
+        if !browse && p == Spotify {
+            let total = v["total"]
+                .as_u64()
+                .ok_or("Missing playlist total. Try again later.")?;
+            if expected.is_some_and(|prior| prior != total)
+                || v["offset"].as_u64() != Some(offset as u64)
+            {
+                return Err("Playlist changed or a page is missing. Please retry.");
+            }
+            expected = Some(total);
+        }
         let rows = v["items"]
             .as_array()
             .filter(|r| r.len() <= 50)
@@ -801,6 +824,8 @@ pub(super) fn load(
                 } else {
                     Ok(Loaded::Choices(choices))
                 }
+            } else if expected.is_some_and(|n| n != tracks.len() as u64) {
+                Err("Incomplete provider response. No tracks imported.")
             } else if tracks.is_empty() {
                 Err("This list is empty.")
             } else {
@@ -815,7 +840,7 @@ pub(super) fn load(
         }
         page_token = next.to_owned();
     }
-    Err("This list exceeds 5,000 entries. Choose a smaller list.")
+    Err("This list exceeds 10,000 entries. Choose a smaller list.")
 }
 
 #[cfg(test)]

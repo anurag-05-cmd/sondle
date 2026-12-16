@@ -757,7 +757,8 @@ impl State {
         {
             self.autoplay_seen.insert(item.entry.clone());
         }
-        veloce::startup::mark("dispatch");self.playback = Some(GuiPlayback::start_configured(
+        veloce::startup::mark("dispatch");
+        self.playback = Some(GuiPlayback::start_configured(
             self.list.clone(),
             self.volume,
             self.fixture,
@@ -3614,7 +3615,7 @@ fn session_restore_smoke(path: &OsString) -> crate::Result<()> {
     Ok(())
 }
 
-pub fn feature_probe(path: OsString) -> crate::Result<()> {
+pub fn feature_probe(path: OsString, with_import: bool) -> crate::Result<()> {
     use slint::Model;
     let (ui, state) = setup(Vec::new(), true)?;
     let mut tracks = Vec::new();
@@ -3651,8 +3652,34 @@ pub fn feature_probe(path: OsString) -> crate::Result<()> {
     let mut saw_first = false;
     let mut saw_second = false;
     let mut ranked = false;
+    let mut importing = false;
+    let mut saved = false;
     loop {
         state.borrow_mut().poll(&ui);
+        if with_import && !importing && state.borrow().search.is_none() {
+            importing = true;
+            ui.invoke_transfer(0);
+            ui.set_transfer_link("https://music.youtube.com/playlist?list=PLsondle2500".into());
+            ui.invoke_transfer(1);
+        }
+        if importing && !saved && ui.get_transfer_step() == 3 {
+            ui.invoke_transfer(19);
+            ui.invoke_transfer(5);
+            let app = state.borrow();
+            let list = app.playlists.last().ok_or("No imported playlist")?;
+            if app.playback.is_none()
+                || list.items.len() != 2500
+                || list.name != "Large import"
+                || !list
+                    .items
+                    .iter()
+                    .enumerate()
+                    .all(|(i, t)| t.entry == Entry::External(format!("{:011}", i % 2000)))
+            {
+                return Err("Concurrent import lost order or playback".into());
+            }
+            saved = true;
+        }
         let s = state.borrow();
         if !ranked && s.playback.is_some() {
             ranked = !mixes::shelf(&s).is_empty();
@@ -3673,7 +3700,8 @@ pub fn feature_probe(path: OsString) -> crate::Result<()> {
     if room.join().ok().flatten().is_none() || copy.join().ok() != Some(true) {
         return Err("Session or download verification failed".into());
     }
-    if !saw_first
+    if (with_import && !saved)
+        || !saw_first
         || !saw_second
         || !ranked
         || worker.join().ok() != Some(16)

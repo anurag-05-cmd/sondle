@@ -55,7 +55,7 @@
           "run": "python -m unittest discover -s ci -p test_budget.py\nif ($LASTEXITCODE) { exit $LASTEXITCODE }\npython -m unittest discover -s ci -p test_profile_desktop.py"
         },
         {
-          "run": "python ci/check_budget.py veloce.exe --combined | Tee-Object -FilePath budget.jsonl"
+          "run": "python ci/check_budget.py veloce.exe --combined --import-playback | Tee-Object -FilePath budget.jsonl"
         },
         {
           "run": "./ci/package.ps1"

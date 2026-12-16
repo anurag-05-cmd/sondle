@@ -117,7 +117,10 @@ fn run() -> Result<()> {
     }
     #[cfg(all(windows, studio_frontend))]
     if command.as_deref() == Some(OsStr::new("studio-feature-probe")) {
-        return studio::feature_probe(args.next().ok_or("missing local audio fixture")?);
+        return studio::feature_probe(
+            args.next().ok_or("missing local audio fixture")?,
+            args.next().as_deref() == Some(OsStr::new("import")),
+        );
     }
     #[cfg(all(windows, studio_frontend))]
     if command.as_deref() == Some(OsStr::new("studio-transition-device")) {
@@ -251,11 +254,36 @@ fn run() -> Result<()> {
                 };
                 println!("{}", catalog::encode_collection_tracks(result));
             }
+            Some("playlist-tracks") if fixture && value == "PLsondle2500" => {
+                let tracks = (0..2500)
+                    .map(|i| catalog::Song {
+                        id: format!("{:011}", i % 2000),
+                        title: format!("Recording {i}"),
+                        artist: format!("Artist {}", i % 100),
+                        album: None,
+                        duration_ms: Some(180_000),
+                        artwork: None,
+                    })
+                    .collect();
+                println!(
+                    "{}",
+                    catalog::encode_details(
+                        Ok(tracks),
+                        serde_json::json!({"title":"Large import","complete":true,"total":2500})
+                    )
+                );
+            }
             Some("album-tracks" | "playlist-tracks" | "artist-tracks") => {
                 let result = if fixture {
                     catalog::fixture()
                 } else {
-                    catalog::collection_tracks(value, mode == "album-tracks")
+                    match catalog::collection_details(value, mode == "album-tracks") {
+                        Ok((songs, details)) => {
+                            println!("{}", catalog::encode_details(Ok(songs), details));
+                            return Ok(());
+                        }
+                        Err(error) => Err(error),
+                    }
                 };
                 println!("{}", catalog::encode_collection_tracks(result));
             }

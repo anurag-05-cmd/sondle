@@ -30,6 +30,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Restore resolved Studio lockfile
+        if: hashFiles('prototypes/studio-slint/Cargo.lock') == ''
         id: studio-lock
         uses: actions/cache/restore@v5
         with:
@@ -41,7 +42,7 @@ jobs:
         run: |
           if (!(Test-Path Cargo.lock)) { cargo generate-lockfile; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
       - name: Cache Studio lockfile before compiling
-        if: steps.studio-lock.outputs.cache-hit != 'true'
+        if: steps.studio-lock.outcome == 'success' && steps.studio-lock.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5
         with:
           path: prototypes/studio-slint/Cargo.lock

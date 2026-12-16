@@ -68,6 +68,22 @@ fn playlist_id(input: &str) -> Option<String> {
         .then_some(id)
 }
 
+fn album_id(input: &str) -> Option<String> {
+    if input.len() > 2048 || input.chars().any(char::is_control) || input.contains('\\') {
+        return None;
+    }
+    let url = reqwest::Url::parse(input.trim()).ok()?;
+    let id = url.path().strip_prefix("/browse/")?.trim_end_matches('/');
+    (url.scheme() == "https"
+        && url.host_str() == Some("music.youtube.com")
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && id.len() >= 10
+        && catalog::collection_id(id, true))
+    .then(|| id.to_owned())
+}
+
 fn clean(s: &str, limit: usize) -> String {
     s.trim()
         .chars()
@@ -160,24 +176,23 @@ fn choose(track: &Track, songs: Vec<Song>) -> Option<Song> {
     if title.is_empty() || artist.is_empty() {
         return None;
     }
-    let album = track.album_name.as_deref().map(key);
+    let album = track
+        .album_name
+        .as_deref()
+        .map(key)
+        .filter(|a| !a.is_empty());
     let mut matches = songs.into_iter().filter(|song| {
         track
             .duration_ms
-            .zip(song.duration_ms)
-            .is_none_or(|(a, b)| a.abs_diff(b) <= 3500)
+            .is_none_or(|a| song.duration_ms.is_some_and(|b| a.abs_diff(b) <= 3500))
             && key(&song.title) == title
             && (key(&song.artist) == artist || song.artist.split(", ").any(|s| key(s) == artist))
+            && album
+                .as_ref()
+                .is_none_or(|a| song.album.as_deref().is_some_and(|b| key(b) == *a))
     });
     let first = matches.next()?;
-    if album.is_none() || first.album.as_deref().map(key) == album {
-        return Some(first);
-    }
-    Some(
-        matches
-            .find(|s| s.album.as_deref().map(key) == album)
-            .unwrap_or(first),
-    )
+    matches.all(|s| s.id == first.id).then_some(first)
 }
 fn item(song: Song) -> Item {
     Item {
@@ -231,7 +246,7 @@ fn lookup(row: &Row) -> Outcome<Option<Item>> {
         entry: Entry::External(id.clone()),
         title,
         subtitle: clean(v["author_name"].as_str().unwrap_or_default(), 160),
-        artwork: None,
+        artwork: v["thumbnail_url"].as_str().and_then(catalog::artwork_url),
         duration_ms: None,
     }))
 }
@@ -240,7 +255,9 @@ enum Loaded {
     Preview(String, providers::SpotifyLink),
     Choices(Vec<Choice>),
     Lists(Vec<Source>),
-    Public(Vec<Item>),
+    Public(catalog::CatalogReport),
+    Video(Item),
+    Manual(Option<Item>),
     One(Option<Item>),
 }
 #[derive(Default)]
@@ -252,6 +269,10 @@ pub(super) struct Import {
     index: usize,
     position: usize,
     items: Vec<Item>,
+    positions: Vec<usize>,
+    description: String,
+    summary: String,
+    cursor: usize,
     cache: HashMap<String, Option<usize>>,
     pending: Option<mpsc::Receiver<Outcome<Loaded>>>,
     due: Option<Instant>,
@@ -349,23 +370,94 @@ impl Import {
         w.set_transfer_help("Matching sends track titles and artists or video IDs to YouTube. Review the count before saving.".into());
         w.set_transfer_step(1);
     }
+    fn preview_item(&self, w: &Studio) {
+        if let Some(item) = self.items.get(self.cursor) {
+            w.set_transfer_message(
+                format!(
+                    "{}\n{} of {} · {} — {}",
+                    self.summary,
+                    self.cursor + 1,
+                    self.items.len(),
+                    clean(&item.title, 44),
+                    clean(&item.subtitle, 30)
+                )
+                .into(),
+            );
+        } else {
+            w.set_transfer_message(self.summary.clone().into());
+        }
+    }
     fn finish(&mut self, w: &Studio, info: &str) {
         self.due = None;
         w.set_can_finish_transfer(false);
         self.cache.clear();
-        self.lists.clear();
-        w.set_transfer_step(if self.items.is_empty() { 0 } else { 3 });
-        w.set_transfer_message(info.into());
+        let retry = self
+            .lists
+            .get(self.index)
+            .is_some_and(|l| l.items.len() > self.items.len());
+        w.set_transfer_retry(retry);
+        w.set_transfer_multiple(self.items.len() > 1);
+        w.set_transfer_ready(!self.items.is_empty());
+        self.cursor = 0;
+        self.summary = info.to_owned();
+        self.preview_item(w);
+        if !retry && self.items.is_empty() {
+            *self = Self::default();
+            w.set_spotify_preview(false);
+            w.set_browsing(false);
+            w.set_transfer_step(0);
+        } else {
+            w.set_transfer_step(3);
+        }
+    }
+    fn missing(&self, start: usize) -> usize {
+        let count = self.lists[self.index].items.len();
+        (start..count)
+            .find(|i| self.positions.binary_search(i).is_err())
+            .unwrap_or(count)
+    }
+    fn review(&mut self, w: &Studio) {
+        let list = &self.lists[self.index];
+        self.position = self.missing(self.position);
+        if self.position == list.items.len() {
+            self.progress(w);
+            return;
+        }
+        let row = &list.items[self.position];
+        let name = row.track.as_ref().map_or_else(
+            || {
+                row.video
+                    .clone()
+                    .unwrap_or_else(|| "Unavailable entry".into())
+            },
+            |t| {
+                format!(
+                    "{} — {}",
+                    clean(&t.track_name, 50),
+                    clean(&t.artist_name, 40)
+                )
+            },
+        );
+        w.set_transfer_step(4);
+        w.set_transfer_link("".into());
+        w.set_transfer_message(
+            format!(
+                "Unmatched {} of {} · {name}",
+                self.position + 1,
+                list.items.len()
+            )
+            .into(),
+        );
     }
     fn progress(&mut self, w: &Studio) {
         let count = self.lists[self.index].items.len();
+        self.position = self.missing(self.position);
         if self.position == count {
             self.finish(
                 w,
                 &format!(
-                    "Matched {} of {}. {} unavailable or uncertain.",
+                    "Matched {} of {count} · {} unresolved",
                     self.items.len(),
-                    count,
                     count - self.items.len()
                 ),
             );
@@ -392,13 +484,21 @@ impl Import {
             },
         )
     }
+    fn insert_match(&mut self, item: Item) {
+        if let Err(at) = self.positions.binary_search(&self.position) {
+            self.positions.insert(at, self.position);
+            self.items.insert(at, item);
+        }
+    }
     fn accept(&mut self, w: &Studio, result: Option<Item>) {
         let row = &self.lists[self.index].items[self.position];
         self.cache.insert(
             Self::identifier(row),
-            result.as_ref().map(|_| self.items.len()),
+            result.as_ref().map(|_| self.position),
         );
-        self.items.extend(result);
+        if let Some(item) = result {
+            self.insert_match(item)
+        }
         w.set_can_finish_transfer(!self.items.is_empty());
         self.position += 1;
         self.progress(w);
@@ -424,15 +524,54 @@ impl State {
                 w.set_transfer_step(0);
                 w.set_playlist_form(3);
             }
-            1 | 4 | 6 | 7 if self.downloads.offline => {
+            1 | 4 | 6 | 7 | 13 | 15 if self.downloads.offline => {
                 w.set_transfer_message("Turn off Offline Mode to connect or match tracks.".into());
+            }
+            13 | 14 if w.get_transfer_step() == 3 && w.get_transfer_retry() => {
+                job.position = 0;
+                if action == 13 {
+                    w.set_transfer_step(2);
+                    job.progress(w);
+                } else {
+                    job.review(w);
+                }
+            }
+            15 if w.get_transfer_step() == 4 => {
+                let Ok(id) = crate::youtube_input::video_id(w.get_transfer_link().trim()) else {
+                    w.set_transfer_message("Enter an individual YouTube recording link.".into());
+                    return;
+                };
+                w.set_transfer_message("Checking the selected recording…".into());
+                job.launch(move || {
+                    lookup(&Row {
+                        track: None,
+                        video: Some(id),
+                    })
+                    .map(Loaded::Manual)
+                });
+            }
+            16 if w.get_transfer_step() == 4 => {
+                job.position += 1;
+                job.review(w);
+            }
+            17 if w.get_transfer_step() == 4 => {
+                job.position = job.lists[job.index].items.len();
+                job.progress(w);
+            }
+            18 | 19 if w.get_transfer_step() == 3 && !job.items.is_empty() => {
+                let n = job.items.len();
+                job.cursor = (job.cursor + if action == 18 { n - 1 } else { 1 }) % n;
+                job.preview_item(w);
             }
             12 if job.position > 0 && !job.items.is_empty() && w.get_transfer_step() == 2 => {
                 job.pending = None;
                 let n = job.items.len();
                 job.finish(
                     w,
-                    &format!("{n} matches ready. Remaining tracks were skipped."),
+                    &format!(
+                        "{n} of {} matched · others omitted",
+                        job.lists[job.index].items.len()
+                    ),
                 );
             }
             6 | 7 if !fixture => {
@@ -468,22 +607,43 @@ impl State {
                     job.launch(move || providers::preview(addr, &stop));
                     return;
                 }
-                let Some(id) = playlist_id(w.get_transfer_link().as_str()) else {
+                let input = w.get_transfer_link().to_string();
+                let input = input.trim();
+                let album = album_id(input);
+                let mode = if album.is_some() {
+                    "album-tracks"
+                } else {
+                    "playlist-tracks"
+                };
+                if let Some(id) = album.or_else(|| playlist_id(input)) {
+                    w.set_transfer_step(2);
+                    w.set_transfer_message("Reading available tracks…".into());
+                    job.launch(move || {
+                        let report = external::collection_request(mode, &id, fixture)
+                            .and_then(|b| catalog::decode_collection_tracks(&b))
+                            .map_err(|_| "Could not read collection. Check the link or access.")?;
+                        Ok(Loaded::Public(report))
+                    });
+                } else if !fixture
+                    && !input.contains("list=")
+                    && let Ok(id) = crate::youtube_input::video_id(input)
+                {
+                    w.set_transfer_step(2);
+                    w.set_transfer_message("Checking recording…".into());
+                    job.launch(move || {
+                        lookup(&Row {
+                            track: None,
+                            video: Some(id),
+                        })?
+                        .map(Loaded::Video)
+                        .ok_or("Recording is private or unavailable.")
+                    });
+                } else {
                     w.set_transfer_message(
-                        "Paste a Spotify track, album or playlist link, or a YouTube playlist."
+                        "Paste a Spotify, YouTube or YouTube Music track, album or playlist link."
                             .into(),
                     );
-                    return;
-                };
-                w.set_transfer_step(2);
-                w.set_transfer_message("Reading the available tracks…".into());
-                w.set_playlist_name("YouTube playlist".into());
-                job.launch(move || {
-                    let report = external::collection_request("playlist-tracks", &id, fixture)
-                        .and_then(|b| catalog::decode_collection_tracks(&b))
-                        .map_err(|_| "Could not read playlist. Check access or connect YouTube.")?;
-                    Ok(Loaded::Public(report.songs.into_iter().map(item).collect()))
-                });
+                }
             }
             10 => {
                 if let Some(link) = &job.preview
@@ -549,7 +709,7 @@ impl State {
                 }
                 self.playlists.push(SavedList {
                     name,
-                    description: w.get_transfer_message().to_string(),
+                    description: job.description.clone(),
                     cover: None,
                     items: std::mem::take(&mut job.items),
                 });
@@ -558,6 +718,7 @@ impl State {
                     w.set_transfer_message("Cannot save library. Check storage and retry.".into());
                     return;
                 }
+                self.import = Import::default();
                 self.cloud.changed();
                 w.set_playlist_form(0);
                 if let Some(g) = self.local_group(self.playlists.len() - 1) {
@@ -631,13 +792,45 @@ impl State {
                     job.lists = lists;
                     job.describe(w)
                 }
-                Ok(Loaded::Public(rows)) => {
-                    if rows.is_empty() || rows.len() > MAX_PLAYLIST_TRACKS {
-                        job.finish(w, "No usable list. Try a smaller playlist.")
-                    } else {
-                        job.items = rows;
-                        job.finish(w,&format!("Found {}. Private, repeated or inaccessible tracks may be missing.",job.items.len()))
+                Ok(Loaded::Public(report)) => {
+                    let meta = report.collection;
+                    let total = meta["total"].as_u64();
+                    let count = report.songs.len();
+                    if count == 0 || count > MAX_PLAYLIST_TRACKS {
+                        job.finish(w, "No available tracks. Check access.");
+                        return;
                     }
+                    let title = clean(meta["title"].as_str().unwrap_or("YouTube playlist"), 48);
+                    w.set_playlist_name(title.into());
+                    job.description = clean(meta["description"].as_str().unwrap_or_default(), 256);
+                    job.items = report.songs.into_iter().map(item).collect();
+                    if let Some(art) = meta["artwork"].as_str().and_then(catalog::artwork_url) {
+                        job.items[0].artwork = Some(art);
+                    }
+                    let summary = match total {
+                        Some(n) if n != count as u64 => {
+                            format!("Partial list · {count} available · {n} reported")
+                        }
+                        _ if meta["complete"] != true => {
+                            format!("Partial list · {count} available · more may exist")
+                        }
+                        None => format!("{count} available · source total unknown"),
+                        _ => format!("{count} tracks available"),
+                    };
+                    job.finish(w, &summary);
+                }
+                Ok(Loaded::Video(row)) => {
+                    w.set_playlist_name(clean(&row.title, 48).into());
+                    job.items.push(row);
+                    job.finish(w, "YouTube · 1 recording");
+                }
+                Ok(Loaded::Manual(Some(row))) => {
+                    job.insert_match(row);
+                    job.position += 1;
+                    job.review(w);
+                }
+                Ok(Loaded::Manual(None)) => {
+                    w.set_transfer_message("Unavailable. Try another recording or skip.".into())
                 }
                 Ok(Loaded::One(found)) => job.accept(w, found),
                 Err(e) => {
@@ -663,7 +856,11 @@ impl State {
         job.due = None;
         let row = &job.lists[job.index].items[job.position];
         if let Some(hit) = job.cache.get(&Import::identifier(row)) {
-            job.accept(w, hit.map(|i| job.items[i].clone()));
+            job.accept(
+                w,
+                hit.and_then(|i| job.positions.binary_search(&i).ok())
+                    .map(|at| job.items[at].clone()),
+            );
         } else {
             let row = row.clone();
             job.launch(move || lookup(&row).map(Loaded::One));
@@ -674,6 +871,23 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn review_reinserts_at_original_positions() {
+        let mut job = Import::default();
+        for i in [1, 4, 0, 3, 2, 1] {
+            job.position = i;
+            job.insert_match(Entry::External(format!("{i:011}")).into());
+        }
+        assert_eq!(job.positions, [0, 1, 2, 3, 4]);
+        for (i, item) in job.items.iter().enumerate() {
+            assert!(item.entry == Entry::External(format!("{i:011}")));
+        }
+        assert_eq!(
+            album_id("https://music.youtube.com/browse/MPREb_O2gXCdCVGsZ?si=abc").as_deref(),
+            Some("MPREb_O2gXCdCVGsZ")
+        );
+        assert!(album_id("https://music.youtube.com.test/browse/MPREb_O2gXCdCVGsZ").is_none());
+    }
     #[test]
     fn only_youtube_list_ids() {
         let id = "PL0123456789";
@@ -710,6 +924,21 @@ mod tests {
         };
         assert!(choose(&t, vec![song(150000)]).is_none());
         assert!(choose(&t, vec![song(95100)]).is_some());
+        let mut other = song(95001);
+        other.id = "abcdefghijk".into();
+        assert!(choose(&t, vec![song(95000), other]).is_none());
+        let mut remix = song(95000);
+        remix.album = Some("Remixes".into());
+        assert!(
+            choose(
+                &Track {
+                    album_name: Some("Original".into()),
+                    ..t
+                },
+                vec![remix]
+            )
+            .is_none()
+        );
     }
     #[test]
     fn exports_preserve_order_and_avoid_wrong_versions() {
@@ -719,7 +948,7 @@ mod tests {
             id: "0123456789a".into(),
             title: title.into(),
             artist: artist.into(),
-            album: None,
+            album: Some("Wishes".into()),
             duration_ms: None,
             artwork: None,
         };
