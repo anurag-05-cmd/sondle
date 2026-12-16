@@ -46,7 +46,7 @@ python ci/test_engine.py $player
 python ci/probe_native.py $player
 ~~~
 
-Omit --import-playback for the earlier experimental binary. The import scenario adds 2,500 ordered rows including 500 repeated IDs during local playback, synced lyrics, search, ranking, LAN, backup and download checks. Budget probes use temporary Windows profiles and fail on incomplete process sampling or a sampled process-tree working set or private memory above 150,000,000 bytes. The longer range probe plays about 11½ minutes of paced fragmented AAC. Its JSON sample fields are elapsed seconds, native CPU seconds, native working set, native private bytes, tree working set and tree private bytes. The live Blender check requires access to the recording. Treat a challenge as a refusal.
+Omit --import-playback for the earlier experimental binary. The import scenario adds 2,500 ordered rows including 500 repeated IDs during local playback, synced lyrics, search, ranking, backup and download checks. Budget probes use temporary Windows profiles and fail on incomplete process sampling or a sampled process-tree working set or private memory above 150,000,000 bytes. The longer range probe plays about 11½ minutes of paced fragmented AAC. Its JSON sample fields are elapsed seconds, native CPU seconds, native working set, native private bytes, tree working set and tree private bytes. The live Blender check requires access to the recording. Treat a challenge as a refusal.
 
 ## Publish the exact tested build
 

@@ -1,6 +1,6 @@
-# Sondle 0.1.2 candidate validation
+# Sondle 0.1.2 Windows validation
 
-The candidate uses native Rust, Slint and InnerTube. Release 0.1.1 remains the public stable channel. No update has been signed or promoted for 0.1.2.
+The [stable Windows release](https://github.com/anurag-05-cmd/sondle/releases/tag/v0.1.2) uses the native Rust, Slint and InnerTube player tested below. The signed update and the portable package share the same executable.
 
 ## Recommendation comparison
 
