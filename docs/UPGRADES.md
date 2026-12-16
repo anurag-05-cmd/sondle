@@ -1,4 +1,4 @@
-# Windows 0.1.0 upgrades
+# Windows 0.1.x upgrades
 
 Windows uses one stable release channel. Download the [latest release](https://github.com/anurag-05-cmd/sondle/releases/latest).
 
