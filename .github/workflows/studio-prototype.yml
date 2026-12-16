@@ -138,6 +138,13 @@ jobs:
         if: inputs.fast != true
         working-directory: prototypes/studio-slint
         run: python verify_keyboard.py
+      - name: Compare rendered search with the published 0.1.2 binary
+        if: inputs.fast != true && startsWith(github.ref, 'refs/heads/release/')
+        working-directory: prototypes/studio-slint
+        run: |
+          curl.exe -q --proto '=https' -fsSL --retry 3 -o baseline.exe https://github.com/anurag-05-cmd/sondle/releases/download/v0.1.2/veloce.exe
+          if ($LASTEXITCODE -or (Get-FileHash baseline.exe).Hash -ne '5314b6566095306ba7309e4579bbdc0a7e6af26fac9489fe9e46393795385277') { throw 'Baseline hash mismatch' }
+          python measure_search.py baseline.exe target/release/veloce.exe
       - name: Check physical-output track transition if endpoint exists
         if: inputs.fast != true
         shell: pwsh

@@ -40,6 +40,7 @@ struct State {
     #[cfg(studio_frontend)]
     played: Arc<std::sync::atomic::AtomicU64>,
     pending_seek: Option<u64>,
+    indexed_ready: bool,
     seek_trace: Trace,
     duration_ms: Option<u64>,
     phase: &'static str,
@@ -170,7 +171,12 @@ impl Control {
     fn seek(&self, ms: u64) {
         let mut state = self.state.lock().unwrap();
         if self.gui && state.track != 0 && state.action == Action::Run {
-            state.phase = "opening";
+            if state.indexed_ready
+                && let Some(token) = &state.cancel
+            {
+                token.interrupt_range();
+            }
+            state.phase = "seeking";
             state.seek_trace = Trace::current().or_start("seek_command");
             state.pending_seek = Some(state.duration_ms.map_or(ms, |d| ms.min(d)));
             self.changed.notify_all();
@@ -361,6 +367,7 @@ fn play_track(
         PlaybackDecoder::Native(Box::new(build(SharedInput::new(reader, false)?)?))
     };
     startup::mark("decoder_ready");
+    control.state.lock().unwrap().indexed_ready = matches!(source, PlaybackDecoder::Indexed(_));
     let declared_duration = source
         .total_duration()
         .map(|d| d.as_secs_f64())
@@ -403,6 +410,11 @@ fn play_track(
         }
         let requested = {
             let mut state = control.state.lock().unwrap();
+            if state.pending_seek.is_some()
+                && let Some(token) = &state.cancel
+            {
+                token.begin_seek();
+            }
             state.pending_seek.take().map(|ms| (ms, state.seek_trace))
         };
         if let Some((ms, trace)) = requested {
@@ -410,18 +422,25 @@ fn play_track(
             seek_trace = Some(trace);
             startup::mark("seek_start");
             // Flush old audio before seeking, not after a slow network read.
-            sink.stop();
-            let landed = source.seek(ms)?;
+            // The output stream and decoder stay alive. Only detach an actual
+            // backlog. Sink::clear waits for a paused output to drain.
+            let flush = device.is_some() && !sink.empty();
+            if let Some(mixer) = device.filter(|_| flush) {
+                sink.stop();
+                sink = Arc::new(Sink::connect_new(mixer));
+                control.attach_sink(sink.clone());
+            }
+            let landed = match source.seek(ms) {
+                Ok(at) => at,
+                Err(_) if control.state.lock().unwrap().pending_seek.is_some() => continue,
+                Err(e) => return Err(e),
+            };
             startup::measure("landed_ms", landed);
             #[cfg(studio_frontend)]
             {
                 processor = dsp::Processor::new(rate);
             }
             count = landed.saturating_mul(u64::from(rate)) / 1000 * u64::from(channels);
-            sink = Arc::new(Sink::connect_new(device.unwrap_or(&mixer)));
-            if device.is_some() {
-                control.attach_sink(sink.clone());
-            }
             let mut state = control.state.lock().unwrap();
             state.decoded_ms = count * 1000 / (u64::from(rate) * u64::from(channels));
             #[cfg(studio_frontend)]
@@ -458,7 +477,7 @@ fn play_track(
             std::thread::sleep(Duration::from_millis(10));
             continue;
         }
-        let frames = if first_pcm && control.gui && device.is_some() {
+        let frames = if seek_trace.is_some() || (first_pcm && control.gui && device.is_some()) {
             (rate as usize / 20) * usize::from(channels)
         } else {
             block
@@ -468,6 +487,11 @@ fn play_track(
             return Ok(None);
         }
         if let Some(error) = source.take_failure() {
+            let state = control.state.lock().unwrap();
+            if state.pending_seek.is_some() && state.cancel.as_ref().is_some_and(Cancel::superseded)
+            {
+                continue;
+            }
             return Err(error.into());
         }
         if samples.is_empty() {
@@ -492,6 +516,7 @@ fn play_track(
             processor.process(&mut processed, usize::from(channels), rate, profile);
             processed
         };
+        let seek_pull;
         {
             let mut state = control.state.lock().unwrap();
             while state.paused && state.action == Action::Run && state.pending_seek.is_none() {
@@ -544,6 +569,7 @@ fn play_track(
             }
             #[cfg(studio_frontend)]
             sink.append(buffer);
+            seek_pull = seek_trace.filter(|_| device.is_none());
             if let Some(trace) = seek_trace.take() {
                 trace.mark("seek_submitted");
             }
@@ -569,8 +595,13 @@ fn play_track(
             declared_duration.map(|seconds| (seconds * 1000.0) as u64),
         );
         if device.is_none() {
-            for _ in 0..len {
+            for i in 0..len {
                 rendered.next().ok_or("headless mixer stopped early")?;
+                if i == 0
+                    && let Some(trace) = seek_pull
+                {
+                    trace.mark("seek_mixer_pull");
+                }
             }
             let seconds = len as f64 / (f64::from(rate) * f64::from(channels));
             if !control.wait_playback(Duration::from_secs_f64(seconds)) {
@@ -787,6 +818,7 @@ pub enum PlaybackCommand {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PlaybackPhase {
     Opening,
+    Seeking,
     Playing,
     Paused,
     Recovering,
@@ -977,6 +1009,8 @@ impl GuiPlayback {
                 PlaybackPhase::Paused
             } else if state.cancel.as_ref().is_some_and(Cancel::recovering) {
                 PlaybackPhase::Recovering
+            } else if state.phase == "seeking" {
+                PlaybackPhase::Seeking
             } else if state.phase == "playing" {
                 PlaybackPhase::Playing
             } else {
@@ -1487,6 +1521,7 @@ mod tests {
         assert!(control.wait_running());
         let state = control.state.lock().unwrap();
         assert_eq!(state.pending_seek, Some(4000));
+        assert_eq!(state.phase, "seeking");
         assert!(state.paused);
     }
 

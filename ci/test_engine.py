@@ -91,6 +91,11 @@ def main():
         thread.start()
         base = f"http://127.0.0.1:{server.server_port}"
         try:
+            if len(sys.argv)>2:
+                old=subprocess.run([str(Path(sys.argv[2]).resolve()),"queue-probe","ready,seek=5600,ready,seek=400,ready,seek=1800,ready,50",base+"/baseline"],env=dict(env,SONDLE_PLAYBACK_TRACE="1"),capture_output=True,text=True,timeout=15,check=True)
+                marks=[json.loads(line.partition("=")[2]) for line in old.stderr.splitlines() if line.startswith("playback_trace=")]
+                for a,b in zip([e["us"] for e in marks if e["stage"]=="seek_command"],[e["us"] for e in marks if e["stage"]=="seek_submitted"]):
+                    print("baseline_seek_submit_ms",(b-a)/1000,"requests",sum(e["stage"]=="range_start" and a<=e["us"]<=b for e in marks),flush=True)
             probe = subprocess.run(
                 [binary, "queue-probe", "ready,seek=5600,ready,seek=400,ready,seek=1800,ready,50",
                  base+"/seek"], env=dict(env, SONDLE_PLAYBACK_TRACE="1"),
@@ -101,6 +106,13 @@ def main():
             stages = [e["stage"] for e in trace]
             assert stages[:stages.index("submitted")].count("range_start") == 1, stages
             assert stages.count("seek_submitted") == 3, stages
+            commands = [e["us"] for e in trace if e["stage"] == "seek_command"]
+            pulled = [e["us"] for e in trace if e["stage"] == "seek_mixer_pull"]
+            assert len(commands) == len(pulled) == 3, trace
+            for a,b in zip(commands,pulled):
+                events_in_seek = [e["stage"] for e in trace if a <= e["us"] <= b]
+                print("seek_ms", (b-a)/1000,"submit_ms",next(e["us"]-a for e in trace if e["stage"]=="seek_submitted" and a<=e["us"]<=b)/1000, "requests", events_in_seek.count("range_start"),
+                      "cache_hits", events_in_seek.count("seek_cache_hit"), flush=True)
             landed = [e["value"] for e in trace if e["stage"] == "landed_ms"]
             assert len(landed) == 3 and all(abs(a-b) <= 30 for a, b in zip(landed, [5600, 400, 1800])), landed
             assert base not in probe.stderr

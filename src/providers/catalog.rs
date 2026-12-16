@@ -295,8 +295,7 @@ fn catalog_error(error: rustypipe::error::Error) -> ProviderError {
     }
 }
 
-// Keep the music catalogue first for ordinary queries. A search like
-// "title by artist" can miss a duet or a release available only as a video.
+// Normalize user phrasing for local ranking only.
 #[cfg(feature = "catalog")]
 fn search_terms(query: &str) -> String {
     query
@@ -370,90 +369,159 @@ fn merge_results(terms: &str, mut songs: Vec<Song>, videos: Vec<Song>, limit: us
 }
 
 #[cfg(feature = "catalog")]
-fn video_song(v: rustypipe::model::VideoItem) -> Option<Song> {
-    let duration = v.duration?;
-    if v.is_live
-        || v.is_upcoming
-        || v.is_short
-        || !(1..=3600).contains(&duration)
-        || !valid_id(&v.id)
-    {
-        return None;
-    }
-    let title = text(&v.name);
-    if title.is_empty() {
-        return None;
-    }
-    Some(Song {
-        id: v.id,
-        title,
-        artist: v.channel.map(|c| text(&c.name)).unwrap_or_default(),
-        album: None,
-        duration_ms: Some(u64::from(duration) * 1000),
-        artwork: v
-            .thumbnail
-            .iter()
-            .filter(|t| t.width <= 1024 && t.height <= 1024)
-            .filter_map(|t| artwork_url(&t.url).map(|url| (t.width.abs_diff(256), url)))
-            .min_by_key(|(d, _)| *d)
-            .map(|(_, url)| url),
-    })
-}
-
-#[cfg(feature = "catalog")]
-fn search_catalog(query: &str, expand: bool) -> Result<Vec<Song>> {
-    use rustypipe::model::VideoItem;
+async fn page(
+    client: &rustypipe::client::RustyPipe,
+    query: &str,
+    expand: bool,
+    kind: SearchKind,
+) -> Result<Vec<Song>> {
+    use rustypipe::model::{TrackItem, TrackType};
     use tokio::time::{Duration, timeout};
-    if !valid_query(query) {
-        return Err(ProviderError::InvalidInput);
-    }
+    let q = client.query().unauthenticated();
     let limit = if expand {
         MAX_SEARCH_RESULTS
     } else {
         MAX_SONGS
     };
-    collection_runtime()?.block_on(async {
-        let client = collection_client()?;
-        let q = client.query().unauthenticated();
-        let normalized = search_terms(query);
-        let terms = normalized.to_lowercase();
-        // Never escalate an authorization, network or rate-limit failure to
-        // a different endpoint. Supplemental results are best effort.
-        let mut rows = timeout(Duration::from_secs(15), q.music_search_tracks(query))
-            .await
-            .map_err(|_| ProviderError::ResolverTimeout)?
-            .map_err(catalog_error)?;
-        if expand {
-            match timeout(Duration::from_secs(6), rows.items.extend_limit(&q, limit)).await {
-                Ok(Ok(_)) => (),
-                _ => return Ok(project_bounded(rows.items.items, limit)),
-            }
+    let mut rows = match kind {
+        SearchKind::Songs => q.music_search_tracks(query).await,
+        SearchKind::Videos => q.music_search_videos(query).await,
+        SearchKind::All => q.music_search::<TrackItem, _>(query, None).await,
+    }
+    .map_err(catalog_error)?;
+    if expand {
+        let _ = timeout(Duration::from_secs(5), rows.items.extend_limit(&q, limit)).await;
+    }
+    let (tracks, videos): (Vec<_>, Vec<_>) = rows
+        .items
+        .items
+        .into_iter()
+        .filter(|t| matches!(t.track_type, TrackType::Track | TrackType::Video))
+        .partition(|t| t.track_type.is_track());
+    let songs = if kind == SearchKind::Videos {
+        Vec::new()
+    } else {
+        project_bounded(tracks, limit)
+    };
+    let clips = if kind == SearchKind::Songs {
+        Vec::new()
+    } else {
+        project_tracks(videos, limit, true)
+    };
+    Ok(merge_results(
+        &search_terms(query).to_lowercase(),
+        songs,
+        clips,
+        limit,
+    ))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchKind {
+    All,
+    Songs,
+    Videos,
+}
+
+#[cfg(feature = "catalog")]
+struct Interactive {
+    runtime: tokio::runtime::Runtime,
+    client: rustypipe::client::RustyPipe,
+}
+#[cfg(feature = "catalog")]
+fn interactive<T>(work: impl FnOnce(&Interactive) -> Result<T>) -> Result<T> {
+    // The caller has a single replaceable foreground request. Imports,
+    // playback and radio never hold this lock or use this runtime.
+    static SESSION: std::sync::Mutex<Option<Interactive>> = std::sync::Mutex::new(None);
+    let mut slot = SESSION.lock().map_err(|_| ProviderError::Network)?;
+    if slot.is_none() {
+        let runtime = collection_runtime()?;
+        let client = runtime.block_on(async { collection_client() })?;
+        *slot = Some(Interactive { runtime, client });
+    }
+    work(slot.as_ref().ok_or(ProviderError::Network)?)
+}
+
+pub async fn interruptible<T>(
+    request: impl std::future::Future<Output = Result<T>>,
+    cancel: &std::sync::atomic::AtomicBool,
+    seconds: u64,
+) -> Result<T> {
+    use tokio::time::{Duration, timeout};
+    let mut task = std::pin::pin!(timeout(Duration::from_secs(seconds), request));
+    loop {
+        if cancel.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(ProviderError::ResolverTimeout);
         }
-        let songs = project_bounded(rows.items.items, limit);
-        let mut videos = Vec::new();
-        if expand || !songs.iter().any(|s| relevance(&terms, s) >= 2) {
-            match timeout(
-                Duration::from_secs(5),
-                q.search::<VideoItem, _>(&normalized),
-            )
-            .await
-            {
-                Ok(Ok(rows)) => {
-                    videos = rows
-                        .items
-                        .items
-                        .into_iter()
-                        .take(MAX_SONGS)
-                        .filter_map(video_song)
-                        .collect();
-                }
-                Ok(Err(e)) if songs.is_empty() => return Err(catalog_error(e)),
-                Err(_) if songs.is_empty() => return Err(ProviderError::ResolverTimeout),
-                _ => (),
-            }
+        if let Ok(result) = timeout(Duration::from_millis(16), &mut task).await {
+            return result.map_err(|_| ProviderError::ResolverTimeout)?;
         }
-        Ok(merge_results(&terms, songs, videos, limit))
+    }
+}
+#[cfg(feature = "catalog")]
+pub fn instant_search(
+    query: &str,
+    expand: bool,
+    kind: SearchKind,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<Vec<Song>> {
+    if !valid_query(query) {
+        return Err(ProviderError::InvalidInput);
+    }
+    interactive(|s| {
+        s.runtime.block_on(interruptible(
+            page(&s.client, query, expand, kind),
+            cancel,
+            if expand { 14 } else { 9 },
+        ))
     })
+}
+#[cfg(not(feature = "catalog"))]
+pub fn instant_search(
+    _query: &str,
+    _expand: bool,
+    _kind: SearchKind,
+    _cancel: &std::sync::atomic::AtomicBool,
+) -> Result<Vec<Song>> {
+    Err(ProviderError::UnsupportedCatalogVersion)
+}
+
+#[cfg(feature = "catalog")]
+pub fn instant_suggestions(
+    query: &str,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<Vec<String>> {
+    if !valid_query(query) {
+        return Err(ProviderError::InvalidInput);
+    }
+    interactive(|s| {
+        s.runtime.block_on(interruptible(
+            async {
+                let result = s
+                    .client
+                    .query()
+                    .unauthenticated()
+                    .music_search_suggestion(query)
+                    .await
+                    .map_err(catalog_error)?;
+                Ok(result.terms.into_iter().map(|x| text(&x)).take(6).collect())
+            },
+            cancel,
+            3,
+        ))
+    })
+}
+#[cfg(not(feature = "catalog"))]
+pub fn instant_suggestions(
+    _query: &str,
+    _cancel: &std::sync::atomic::AtomicBool,
+) -> Result<Vec<String>> {
+    Err(ProviderError::UnsupportedCatalogVersion)
+}
+
+#[cfg(feature = "catalog")]
+fn search_catalog(query: &str, expand: bool) -> Result<Vec<Song>> {
+    instant_search(query, expand, SearchKind::Songs, &Default::default())
 }
 
 #[cfg(feature = "catalog")]
@@ -986,6 +1054,18 @@ mod tests {
             decode(encode(Err(ProviderError::HttpForbidden), None, 0).as_bytes()).unwrap_err(),
             ProviderError::HttpForbidden
         );
+    }
+
+    #[cfg(feature = "catalog")]
+    #[test]
+    fn interactive_cancellation_drops_an_unfinished_provider_future() {
+        let cancelled = std::sync::atomic::AtomicBool::new(true);
+        let result: Result<()> = collection_runtime().unwrap().block_on(interruptible(
+            std::future::pending(),
+            &cancelled,
+            2,
+        ));
+        assert_eq!(result, Err(ProviderError::ResolverTimeout));
     }
 
     #[cfg(feature = "catalog")]

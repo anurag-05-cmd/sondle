@@ -321,7 +321,7 @@ impl State {
                     if let Some(task) = &d.task {
                         task.progress.cancel.cancel()
                     }
-                    self.wanted_query = None;
+                    self.cancel_query();
                     self.remote_pending = None;
                     self.suggest_due = None;
                     if self
@@ -444,15 +444,17 @@ impl State {
         if d.task.is_none() && d.queue.is_empty() && (!visible || d.showing) {
             return;
         }
-        let busy =
-            self.snapshot.as_ref().is_some_and(|p| {
-                matches!(p.phase, PlaybackPhase::Opening | PlaybackPhase::Recovering)
-            }) || (self.playback.is_some()
-                && self
-                    .list
-                    .current
-                    .as_ref()
-                    .is_some_and(|i| matches!(i.entry, Entry::Http(_))));
+        let busy = self.snapshot.as_ref().is_some_and(|p| {
+            matches!(
+                p.phase,
+                PlaybackPhase::Opening | PlaybackPhase::Seeking | PlaybackPhase::Recovering
+            )
+        }) || (self.playback.is_some()
+            && self
+                .list
+                .current
+                .as_ref()
+                .is_some_and(|i| matches!(i.entry, Entry::Http(_))));
         let mut refresh = visible && !d.showing;
         if let Some(task) = &d.task {
             task.progress.busy.store(busy, Ordering::Relaxed);

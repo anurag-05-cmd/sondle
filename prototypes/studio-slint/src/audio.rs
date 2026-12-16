@@ -125,7 +125,10 @@ impl State {
         let phase = playback.snapshot().phase;
         let resume = matches!(
             phase,
-            PlaybackPhase::Playing | PlaybackPhase::Opening | PlaybackPhase::Recovering
+            PlaybackPhase::Playing
+                | PlaybackPhase::Opening
+                | PlaybackPhase::Seeking
+                | PlaybackPhase::Recovering
         );
         self.resume_ms = self.position_ms();
         playback.command(PlaybackCommand::Stop);

@@ -858,7 +858,7 @@ impl State {
             || self.remote_job.is_some()
             || matches!(
                 self.snapshot.as_ref().map(|s| &s.phase),
-                Some(PlaybackPhase::Opening | PlaybackPhase::Recovering)
+                Some(PlaybackPhase::Opening | PlaybackPhase::Seeking | PlaybackPhase::Recovering)
             )
         {
             return;

@@ -76,9 +76,20 @@ struct TransferState {
     stopped: AtomicBool,
     recovering: AtomicBool,
     constrained: AtomicBool,
+    superseded: AtomicBool,
 }
 
 impl Cancellation {
+    pub fn interrupt_range(&self) {
+        self.0.superseded.store(true, Ordering::Release);
+    }
+    pub fn begin_seek(&self) {
+        self.0.superseded.store(false, Ordering::Release);
+        self.0.recovering.store(false, Ordering::Release);
+    }
+    pub fn superseded(&self) -> bool {
+        self.0.superseded.load(Ordering::Acquire)
+    }
     pub fn recovering(&self) -> bool {
         self.0.recovering.load(Ordering::Acquire)
     }
@@ -104,11 +115,22 @@ impl Cancellation {
         &self,
         future: impl Future<Output = io::Result<T>>,
     ) -> io::Result<T> {
+        self.poll_transfer(future, false).await
+    }
+
+    async fn poll_transfer<T>(
+        &self,
+        future: impl Future<Output = io::Result<T>>,
+        range: bool,
+    ) -> io::Result<T> {
         let mut future = std::pin::pin!(future);
         let mut tick = std::pin::pin!(tokio::time::sleep(Duration::from_millis(10)));
         poll_fn(|cx| {
             if let Err(error) = self.check() {
                 return Poll::Ready(Err(error));
+            }
+            if range && self.superseded() {
+                return Poll::Ready(Err(io::Error::other("superseded media read")));
             }
             if tick.as_mut().poll(cx).is_ready() {
                 tick.as_mut()
@@ -125,6 +147,7 @@ impl Cancellation {
 pub struct Metrics {
     pub requests: u64,
     pub retries: u64,
+    pub cache_hits: u64,
     pub verified_blocks: u64,
     pub received_bytes: u64,
     pub discarded_bytes: u64,
@@ -148,6 +171,9 @@ pub struct ResumableReader {
     offset: u64,
     block_start: u64,
     pending: io::Cursor<Vec<u8>>,
+    // Verified, non-overlapping spans for this reader and representation only.
+    history: std::collections::VecDeque<(u64, Vec<u8>)>,
+    retain: bool,
     metrics: Metrics,
 }
 
@@ -259,6 +285,8 @@ impl ResumableReader {
             offset: 0,
             block_start: 0,
             pending: io::Cursor::new(Vec::new()),
+            history: Default::default(),
+            retain: true,
             metrics: Metrics::default(),
         };
         crate::startup::mark("client_ready");
@@ -317,6 +345,49 @@ impl ResumableReader {
     ) {
         self.renewal = Some((expiry, Box::new(renew)));
     }
+    fn rotate_block(&mut self) {
+        let old = std::mem::take(self.pending.get_mut());
+        self.pending.set_position(0);
+        if self.retain && !old.is_empty() {
+            self.history.push_back((self.block_start, old));
+            while self.history.len() > 24
+                || self
+                    .history
+                    .iter()
+                    .map(|(_, b)| b.capacity())
+                    .sum::<usize>()
+                    > 2 * 1024 * 1024
+            {
+                // Preserve the initialization segment when possible.
+                let index = usize::from(self.history.len() > 1 && self.history[0].0 == 0);
+                self.history.remove(index);
+            }
+        }
+    }
+    fn select_block(&mut self) -> io::Result<()> {
+        if let Some(reason) = self.denial() {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, reason));
+        }
+        let hit = self.history.iter().position(|(start, data)| {
+            self.offset >= *start && self.offset - *start < data.len() as u64
+        });
+        let cached = hit.and_then(|i| self.history.remove(i));
+        self.rotate_block();
+        if let Some((start, data)) = cached {
+            self.block_start = start;
+            self.pending = io::Cursor::new(data);
+            self.pending.set_position(self.offset - start);
+            self.metrics.cache_hits += 1;
+            crate::startup::measure("seek_cache_hit", self.offset);
+            return Ok(());
+        }
+        let result = self.fetch();
+        if result.is_err() {
+            // Never expose a partial response, even after an interrupted seek.
+            self.pending.get_mut().clear();
+        }
+        result
+    }
     fn fetch(&mut self) -> io::Result<()> {
         if let Some(reason) = self.denial() {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, reason));
@@ -351,18 +422,31 @@ impl ResumableReader {
             let cancel = self.cancel.clone();
             let started = std::time::Instant::now();
             let result = with_media_slot(&self.url, Some(&cancel), || {
-                self.runtime.block_on(cancel.run(fetch_block(
-                    &self.client,
-                    &self.url,
-                    self.offset,
-                    self.expected.as_ref(),
-                    &mut self.identity,
-                    self.pending.get_mut(),
-                    &mut self.metrics,
-                )))
+                let next = self
+                    .history
+                    .iter()
+                    .map(|(start, _)| *start)
+                    .filter(|s| *s > self.offset)
+                    .min();
+                self.runtime.block_on(cancel.poll_transfer(
+                    fetch_block(
+                        &self.client,
+                        &self.url,
+                        (self.offset, next),
+                        self.expected.as_ref(),
+                        &mut self.identity,
+                        self.pending.get_mut(),
+                        &mut self.metrics,
+                    ),
+                    true,
+                ))
             });
             match result {
-                Ok(()) => {
+                Ok(cacheable) => {
+                    self.retain &= cacheable;
+                    if !self.retain {
+                        self.history.clear();
+                    }
                     self.cancel.0.recovering.store(false, Ordering::Release);
                     if started.elapsed() >= Duration::from_millis(500) {
                         self.cancel.0.constrained.store(true, Ordering::Release);
@@ -402,12 +486,12 @@ impl ResumableReader {
 async fn fetch_block(
     client: &reqwest::Client,
     url: &reqwest::Url,
-    start: u64,
+    (start, next): (u64, Option<u64>),
     expected_version: Option<&(u64, String)>,
     identity: &mut Option<(u64, reqwest::header::HeaderValue)>,
     bytes: &mut Vec<u8>,
     metrics: &mut Metrics,
-) -> io::Result<()> {
+) -> io::Result<bool> {
     bytes.clear();
     // Start pinned native audio with one second of typical AAC. Keep the
     // ordinary block for unpinned clients and after network trouble.
@@ -423,6 +507,7 @@ async fn fetch_block(
     };
     let end = start
         .saturating_add(block - 1)
+        .min(next.map_or(u64::MAX, |at| at - 1))
         .min(identity.as_ref().map_or(u64::MAX, |(total, _)| total - 1));
     let mut request = client
         .get(url.clone())
@@ -476,6 +561,17 @@ async fn fetch_block(
     {
         return Err(protocol("range offset or length mismatch"));
     }
+    let cacheable = !headers
+        .get_all(reqwest::header::CACHE_CONTROL)
+        .iter()
+        .any(|v| {
+            v.to_str().map_or(true, |s| {
+                s.split(',').any(|p| {
+                    p.trim().eq_ignore_ascii_case("no-store")
+                        || p.trim().eq_ignore_ascii_case("no-cache")
+                })
+            })
+        });
     let expected = actual_end - start + 1;
     if headers
         .get(CONTENT_LENGTH)
@@ -531,7 +627,7 @@ async fn fetch_block(
     }
     metrics.verified_blocks += 1;
     crate::startup::measure("range_ready", expected);
-    Ok(())
+    Ok(cacheable)
 }
 
 impl Read for ResumableReader {
@@ -548,13 +644,15 @@ impl Read for ResumableReader {
                 return Ok(0);
             }
             if self.pending.position() as usize >= self.pending.get_ref().len() {
-                self.fetch()?;
+                self.select_block()?;
             }
             let count = self.pending.read(out)?;
             self.offset += count as u64;
             Ok(count)
         })();
-        if let Err(error) = &result {
+        if let Err(error) = &result
+            && !(self.cancel.superseded() && error.kind() == io::ErrorKind::Other)
+        {
             let _ = self.failure.set(error.kind());
         }
         result
@@ -702,6 +800,14 @@ mod tests {
         assert_eq!(body, vec![42; 300000]);
         assert_eq!(reader.metrics().requests, 3);
         assert_eq!(reader.metrics().peak_block_bytes, 256 * 1024);
+        for at in [5000, 100000, 290000, 16380] {
+            reader.seek(SeekFrom::Start(at)).unwrap();
+            let mut bytes = [0; 64];
+            reader.read_exact(&mut bytes).unwrap();
+            assert_eq!(bytes, [42; 64]);
+        }
+        assert_eq!(reader.metrics().requests, 3);
+        assert!(reader.metrics().cache_hits >= 4);
         server.join().unwrap();
     }
 
@@ -765,6 +871,23 @@ mod tests {
         assert_eq!(reader.metrics().verified_blocks, 2);
         assert_eq!(reader.metrics().retries, 0);
         server.join().unwrap();
+    }
+
+    #[test]
+    fn superseded_ranges_cancel_without_revoking_the_track() {
+        let token = Cancellation::default();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            token.interrupt_range();
+            let result: io::Result<()> = token.poll_transfer(std::future::pending(), true).await;
+            assert!(result.is_err());
+            token.check().unwrap();
+            token.begin_seek();
+            token.poll_transfer(async { Ok(()) }, true).await.unwrap();
+        });
     }
 
     #[test]

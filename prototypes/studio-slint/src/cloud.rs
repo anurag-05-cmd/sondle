@@ -563,7 +563,11 @@ impl State {
                     && self.remote_job.is_none()
                     && !matches!(
                         self.snapshot.as_ref().map(|s| &s.phase),
-                        Some(super::PlaybackPhase::Opening | super::PlaybackPhase::Recovering)
+                        Some(
+                            super::PlaybackPhase::Opening
+                                | super::PlaybackPhase::Seeking
+                                | super::PlaybackPhase::Recovering
+                        )
                     )
                 {
                     if c.personal.is_object() {

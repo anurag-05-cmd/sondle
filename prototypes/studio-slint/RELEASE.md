@@ -2,6 +2,9 @@
 
 ## Changelog
 
+- Search starts with local matches, reuses connections for songs and suggestions, and drops outdated requests. All combines playable music results. Open Music Videos, Albums, Artists or Playlists for dedicated searches. Podcasts opens shows and a first page of episodes with local resume support.
+- Seeking keeps verified ranges in memory for the active recording, reuses the existing decoder, and skips obsolete work during rapid jumps. The player now distinguishes seeking from opening audio.
+
 * Review CSV, extended M3U and M3U8 labels, text lists, playlist JSON and YouTube Takeout before saving.
 * Home separates Jump back in from discovery. Daily mixes limit repeated recording families. Side streets favors unheard songs, Deep cuts explores less played material and Heavy rotation keeps familiar tracks.
 * Right-click songs or collection covers for relevant actions. Not interested hides recommendations without deleting saved music. Right-click the saved song to restore it. Save upcoming catalogue songs as a playlist, duplicate local playlists and undo a queue clear of up to 256 tracks while the queue is empty.

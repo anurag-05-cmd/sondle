@@ -434,6 +434,8 @@ export component Studio inherits Window {
     callback browse-audio();
     in-out property <bool> choosing-audio: false;
     callback save-to-playlist();
+    in property <int> search-mode: 0;
+    callback search-ready();
     callback search-kind(int);
     callback expand-search();
     callback like-track(int);
@@ -763,11 +765,16 @@ export component Studio inherits Window {
                 Label { x: (76px * Theme.ui-scale); y: (50px * Theme.ui-scale); width: parent.width - (130px * Theme.ui-scale); height: (20px * Theme.ui-scale); text: root.current.artist; font-size: (12px * Theme.ui-scale); color: Theme.muted; }
                 IconButton { label: root.playing ? "Pause" : "Play"; x: parent.width - (48px * Theme.ui-scale); y: (20px * Theme.ui-scale); width: (38px * Theme.ui-scale); height: (38px * Theme.ui-scale); primary: true; glyph: root.playing ? @image-url("assets/pause.svg") : @image-url("assets/play.svg"); clicked => { root.dismiss-search(); root.toggle-play(); } }
             }
-            for c[i] in (root.collection-grid ? root.collections : []): Tile { x: mod(i,root.columns)*(root.tile-w+(10px * Theme.ui-scale)); y: root.collection-y+floor(i/(1.0*root.columns))*(root.tile-w+(57px * Theme.ui-scale)); width: root.tile-w; title: c.title; subtitle: c.subtitle; art: c.art; photo: c.cover; has-photo: c.has-cover; spine: root.page == 12 ? "ARTIST" : root.page == 5 || root.page == 9 ? "ALBUM" : "PLAYLIST"; context-at(px,py) => {root.tile-menu(c,4,px,py);} clicked => { root.dismiss-search(); root.select-collection(c.id); } }
+            for c[i] in (root.collection-grid ? root.collections : []): Tile { x: mod(i,root.columns)*(root.tile-w+(10px * Theme.ui-scale)); y: root.collection-y+floor(i/(1.0*root.columns))*(root.tile-w+(57px * Theme.ui-scale)); width: root.tile-w; title: c.title; subtitle: c.subtitle; art: c.art; photo: c.cover; has-photo: c.has-cover; spine: root.page==10 && root.search-mode==7 ? "PODCAST" : root.page == 12 ? "ARTIST" : root.page == 5 || root.page == 9 ? "ALBUM" : "PLAYLIST"; context-at(px,py) => {if root.page != 10 || root.search-mode != 7 {root.tile-menu(c,4,px,py);}} clicked => { root.dismiss-search(); root.select-collection(c.id); } }
             if root.collection-grid && root.collections.length == 0: EmptyState { x: 0px; y: root.collection-y; width: parent.width; glyph: root.page == 6 ? @image-url("assets/playlist.svg") : @image-url("assets/disc.svg"); title: root.search-page ? "No collections to display" : root.page == 6 ? "No playlists yet" : "No albums yet"; subtitle: root.search-page ? "Enter a search or wait for results." : root.page == 6 ? "Choose New playlist to start a collection." : "Search for music to discover albums."; }
-            for tab[i] in (root.live && root.search-page ? ["Songs","Albums","Playlists","Artists","Library"] : []): Rectangle { x: i*min((104px * Theme.ui-scale), parent.width / 5); y: (80px * Theme.ui-scale); width: min((96px * Theme.ui-scale), parent.width / 5 - (4px * Theme.ui-scale)); height: (36px * Theme.ui-scale); border-radius: (7px * Theme.ui-scale); background: (i == 0 && root.page == 1) || (i == 1 && root.page == 9) || (i == 2 && root.page == 10) || (i == 3 && root.page == 12) || (i == 4 && root.page == 13) ? Theme.selection : Theme.panel;
-                Label { x: 0px; y: 0px; width: parent.width; height: parent.height; text: tab; horizontal-alignment: center; }
-                TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; mouse-cursor: pointer; clicked => { root.dismiss-search(); root.search-kind(i); } }
+            for tab[i] in (root.live && root.search-page ? [{name:"All",tab:5},{name:"Songs",tab:0},{name:"Albums",tab:1},{name:"Artists",tab:3},{name:"Playlists",tab:2},{name:"Music Videos",tab:6},{name:"Podcasts",tab:7},{name:"Library",tab:4}] : []): Rectangle {
+                property <bool> wrap-tabs: parent.width < 790px * Theme.ui-scale;
+                property <length> cell: min(116px * Theme.ui-scale,parent.width / (wrap-tabs ? 4 : 8));
+                x: mod(i,wrap-tabs ? 4 : 8)*cell; y: ((wrap-tabs ? (i < 4 ? 66 : 94) : 80)*1px * Theme.ui-scale);
+                width: cell - 4px; height: (wrap-tabs ? 25px : 36px) * Theme.ui-scale;
+                border-radius: 6px * Theme.ui-scale; background: root.search-mode==tab.tab || (root.search-mode==8 && tab.tab==7) ? Theme.selection : Theme.panel;
+                Label { width: parent.width; height: parent.height; text: tab.name; font-size: (parent.width<94px ? 11px : 13px)*Theme.ui-scale; horizontal-alignment: center; }
+                TouchArea { mouse-cursor: pointer; clicked => { root.dismiss-search(); root.search-kind(tab.tab); } }
             }
             if root.live && root.page == 4: Rectangle { x: 0px; y: (205px * Theme.ui-scale); width: parent.width; height: (40px * Theme.ui-scale); background: transparent;
                 Primary { x: 0px; y: 0px; width: (105px * Theme.ui-scale); label: "Play all"; clicked => { root.play-liked(false); } }

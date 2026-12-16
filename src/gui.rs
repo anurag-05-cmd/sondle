@@ -463,6 +463,7 @@ impl Desktop {
 
     fn status(&self) -> String {
         match self.snapshot.as_ref().map(|s| &s.phase) {
+            Some(PlaybackPhase::Seeking) => "Seeking".into(),
             Some(PlaybackPhase::Opening) => "Opening audio".into(),
             Some(PlaybackPhase::Playing) => "Playing".into(),
             Some(PlaybackPhase::Paused) => "Paused".into(),

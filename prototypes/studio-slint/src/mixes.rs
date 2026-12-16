@@ -15,6 +15,7 @@ fn day() -> u64 {
 pub(super) struct Taste {
     pub stats: HashMap<String, [u64; 4]>,
     pub hidden: HashSet<String>,
+    pub episodes: HashMap<String, u64>,
     pub hits: Vec<Item>,
     pub album_due: Option<std::time::Instant>,
     album_checked: Option<std::time::Instant>,
@@ -30,6 +31,10 @@ pub(super) struct Taste {
 }
 impl Taste {
     pub fn observe(&mut self, item: Option<&Item>, position: u64, duration: u64, skip: bool) {
+        if item.is_some_and(|i| !self.music(i)) {
+            self.current = None;
+            return;
+        }
         let Some(Item {
             entry: Entry::External(id),
             ..
@@ -79,8 +84,11 @@ impl Taste {
         self.counted |= count;
         self.complete |= finish;
     }
+    pub fn music(&self, item: &Item) -> bool {
+        !matches!(&item.entry,Entry::External(id) if self.episodes.contains_key(id))
+    }
     pub fn allows(&self, item: &Item) -> bool {
-        !matches!(&item.entry,Entry::External(id) if self.hidden.contains(id))
+        self.music(item) && !matches!(&item.entry,Entry::External(id) if self.hidden.contains(id))
     }
 }
 
@@ -141,7 +149,7 @@ impl State {
             || ui.get_playlist_form() != 0
             || matches!(
                 self.snapshot.as_ref().map(|s| &s.phase),
-                Some(PlaybackPhase::Opening | PlaybackPhase::Recovering)
+                Some(PlaybackPhase::Opening | PlaybackPhase::Seeking | PlaybackPhase::Recovering)
             )
         {
             return;
@@ -275,7 +283,9 @@ pub(super) fn shelf(s: &State) -> Vec<Group> {
         .chain(s.known.iter().map(|r| &r.item))
         .chain(s.likes.iter().take(512))
         .chain(lists)
-        .filter(|i| matches!(i.entry, Entry::External(_)) && seen.insert(&i.entry))
+        .filter(|i| {
+            s.taste.music(i) && matches!(i.entry, Entry::External(_)) && seen.insert(&i.entry)
+        })
         .collect();
     if items.is_empty()
         || (likes.is_empty()

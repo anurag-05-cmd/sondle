@@ -1,5 +1,8 @@
 // Production adapter for the exact approved Studio component.
 // No second playback engine, no network requests on the UI thread.
+mod podcasts {
+    include!("podcasts.rs");
+}
 mod history {
     include!("history.rs");
 }
@@ -107,7 +110,8 @@ const MAX_KNOWN: usize = 128;
 const MAX_LIBRARY_BYTES: u64 = 64 * 1024 * 1024;
 
 type CatalogResponse = mpsc::Receiver<Result<Vec<u8>, String>>;
-type SearchResult = Result<Vec<Song>, String>;
+type SearchResult = Result<(Vec<CollectionRef>, Vec<Song>), String>;
+type SearchCancel = std::sync::Arc<std::sync::atomic::AtomicBool>;
 type SearchTask = (String, bool, mpsc::Receiver<SearchResult>);
 
 #[derive(Clone)]
@@ -324,6 +328,10 @@ struct State {
     radio_seed: Option<Item>,
     artwork: live_art::Art,
     search: Option<SearchTask>,
+    search_cancel: SearchCancel,
+    suggest_cancel: SearchCancel,
+    search_mode: i32,
+    show_id: Option<String>,
     wanted_query: Option<String>,
     search_expand: bool,
     search_expanded: bool,
@@ -400,6 +408,10 @@ impl State {
             back_pages: Vec::new(),
             forward_pages: Vec::new(),
             search: None,
+            search_cancel: Default::default(),
+            suggest_cancel: Default::default(),
+            search_mode: 0,
+            show_id: None,
             wanted_query: None,
             search_expand: false,
             search_expanded: false,
@@ -454,6 +466,15 @@ impl State {
                     && let Ok(row) = serde_json::from_value(value.clone())
                 {
                     self.taste.stats.insert(key.clone(), row);
+                }
+            }
+        }
+        if let Some(rows) = v["episode_positions"].as_object() {
+            for (id, value) in rows.iter().take(2048) {
+                if catalog::valid_id(id)
+                    && let Some(ms) = value.as_u64().filter(|n| *n <= 86_400_000)
+                {
+                    self.taste.episodes.insert(id.clone(), ms);
                 }
             }
         }
@@ -571,7 +592,7 @@ impl State {
             "cloud":self.cloud.metadata,"sync_history":self.cloud.history,
             "personal_backup":self.cloud.personal,"manual_backup":self.cloud.manual,
             "recent_searches": self.recent_searches,
-            "listening":self.taste.stats,"hidden":self.taste.hidden,
+            "listening":self.taste.stats,"hidden":self.taste.hidden,"episode_positions":self.taste.episodes,
         });
         self.lyrics.save_preferences(&mut document);
         document["downloads"] = self.downloads.save();
@@ -690,7 +711,28 @@ impl State {
             .map_or(self.resume_ms, |s| s.played_ms)
     }
 
+    fn remember_episode(&mut self) {
+        if let Some(Item {
+            entry: Entry::External(id),
+            ..
+        }) = &self.list.current
+            && self.taste.episodes.contains_key(id)
+        {
+            let pos = self.position_ms();
+            let resume = if self.history_log.disabled
+                || self
+                    .duration()
+                    .is_some_and(|ms| pos.saturating_add(10_000) >= ms)
+            {
+                0
+            } else {
+                pos.min(86_400_000)
+            };
+            self.taste.episodes.insert(id.clone(), resume);
+        }
+    }
     fn checkpoint(&mut self) -> crate::Result<()> {
+        self.remember_episode();
         self.last_checkpoint = Instant::now();
         self.checkpoint_pending = false;
         let Some(path) = self.session_path() else {
@@ -752,6 +794,7 @@ impl State {
     }
     fn edit(&mut self, switch: bool, change: impl FnOnce(&mut Playlist) -> bool) -> bool {
         if switch {
+            self.remember_episode();
             self.cleared = None;
         }
         self.checkpoint_pending = true;
@@ -839,7 +882,15 @@ impl State {
             }
             return;
         }
+        let resume = if let Entry::External(id) = &item.entry {
+            self.taste.episodes.get(id).copied().unwrap_or(0)
+        } else {
+            0
+        };
         if self.edit(true, |list| list.play_now(item)) {
+            if !self.history_log.disabled {
+                self.resume_ms = resume;
+            }
             self.start();
         }
     }
@@ -902,6 +953,7 @@ impl State {
         if let Some(playback) = &self.playback {
             playback.command(PlaybackCommand::Seek(target));
             self.seek_pending = Some((target, Instant::now()));
+            self.snapshot = Some(playback.snapshot());
         } else if self.list.current.is_some() {
             self.resume_ms = target;
             self.snapshot = None;
@@ -928,6 +980,8 @@ impl State {
         }
         let query: String = query.trim().chars().take(256).collect();
         self.dismiss_search(ui);
+        self.cancel_query();
+        self.marks = Marks::default();
         if ui.get_page() == 13 {
             self.wanted_query = None;
             self.remote_pending = None;
@@ -968,7 +1022,7 @@ impl State {
         // Search history is flushed alongside the next library edit or on close.
         self.detail = None;
         self.library_page = 0;
-        if matches!(ui.get_page(), 9 | 10 | 12) {
+        if matches!(ui.get_page(), 9 | 10 | 12) && self.search_mode != 7 {
             self.remote_results.clear();
             self.search_status = "Searching collections...".into();
             self.request_remote(
@@ -982,10 +1036,15 @@ impl State {
             ui.invoke_scroll_to_top();
             return;
         }
-        ui.set_page(1);
+        ui.set_page(if self.search_mode == 7 { 10 } else { 1 });
         ui.invoke_scroll_to_top();
         self.remote_pending = None;
         self.results.clear();
+        let key = format!(
+            "{}:{}",
+            self.search_mode,
+            self.show_id.as_ref().unwrap_or(&query)
+        );
         self.search_expand = false;
         self.search_expanded = false;
         if let Some((_, expanded, _, songs)) = self
@@ -993,22 +1052,57 @@ impl State {
             .iter()
             .rev()
             .find(|(q, _, at, _)| {
-                q.eq_ignore_ascii_case(&query) && at.elapsed() < Duration::from_secs(300)
+                q.eq_ignore_ascii_case(&key) && at.elapsed() < Duration::from_secs(300)
             })
             .cloned()
         {
             self.wanted_query = None;
             self.search_expanded = expanded;
             self.apply_search(songs);
-            self.remember_results(&query);
+            if self.search_mode == 0 {
+                self.remember_results(&query);
+            }
             return;
         }
-        self.search_status = "Searching music...".into();
+        if self.search_mode == 5 || self.search_mode == 0 {
+            let term = query.to_lowercase();
+            let mut seen = HashSet::new();
+            self.results = self
+                .likes
+                .iter()
+                .chain(&self.list.history)
+                .chain(self.playlists.iter().flat_map(|p| &p.items))
+                .take(512)
+                .filter(|i| {
+                    matches!(i.entry, Entry::External(_))
+                        && self.taste.music(i)
+                        && (i.title.to_lowercase().contains(&term)
+                            || i.subtitle.to_lowercase().contains(&term))
+                        && seen.insert(&i.entry)
+                })
+                .take(8)
+                .map(|i| Record {
+                    item: i.clone(),
+                    album: String::new(),
+                })
+                .collect();
+        }
+        self.search_status = if self.results.is_empty() {
+            "Searching…"
+        } else {
+            "From your library · searching YouTube Music…"
+        }
+        .into();
         self.wanted_query = Some(query);
-        self.launch_search();
+        self.launch_search(ui);
     }
 
-    fn launch_search(&mut self) {
+    fn cancel_query(&mut self) {
+        self.wanted_query = None;
+        self.search_cancel
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+    fn launch_search(&mut self, ui: &Studio) {
         if self.downloads.offline || self.search.is_some() {
             return;
         }
@@ -1020,26 +1114,41 @@ impl State {
         let request = query.clone();
         let expand = self.search_expand;
         self.search = Some((query, expand, rx));
+        let weak = ui.as_weak();
+        let mode = self.search_mode;
+        let show = self.show_id.clone();
+        self.search_cancel = Default::default();
+        let cancel = self.search_cancel.clone();
         std::thread::spawn(move || {
             let started = Instant::now();
-            let report = if expand {
-                veloce::providers::external::collection_request("song-search", &request, fixture)
-                    .and_then(|bytes| catalog::decode_collection_tracks(&bytes))
+            let report = if fixture {
+                catalog::fixture().map(|rows| (Vec::new(), rows))
+            } else if mode == 7 || mode == 8 {
+                podcasts::read(show.as_deref().unwrap_or(&request), mode == 7, &cancel)
             } else {
-                veloce::providers::external::search_music(&request, fixture)
+                let kind = match mode {
+                    5 => catalog::SearchKind::All,
+                    6 => catalog::SearchKind::Videos,
+                    _ => catalog::SearchKind::Songs,
+                };
+                catalog::instant_search(&request, expand, kind, &cancel)
+                    .map(|rows| (Vec::new(), rows))
             };
             let result = report
-                .map(|r| r.songs)
                 .map_err(|e| format!("Search unavailable. {}", playback_message(&e.to_string())));
             eprintln!(
                 "studio_search_ms={} expanded={expand}",
                 started.elapsed().as_millis()
             );
-            let _ = tx.send(result);
+            if tx.send(result).is_ok() && !fixture {
+                let _ = weak.upgrade_in_event_loop(|ui| ui.invoke_search_ready());
+            }
         });
     }
 
     fn dismiss_search(&mut self, ui: &Studio) {
+        self.suggest_cancel
+            .store(true, std::sync::atomic::Ordering::Release);
         self.suggest_due = None;
         self.search_suggestions.clear();
         ui.invoke_dismiss_search();
@@ -1065,13 +1174,22 @@ impl State {
     }
 
     fn suggest(&mut self, ui: &Studio, query: String) {
+        self.suggest_cancel
+            .store(true, std::sync::atomic::Ordering::Release);
+        if self
+            .wanted_query
+            .as_ref()
+            .is_some_and(|q| q != query.trim())
+        {
+            self.cancel_query();
+        }
         self.search_suggestions.clear();
         self.show_suggestions(ui, &query);
         ui.set_suggestions_open(true);
         let query: String = query.trim().chars().take(160).collect();
         self.suggest_due =
             (ui.get_page() != 13 && query.chars().count() >= 2 && catalog::valid_query(&query))
-                .then(|| (query, Instant::now() + Duration::from_millis(350)));
+                .then(|| (query, Instant::now() + Duration::from_millis(170)));
     }
 
     fn poll_suggestions(&mut self, ui: &Studio) {
@@ -1102,7 +1220,7 @@ impl State {
             && self.remote_job.is_none()
             && !matches!(
                 self.snapshot.as_ref().map(|s| &s.phase),
-                Some(PlaybackPhase::Opening | PlaybackPhase::Recovering)
+                Some(PlaybackPhase::Opening | PlaybackPhase::Seeking | PlaybackPhase::Recovering)
             )
             && self
                 .suggest_due
@@ -1116,15 +1234,24 @@ impl State {
             let fixture = self.fixture;
             let (tx, rx) = mpsc::sync_channel(1);
             self.suggest_job = Some((query, rx));
+            let weak = ui.as_weak();
+            self.suggest_cancel = Default::default();
+            let cancel = self.suggest_cancel.clone();
             std::thread::spawn(move || {
-                let _ = tx.send(
-                    veloce::providers::external::collection_request(
-                        "suggestions",
-                        &request,
-                        fixture,
+                let bytes = if fixture {
+                    veloce::providers::external::collection_request("suggestions", &request, true)
+                        .map_err(|e| e.to_string())
+                } else {
+                    Ok(
+                        catalog::encode_suggestions(catalog::instant_suggestions(
+                            &request, &cancel,
+                        ))
+                        .into_bytes(),
                     )
-                    .map_err(|e| e.to_string()),
-                );
+                };
+                if tx.send(bytes).is_ok() && !fixture {
+                    let _ = weak.upgrade_in_event_loop(|ui| ui.invoke_search_ready());
+                }
             });
         }
     }
@@ -1879,6 +2006,16 @@ impl State {
     }
 
     fn open_group(&mut self, ui: &Studio, g: Group) {
+        if self.search_mode == 7
+            && ui.get_page() == 10
+            && let Some(show) = &g.remote
+            && show.id.starts_with("MPSP")
+        {
+            self.show_id = Some(show.id.clone());
+            self.search_mode = 8;
+            self.search(ui, ui.get_query().to_string());
+            return;
+        }
         let g = g.saved.and_then(|i| self.local_group(i)).unwrap_or(g);
         self.remember_page(ui);
         self.remote_pending = None;
@@ -2081,6 +2218,21 @@ impl State {
                 return;
             }
         }
+        if let Entry::External(id) = &item.entry
+            && let Some(&resume) = self.taste.episodes.get(id)
+        {
+            let different = self
+                .list
+                .current
+                .as_ref()
+                .is_none_or(|i| i.entry != item.entry);
+            self.play_item(item);
+            if different && resume > 0 && !self.history_log.disabled && self.resume_ms != resume {
+                self.seek_to(resume);
+            }
+            self.save(ui);
+            return;
+        }
         let items = self.library_view(ui.get_page());
         if let Some(index) = items.iter().position(|i| i.entry == item.entry) {
             let shuffle = self.list.shuffle;
@@ -2199,6 +2351,7 @@ impl State {
     }
 
     fn render(&mut self, ui: &Studio) {
+        ui.set_search_mode(self.search_mode);
         if ui.get_reordering() {
             self.deferred_render = true;
             return;
@@ -2539,6 +2692,8 @@ impl State {
                 "",
             ),
             13 => ("Library search", self.local_status.as_str(), "Songs"),
+            1 if self.search_mode == 8 => ("Episodes", self.search_status.as_str(), "Episodes"),
+            10 if self.search_mode == 7 => ("Podcasts", self.search_status.as_str(), ""),
             1 => ("Explore", self.search_status.as_str(), "Songs"),
             2 => (
                 "Queue",
@@ -2603,6 +2758,7 @@ impl State {
         ui.set_library_pages(self.page_count(page) as i32);
         ui.set_can_expand_search(
             page == 1
+                && self.search_mode != 8
                 && !self.search_expanded
                 && !self.results.is_empty()
                 && self.wanted_query.is_none(),
@@ -2638,6 +2794,7 @@ impl State {
     fn transport(&mut self, ui: &Studio) {
         let phase = self.snapshot.as_ref().map(|s| &s.phase);
         let status = match phase {
+            Some(PlaybackPhase::Seeking) => "Seeking",
             Some(PlaybackPhase::Opening) => "Opening audio",
             Some(PlaybackPhase::Playing) => "Playing",
             Some(PlaybackPhase::Paused) => "Paused",
@@ -2722,6 +2879,7 @@ impl State {
             let history_changed =
                 changed && !same_items(&self.list.history, &snapshot.list.history);
             if changed {
+                self.remember_episode();
                 self.list = (*snapshot.list).clone();
             }
             if history_changed {
@@ -2762,36 +2920,68 @@ impl State {
             });
         if let Some((query, expand, result)) = result {
             self.search = None;
-            if let Ok(tracks) = &result
-                && !tracks.is_empty()
+            if !self
+                .search_cancel
+                .load(std::sync::atomic::Ordering::Acquire)
+                && self.wanted_query.as_ref() == Some(&query)
+                && self.search_expand == expand
             {
-                self.search_cache
-                    .retain(|(q, _, _, _)| !q.eq_ignore_ascii_case(&query));
-                self.search_cache.push_back((
-                    query.clone(),
-                    expand,
-                    Instant::now(),
-                    tracks.clone(),
-                ));
-                while self.search_cache.len() > 8 {
-                    self.search_cache.pop_front();
-                }
-            }
-            if self.wanted_query.as_ref() == Some(&query) && self.search_expand == expand {
                 self.wanted_query = None;
-                if ui.get_page() == 1 {
+                if (ui.get_page() == 1 || (ui.get_page() == 10 && self.search_mode == 7))
+                    && !self.downloads.offline
+                {
+                    self.marks = Marks::default();
                     match result {
-                        Ok(tracks) => {
+                        Ok((shows, _)) if self.search_mode == 7 => {
+                            self.search_status = format!(
+                                "{} podcast shows · choose one to see episodes",
+                                shows.len()
+                            );
+                            self.remote_results = shows;
+                        }
+                        Ok((_, tracks)) => {
+                            if self.search_mode == 8 {
+                                for t in &tracks {
+                                    if self.taste.episodes.len() < 2048 {
+                                        self.taste.episodes.entry(t.id.clone()).or_default();
+                                    }
+                                }
+                            } else if !tracks.is_empty() {
+                                let key = format!("{}:{}", self.search_mode, query);
+                                self.search_cache
+                                    .retain(|(q, _, _, _)| !q.eq_ignore_ascii_case(&key));
+                                self.search_cache.push_back((
+                                    key,
+                                    expand,
+                                    Instant::now(),
+                                    tracks.clone(),
+                                ));
+                                while self.search_cache.len() > 8 {
+                                    self.search_cache.pop_front();
+                                }
+                            }
                             self.search_expanded = expand;
-                            self.apply_search(tracks);
-                            self.remember_results(&query);
+                            if !tracks.is_empty() || self.results.is_empty() {
+                                self.apply_search(tracks);
+                            } else {
+                                self.search_status = "Library matches only".into();
+                            }
+                            if self.search_mode == 8 {
+                                self.search_status = format!(
+                                    "{} available episodes · first page",
+                                    self.results.len()
+                                );
+                            }
+                            if self.search_mode == 0 {
+                                self.remember_results(&query);
+                            }
                         }
                         Err(e) => self.search_status = e,
                     }
+                    dirty = true;
                 }
-                dirty = true;
             }
-            self.launch_search();
+            self.launch_search(ui);
         }
         if !self.downloads.offline {
             self.poll_suggestions(ui);
@@ -2865,6 +3055,17 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
             });
         }};
     }
+    {
+        let weak = ui.as_weak();
+        let owner = state.clone();
+        ui.on_search_ready(move || {
+            if let Some(w) = weak.upgrade()
+                && let Ok(mut s) = owner.try_borrow_mut()
+            {
+                s.poll(&w);
+            }
+        });
+    }
     action!(on_mark_row, |s, w, index, range, add| {
         s.marks.click(index as usize, range, add);
     });
@@ -2916,6 +3117,7 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
         if action == 13
             && !s.downloads.offline
             && let Some(seed) = s.item(id)
+            && s.taste.music(&seed)
             && let Entry::External(key) = &seed.entry
         {
             s.request_remote("station", key);
@@ -3107,7 +3309,11 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
         s.detail = None;
         s.reset_view(&w);
         s.remote_pending = None;
-        s.wanted_query = None;
+        s.cancel_query();
+        if page == 1 {
+            s.search_mode = 0;
+            s.show_id = None;
+        }
         s.dismiss_search(&w);
         w.set_playlist_picker(false);
         w.set_confirm_delete(false);
@@ -3117,6 +3323,13 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
     action!(on_search, |s, w, query| {
         if !matches!(w.get_page(), 1 | 9 | 10 | 12 | 13) {
             s.remember_page(&w);
+        }
+        if s.search_mode == 8 {
+            s.search_mode = 7;
+            s.show_id = None;
+        }
+        if !matches!(w.get_page(), 1 | 9 | 10 | 12 | 13) {
+            s.search_mode = 0;
         }
         w.set_query(query.clone());
         s.search(&w, query.to_string());
@@ -3132,6 +3345,7 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
     }
     action!(on_clear_search_history, |s, w| {
         s.recent_searches.clear();
+        s.search_cache.clear();
         s.taste.hits.clear();
         s.remote_cache
             .retain(|(kind, _, _, _)| kind != "albums" && kind != "song-album");
@@ -3260,15 +3474,17 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
             s.search_expand = true;
             s.wanted_query = Some(query);
             s.search_status = "Loading more songs…".into();
-            s.launch_search();
+            s.launch_search(&w);
         }
     });
     action!(on_search_kind, |s, w, kind| {
         s.dismiss_search(&w);
         s.wanted_query = None;
+        s.search_mode = kind;
+        s.show_id = None;
         w.set_page(match kind {
             1 => 9,
-            2 => 10,
+            2 | 7 => 10,
             3 => 12,
             4 => 13,
             _ => 1,
