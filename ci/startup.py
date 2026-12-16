@@ -26,9 +26,11 @@ def summarize(lines):
             row.setdefault(key, round((e["us"] - start) / 1000, 3))
             if key == "landed_ms":
                 row["position"] = e["value"]
+            if key == "range_headers" and e["value"] != 206:
+                row["http_failure"] = e["value"]
+            if key == "sink_starved":
+                row["starvations"] = row.get("starvations", 0)+1
             if "submitted" not in row:
-                if key == "range_headers" and e["value"] != 206:
-                    row["http_failure"] = e["value"]
                 if key == "resolver_request":
                     row["resolver_requests"] += 1
                 if key == "range_start":

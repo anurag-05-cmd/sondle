@@ -68,18 +68,28 @@ pub fn with_media_slot<T>(
 }
 
 #[derive(Clone, Default)]
-pub struct Cancellation(Arc<AtomicBool>, Arc<AtomicBool>);
+pub struct Cancellation(Arc<TransferState>);
+
+#[derive(Default)]
+struct TransferState {
+    stopped: AtomicBool,
+    recovering: AtomicBool,
+    constrained: AtomicBool,
+}
 
 impl Cancellation {
     pub fn recovering(&self) -> bool {
-        self.1.load(Ordering::Acquire)
+        self.0.recovering.load(Ordering::Acquire)
+    }
+    pub fn constrained(&self) -> bool {
+        self.0.constrained.load(Ordering::Acquire)
     }
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::Release);
+        self.0.stopped.store(true, Ordering::Release);
     }
 
     pub fn check(&self) -> io::Result<()> {
-        if self.0.load(Ordering::Acquire) {
+        if self.0.stopped.load(Ordering::Acquire) {
             Err(io::Error::new(
                 io::ErrorKind::ConnectionAborted,
                 "transport cancelled",
@@ -260,6 +270,14 @@ impl ResumableReader {
         self.block_start == 0 && fragmented_aac(self.pending.get_ref())
     }
 
+    pub fn signed_range_fresh(&self) -> bool {
+        self.renewal.as_ref().is_some_and(|(expiry, _)| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .is_ok_and(|now| *expiry > now.as_secs().saturating_add(30))
+        })
+    }
+
     pub fn metrics(&self) -> Metrics {
         self.metrics
     }
@@ -298,6 +316,7 @@ impl ResumableReader {
             self.cancel.check()?;
             self.metrics.requests += 1;
             let cancel = self.cancel.clone();
+            let started = std::time::Instant::now();
             let result = with_media_slot(&self.url, Some(&cancel), || {
                 self.runtime.block_on(cancel.run(fetch_block(
                     &self.client,
@@ -311,7 +330,10 @@ impl ResumableReader {
             });
             match result {
                 Ok(()) => {
-                    self.cancel.1.store(false, Ordering::Release);
+                    self.cancel.0.recovering.store(false, Ordering::Release);
+                    if started.elapsed() >= Duration::from_millis(500) {
+                        self.cancel.0.constrained.store(true, Ordering::Release);
+                    }
                     self.block_start = self.offset;
                     self.pending.set_position(0);
                     return Ok(());
@@ -321,7 +343,8 @@ impl ResumableReader {
                         && attempt < RETRIES_PER_BLOCK
                         && self.metrics.retries < TOTAL_RETRIES =>
                 {
-                    self.cancel.1.store(true, Ordering::Release);
+                    self.cancel.0.constrained.store(true, Ordering::Release);
+                    self.cancel.0.recovering.store(true, Ordering::Release);
                     self.metrics.retries += 1;
                     self.runtime.block_on(cancel.run(async {
                         tokio::time::sleep(Duration::from_millis(100)).await;

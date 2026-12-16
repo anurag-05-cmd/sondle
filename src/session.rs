@@ -522,6 +522,14 @@ fn play_track(
                         );
                     })
             };
+            if startup::active()
+                && device.is_some()
+                && !first_pcm
+                && seek_trace.is_none()
+                && sink.empty()
+            {
+                startup::mark("sink_starved");
+            }
             #[cfg(not(studio_frontend))]
             if let Some(stamp) = consumed.clone().filter(|_| first_pcm) {
                 let mut stamp = Some(stamp);
@@ -599,10 +607,17 @@ fn run_track_with(
     mut lookahead: Option<(&Mutex<LiveQueue>, &mut Lookahead)>,
 ) -> crate::Result<Option<(Decoded, media::Finished)>> {
     let started = Instant::now();
-    if let Some((_, next)) = lookahead.as_mut() {
-        **next = Lookahead::default();
-    }
-    let prepared = media::open(entry, |cancel| control.attach_cancel(cancel))?;
+    let job = lookahead
+        .as_mut()
+        .and_then(|(_, next)| std::mem::take(*next).native);
+    let prepared = match job
+        .map(|job| job.take(entry, control))
+        .transpose()?
+        .flatten()
+    {
+        Some(prepared) => prepared,
+        None => media::open(entry, |cancel| control.attach_cancel(cancel))?,
+    };
     startup::mark("source_ready");
     let media::Prepared {
         reader,
@@ -610,11 +625,12 @@ fn run_track_with(
         hint,
         mut completion,
     } = prepared;
+    let foreground = control.state.lock().unwrap().cancel.clone();
     let may_prefetch = matches!(entry, Entry::External(_) | Entry::File(_));
     if control.gui {
         eprintln!("audio_source_open_ms={}", started.elapsed().as_millis());
     }
-    let mut reported = false;
+    let mut first_submission = None;
     let decoded = play_track(
         control,
         reader,
@@ -626,12 +642,19 @@ fn run_track_with(
         },
         device,
         |position, duration| {
-            if (control.gui || control.structured) && !reported {
-                reported = true;
+            if (control.gui || control.structured) && first_submission.is_none() {
                 eprintln!("audio_track_first_pcm_ms={}", started.elapsed().as_millis());
             }
+            let elapsed = first_submission.get_or_insert_with(Instant::now).elapsed();
             if let Some((queue, next)) = lookahead.as_mut() {
-                next.update(queue, entry, position, duration, may_prefetch);
+                next.update(
+                    queue,
+                    entry,
+                    position,
+                    duration,
+                    elapsed,
+                    may_prefetch && !foreground.as_ref().is_some_and(Cancel::constrained),
+                );
             }
         },
     );
@@ -981,24 +1004,95 @@ impl Drop for GuiPlayback {
     }
 }
 
-// One cancellable metadata request. Never fetch speculative media.
+// One owned job for either device startup or the next native recording.
+// Queue identity is checked again on take. Never join under the queue lock.
 #[derive(Default)]
 struct Lookahead {
-    native: Option<Speculation>,
+    native: Option<Preparation>,
     attempted: Option<Entry>,
     checked: Option<Instant>,
 }
 
-struct Speculation(
-    veloce::transport::Cancellation,
-    Option<std::thread::JoinHandle<()>>,
-);
-impl Drop for Speculation {
+type OpenResult = Result<media::Prepared, ProviderError>;
+struct Preparation {
+    entry: Entry,
+    stop: Cancel,
+    started: Instant,
+    speculative: bool,
+    handle: Option<std::thread::JoinHandle<OpenResult>>,
+}
+impl Drop for Preparation {
     fn drop(&mut self) {
-        self.0.cancel();
-        if let Some(handle) = self.1.take() {
+        if let Some(handle) = self.handle.take() {
+            self.stop.cancel();
             let _ = handle.join();
         }
+    }
+}
+impl Preparation {
+    fn launch(entry: &Entry, foreground: Option<Trace>) -> Option<Self> {
+        let Entry::External(id) = entry else {
+            return None;
+        };
+        if media::OFFLINE.load(std::sync::atomic::Ordering::Acquire) {
+            return None;
+        }
+        let stop = Cancel::default();
+        let worker = stop.clone();
+        let id = id.clone();
+        let started = Instant::now();
+        let handle = std::thread::Builder::new()
+            .name("native-prepare".into())
+            .spawn(move || {
+                let _scope = foreground
+                    .unwrap_or_else(|| Trace::start("prefetch"))
+                    .enter();
+                startup::mark("prepare_start");
+                let result = media::native_open(&id, worker).map_err(|e| {
+                    e.downcast_ref::<ProviderError>()
+                        .copied()
+                        .unwrap_or(ProviderError::ResolverFailed)
+                });
+                startup::mark(if result.is_ok() {
+                    "prepare_done"
+                } else {
+                    "prepare_failed"
+                });
+                result
+            })
+            .ok()?;
+        Some(Self {
+            entry: entry.clone(),
+            stop,
+            started,
+            speculative: foreground.is_none(),
+            handle: Some(handle),
+        })
+    }
+
+    fn take(mut self, entry: &Entry, control: &Control) -> crate::Result<Option<media::Prepared>> {
+        if &self.entry != entry || media::OFFLINE.load(std::sync::atomic::Ordering::Acquire) {
+            startup::mark("discarded");
+            return Ok(None);
+        }
+        // Transfer cancellation before waiting. A second skip interrupts the
+        // original network call, and dropping this wrapper leaves its reader live.
+        control.attach_cancel(self.stop.clone());
+        let handle = self.handle.take().expect("owned preparation");
+        let ready = handle.is_finished();
+        let prepared = handle.join().map_err(|_| ProviderError::ResolverFailed)??;
+        self.stop.check()?;
+        if media::OFFLINE.load(std::sync::atomic::Ordering::Acquire) {
+            return Err("Offline Mode".into());
+        }
+        if self.speculative {
+            if self.started.elapsed() >= Duration::from_secs(900) || !prepared.reusable() {
+                startup::mark("stale_prefix");
+                return Ok(None);
+            }
+            startup::mark(if ready { "prefix_hit" } else { "promoted" });
+        }
+        Ok(Some(prepared))
     }
 }
 impl Lookahead {
@@ -1008,7 +1102,8 @@ impl Lookahead {
         current: &Entry,
         position: u64,
         duration: Option<u64>,
-        transfer_done: bool,
+        elapsed: Duration,
+        eligible: bool,
     ) {
         if self
             .checked
@@ -1017,55 +1112,44 @@ impl Lookahead {
             return;
         }
         self.checked = Some(Instant::now());
+        if !eligible || media::OFFLINE.load(std::sync::atomic::Ordering::Acquire) {
+            self.native = None;
+            return;
+        }
         let (candidate, duration) = {
             let q = queue.lock().unwrap();
-            if !q.accepting
-                || q.list.repeat == Repeat::One
-                || q.list
-                    .current
-                    .as_ref()
-                    .is_none_or(|item| &item.entry != current)
-            {
-                (None, duration)
-            } else {
-                let duration =
-                    duration.or_else(|| q.list.current.as_ref().and_then(|i| i.duration_ms));
-                let candidate = q
-                    .list
-                    .upcoming
-                    .front()
-                    .map(|item| &item.entry)
-                    .filter(|entry| matches!(entry, Entry::External(_)))
-                    .cloned();
-                (candidate, duration)
-            }
+            let current_item = q.list.current.as_ref().filter(|i| &i.entry == current);
+            let candidate =
+                if !q.accepting || q.list.repeat == Repeat::One || current_item.is_none() {
+                    None
+                } else {
+                    q.list
+                        .upcoming
+                        .front()
+                        .map(|i| &i.entry)
+                        .filter(|e| matches!(e, Entry::External(_)) && *e != current)
+                        .cloned()
+                };
+            (
+                candidate,
+                duration.or_else(|| current_item.and_then(|i| i.duration_ms)),
+            )
         };
         if self.attempted != candidate {
-            // Drop/reap a stale job before replacing it. No queue lock held.
             self.native = None;
             self.attempted = None;
         }
-        if !transfer_done || duration.is_some_and(|total| total.saturating_sub(position) > 15_000) {
+        // Let rapid navigation settle. Short tracks need a head start.
+        if elapsed < Duration::from_millis(750)
+            && duration.is_none_or(|ms| ms.saturating_sub(position) > 3000)
+        {
             return;
         }
-        if let Some(Entry::External(id)) = candidate.as_ref()
+        if let Some(entry) = candidate
             && self.attempted.is_none()
-            && !media::OFFLINE.load(std::sync::atomic::Ordering::Acquire)
         {
-            self.attempted = Some(Entry::External(id.clone()));
-            let stop = veloce::transport::Cancellation::default();
-            let worker = stop.clone();
-            let id = id.clone();
-            if let Ok(handle) = std::thread::Builder::new()
-                .name("native-prefetch".into())
-                .spawn(move || {
-                    let _trace = Trace::start("prefetch").enter();
-                    let _ = media::recording(&id, worker);
-                    startup::mark("prefetch_done");
-                })
-            {
-                self.native = Some(Speculation(stop, Some(handle)))
-            }
+            self.native = Preparation::launch(&entry, None);
+            self.attempted = Some(entry);
         }
     }
 }
@@ -1117,6 +1201,10 @@ fn run_gui_queue(
     mut initial: Option<(Entry, u64)>,
 ) -> crate::Result<()> {
     let initial_trace = *control.next_trace.lock().unwrap();
+    let mut lookahead = Lookahead::default();
+    if !headless && let Some((entry, _)) = &initial {
+        lookahead.native = Preparation::launch(entry, Some(initial_trace));
+    }
     initial_trace.mark("device_start");
     let output = if headless {
         None
@@ -1130,7 +1218,6 @@ fn run_gui_queue(
     let device = output.as_ref().map(|stream| stream.mixer());
     initial_trace.mark("device_ready");
     let mut consecutive_failures = 0;
-    let mut lookahead = Lookahead::default();
     loop {
         let (entry, _operation) = {
             let mut q = queue.lock().unwrap();
@@ -1251,6 +1338,95 @@ pub fn indexed_seek_smoke(path: &std::ffi::OsStr) -> crate::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn preparation(
+        entry: Entry,
+        work: impl FnOnce(Cancel) -> OpenResult + Send + 'static,
+    ) -> Preparation {
+        let stop = Cancel::default();
+        let worker = stop.clone();
+        Preparation {
+            entry,
+            stop,
+            speculative: true,
+            started: Instant::now(),
+            handle: Some(std::thread::spawn(move || work(worker))),
+        }
+    }
+
+    #[test]
+    fn in_flight_denial_is_propagated_without_a_second_resolve() {
+        let control = Control::default();
+        assert!(control.begin(1));
+        let entry = Entry::External("AAAAAAAAAAA".into());
+        let job = preparation(entry.clone(), |stop| {
+            std::thread::sleep(Duration::from_millis(10));
+            stop.check().unwrap();
+            Err(ProviderError::HttpForbidden)
+        });
+        let result = job.take(&entry, &control);
+        assert_eq!(
+            result.err().unwrap().downcast_ref::<ProviderError>(),
+            Some(&ProviderError::HttpForbidden)
+        );
+    }
+
+    #[test]
+    fn changing_queue_cancels_and_reaps_the_previous_preparation() {
+        let entry = Entry::External("AAAAAAAAAAA".into());
+        let current = Entry::File("fixture".into());
+        let mut list = Playlist::from_entries(vec![current.clone(), entry.clone()]);
+        list.advance(false);
+        let queue = Mutex::new(LiveQueue {
+            list: Arc::new(list),
+            accepting: true,
+            skipped: 0,
+        });
+        let job = preparation(entry.clone(), |stop| {
+            let start = Instant::now();
+            while stop.check().is_ok() && start.elapsed() < Duration::from_secs(2) {
+                std::thread::yield_now()
+            }
+            Err(ProviderError::ResolverFailed)
+        });
+        let token = job.stop.clone();
+        let mut next = Lookahead {
+            native: Some(job),
+            attempted: Some(entry),
+            checked: None,
+        };
+        next.update(&queue, &current, 1200, None, Duration::from_secs(1), true);
+        assert!(token.check().is_ok());
+        Arc::make_mut(&mut queue.lock().unwrap().list).repeat = Repeat::One;
+        next.checked = None;
+        next.update(&queue, &current, 1500, None, Duration::from_secs(1), true);
+        assert!(next.native.is_none() && token.check().is_err());
+    }
+
+    #[test]
+    fn skip_while_promoting_interrupts_network_work() {
+        let control = Arc::new(Control::default());
+        assert!(control.begin(1));
+        let entry = Entry::External("AAAAAAAAAAA".into());
+        let job = preparation(entry.clone(), |stop| {
+            let start = Instant::now();
+            while stop.check().is_ok() && start.elapsed() < Duration::from_secs(2) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(ProviderError::ResolverFailed)
+        });
+        let token = job.stop.clone();
+        let worker = control.clone();
+        let join = std::thread::spawn(move || job.take(&entry, &worker).is_err());
+        let start = Instant::now();
+        while control.state.lock().unwrap().cancel.is_none() {
+            assert!(start.elapsed() < Duration::from_secs(2));
+            std::thread::yield_now()
+        }
+        control.command("skip", None);
+        assert!(join.join().unwrap());
+        assert!(token.check().is_err());
+    }
 
     #[test]
     fn provider_failure_preserves_selection_but_a_bad_item_can_advance() {

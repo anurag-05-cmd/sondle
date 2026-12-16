@@ -126,6 +126,17 @@ impl Completion {
             Self::Http(reader, duration) => {
                 let reader = reader.lock().unwrap();
                 if let Some(kind) = reader.failure.get() {
+                    if duration.is_some() {
+                        match kind {
+                            io::ErrorKind::PermissionDenied => {
+                                return Err(veloce::providers::ProviderError::HttpForbidden.into());
+                            }
+                            io::ErrorKind::WouldBlock => {
+                                return Err(veloce::providers::ProviderError::RateLimited.into());
+                            }
+                            _ => {}
+                        }
+                    }
                     return Err(io::Error::new(*kind, "resumable media read failed").into());
                 }
                 let m = reader.metrics();
@@ -224,7 +235,13 @@ pub(crate) fn recording(
     Ok(answer?)
 }
 
-fn native_open(id: &str, stop: Cancellation) -> crate::Result<Prepared> {
+impl Prepared {
+    pub fn reusable(&self) -> bool {
+        matches!(&self.completion,Completion::Http(reader,_) if reader.lock().unwrap().signed_range_fresh())
+    }
+}
+
+pub(crate) fn native_open(id: &str, stop: Cancellation) -> crate::Result<Prepared> {
     eprintln!("playback_provider=innertube");
     let record = recording(id, stop.clone())?;
     record.ticket.ensure_fresh()?;
