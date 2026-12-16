@@ -22,11 +22,14 @@ def summary(path):
         groups[r.get("case", path.stem)].append(r)
     for case, rows in groups.items():
         print(case, len(rows), "failed", sum(r["code"] != 0 for r in rows),
-              "timeout", sum(r["timeout"] for r in rows))
+              "timeout", sum(r.get("timeout", False) for r in rows))
         for field in ("peak_ws", "peak_private", "cpu_ms"):
             print(field, stats([r[field]/(1 if field == "cpu_ms" else 1048576)
-                                for r in rows if r[field] is not None]), end=" ")
+                                for r in rows if r.get(field) is not None]), end=" ")
         print()
+        if any("signal_ms" in r for r in rows):
+            signals = [r["signal_ms"] for r in rows if r.get("signal_ms") is not None]
+            print("above -80 dBFS", len(signals), stats(signals))
         by_index = defaultdict(list)
         gaps = []
         for r in rows:
@@ -45,6 +48,9 @@ def summary(path):
                           "range_ready", "decoder_ready", "output_pull"):
                 if values := [o[field] for o in ok if field in o]:
                     print(field, round(median(values), 2), end=" ")
+            pulls = [o["output_pull"] for o in ok if "output_pull" in o]
+            if pulls:
+                print("pull_ms", len(pulls), stats(pulls), end=" ")
             print()
         if gaps:
             print("gap", stats(gaps))

@@ -17,8 +17,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
+    def handle(self):
+        try:
+            super().handle()
+        except ConnectionResetError:
+            # Rapid navigation can cancel a keep-alive socket between requests.
+            pass
+
     def do_GET(self):
-        data, latency, throttle = self.server.case
+        self.send_range(*self.server.case)
+
+    def send_range(self, data, latency, throttle):
         a, b = map(int, re.fullmatch(r"bytes=(\d+)-(\d+)", self.headers["Range"]).groups())
         b = min(b, len(data)-1)
         time.sleep(latency)
