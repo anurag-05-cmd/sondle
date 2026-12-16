@@ -204,7 +204,9 @@ pub(crate) fn recording(
     if OFFLINE.load(Ordering::Acquire) {
         return Err("Offline Mode".into());
     }
+    veloce::startup::mark("resolver_wait");
     let mut guard = POOL.lock().map_err(|_| "Native resolver unavailable")?;
+    veloce::startup::mark("resolver_acquired");
     stop.check()?;
     if guard.is_none() {
         *guard = Some(LeanProvider::new()?);
@@ -212,6 +214,7 @@ pub(crate) fn recording(
     let provider = guard.as_mut().ok_or("Native resolver unavailable")?;
     let (requests, bytes) = provider.metrics();
     let answer = provider.recording(id, stop);
+    veloce::startup::mark("resolver_done");
     let (total, size) = provider.metrics();
     eprintln!(
         "resolver_result={}",

@@ -90,6 +90,7 @@ impl Session {
                     .map_err(|_| ProviderError::ResolverFailed)?;
                 let request = req.try_clone().ok_or(ProviderError::InvalidInput)?;
                 self.requests += 1;
+                crate::startup::mark("resolver_request");
                 let received = &mut self.bytes;
                 let response = async {
                     let mut r = request.send().await.map_err(|e| {
@@ -158,6 +159,7 @@ impl Session {
             let reply =
                 serde_json::from_slice(&data).map_err(|_| ProviderError::InvalidResponse)?;
             self.visitor = Some((visitor_data(&reply)?, Instant::now()));
+            crate::startup::mark("visitor_ready");
         }
         let (visitor, _) = self
             .visitor

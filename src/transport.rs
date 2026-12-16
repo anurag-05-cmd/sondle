@@ -185,6 +185,7 @@ impl ResumableReader {
                 "authorized HTTPS media or loopback fixture required",
             ));
         }
+        crate::startup::mark("client_start");
         let mut builder = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
@@ -214,6 +215,7 @@ impl ResumableReader {
             pending: io::Cursor::new(Vec::new()),
             metrics: Metrics::default(),
         };
+        crate::startup::mark("client_ready");
         reader.fetch()?;
         Ok(reader)
     }
@@ -318,6 +320,7 @@ async fn fetch_block(
     if let Some((_, tag)) = identity.as_ref() {
         request = request.header(IF_RANGE, tag.clone());
     }
+    crate::startup::measure("range_start", start);
     let mut response = request.send().await.map_err(|error| {
         if error.is_timeout() || error.is_connect() || error.is_request() {
             transient("transient media request failure")
@@ -325,6 +328,7 @@ async fn fetch_block(
             protocol("media request failed")
         }
     })?;
+    crate::startup::measure("range_headers", response.status().as_u16().into());
     match response.status().as_u16() {
         206 => {}
         401 | 403 => {
@@ -395,6 +399,9 @@ async fn fetch_block(
             return Err(transient("range body interrupted"));
         }
     } {
+        if bytes.is_empty() {
+            crate::startup::mark("range_body");
+        }
         metrics.received_bytes += chunk.len() as u64;
         if chunk.len() as u64 > expected - bytes.len() as u64 {
             return Err(protocol("oversized range body"));
@@ -408,6 +415,7 @@ async fn fetch_block(
         return Err(transient("short range body"));
     }
     metrics.verified_blocks += 1;
+    crate::startup::measure("range_ready", expected);
     Ok(())
 }
 
@@ -451,6 +459,7 @@ impl Seek for ResumableReader {
         // Keep the verified block across length probes and short seeks. A miss
         // parks the cursor at the end, deferring a new request until a read.
         let len = self.pending.get_ref().len() as u64;
+        crate::startup::measure("seek", next);
         let relative = next.checked_sub(self.block_start).unwrap_or(len);
         self.pending.set_position(relative.min(len));
         self.offset = next;

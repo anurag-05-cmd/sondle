@@ -8,6 +8,7 @@ use std::io::{self, Read};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use veloce::providers::ProviderError;
+use veloce::startup::{self, Trace};
 
 #[path = "seek_cache.rs"]
 mod seek_cache;
@@ -46,6 +47,7 @@ struct State {
 
 #[derive(Default)]
 struct Control {
+    next_trace: Mutex<Trace>,
     state: Mutex<State>,
     changed: Condvar,
     structured: bool,
@@ -73,6 +75,12 @@ impl Control {
         true
     }
 
+    fn operation(&self) -> startup::Scope {
+        let op = std::mem::take(&mut *self.next_trace.lock().unwrap()).or_start("automatic");
+        let scope = op.enter();
+        startup::mark("worker");
+        scope
+    }
     fn attach_cancel(&self, cancel: Cancel) {
         let mut state = self.state.lock().unwrap();
         if state.action != Action::Run {
@@ -117,6 +125,9 @@ impl Control {
         let mut state = self.state.lock().unwrap();
         match command {
             "quit" | "skip" => {
+                let trace = Trace::current().or_start("command");
+                trace.mark("cancel_start");
+                *self.next_trace.lock().unwrap() = trace;
                 if command == "quit" {
                     state.action = Action::Quit;
                 } else if state.track != 0 && state.action == Action::Run {
@@ -203,6 +214,9 @@ impl Control {
         state.decoded_ms = 0;
         state.duration_ms = None;
         state.phase = "idle";
+        if state.action != Action::Run {
+            self.next_trace.lock().unwrap().mark("cancel_done");
+        }
         state.paused = false;
         state.action
     }
@@ -323,6 +337,7 @@ fn play_track(
     mut progress: impl FnMut(u64, Option<u64>),
 ) -> crate::Result<Option<Decoded>> {
     let started = Instant::now();
+    startup::mark("decoder_start");
     let input = SharedInput::new(reader, false)?;
     let build = |input: SharedInput| -> crate::Result<Decoder<SharedInput>> {
         let mut builder = Decoder::builder().with_data(input);
@@ -339,6 +354,7 @@ fn play_track(
     } else {
         PlaybackDecoder::Native(Box::new(build(input.clone())?))
     };
+    startup::mark("decoder_ready");
     let declared_duration = source
         .total_duration()
         .map(|d| d.as_secs_f64())
@@ -353,16 +369,29 @@ fn play_track(
     let block = (rate as usize / 4) * usize::from(channels);
     let (mixer, mut rendered) = rodio::mixer::mixer(channels, rate);
     let mut sink = Arc::new(Sink::connect_new(device.unwrap_or(&mixer)));
+    startup::mark("sink_ready");
     if device.is_some() {
         control.attach_sink(sink.clone());
     }
     #[cfg(studio_frontend)]
     let mut processor = dsp::Processor::new(rate);
+    startup::mark("dsp_ready");
+    #[cfg(studio_frontend)]
+    let mut consumed = (startup::active() && device.is_some())
+        .then(|| Arc::new(std::sync::atomic::AtomicU64::new(0)));
     let mut count = 0u64;
     let mut fingerprint = 0xcbf29ce484222325u64;
     let mut eof = false;
     let mut first_pcm = true;
     loop {
+        #[cfg(studio_frontend)]
+        if let Some(stamp) = &consumed {
+            let us = stamp.load(std::sync::atomic::Ordering::Relaxed);
+            if us != 0 {
+                startup::at("output_pull", us);
+                consumed = None;
+            }
+        }
         if !control.wait_running() {
             return Ok(None);
         }
@@ -434,6 +463,9 @@ fn play_track(
             continue;
         }
         let len = samples.len();
+        if first_pcm {
+            startup::mark("decoded");
+        }
         for sample in &samples {
             if !sample.is_finite() {
                 return Err("invalid PCM".into());
@@ -464,10 +496,14 @@ fn play_track(
             #[cfg(studio_frontend)]
             let buffer = {
                 let clock = state.played.clone();
+                let mut pull = if first_pcm { consumed.clone() } else { None };
                 let base = count * 1000 / (u64::from(rate) * u64::from(channels));
                 buffer
                     .track_position()
                     .periodic_access(Duration::from_millis(20), move |audio| {
+                        if let Some(stamp) = pull.take() {
+                            stamp.store(startup::micros(), std::sync::atomic::Ordering::Relaxed);
+                        }
                         clock.store(
                             base + audio.get_pos().as_millis() as u64,
                             std::sync::atomic::Ordering::Relaxed,
@@ -482,6 +518,7 @@ fn play_track(
                 (count as f64 * 1000.0 / (f64::from(rate) * f64::from(channels))) as u64;
             state.phase = "playing";
             if first {
+                startup::mark("submitted");
                 if control.gui {
                     eprintln!(
                         "audio_decoder_first_pcm_ms={}",
@@ -538,6 +575,7 @@ fn run_track_with(
         **next = Lookahead::default();
     }
     let prepared = media::open(entry, |cancel| control.attach_cancel(cancel))?;
+    startup::mark("source_ready");
     let media::Prepared {
         reader,
         byte_len,
@@ -584,6 +622,7 @@ pub fn run(ids: &[String], headless: bool) -> crate::Result<()> {
 }
 
 pub fn run_entries(entries: &[Entry], headless: bool, structured: bool) -> crate::Result<()> {
+    let trace = Trace::start("command");
     let output = if headless {
         None
     } else {
@@ -592,6 +631,7 @@ pub fn run_entries(entries: &[Entry], headless: bool, structured: bool) -> crate
     let device = output.as_ref().map(|stream| stream.mixer());
     let control = Arc::new(Control {
         structured,
+        next_trace: Mutex::new(trace),
         ..Control::default()
     });
     let input_control = control.clone();
@@ -608,6 +648,7 @@ pub fn run_entries(entries: &[Entry], headless: bool, structured: bool) -> crate
         if !control.begin(track) {
             break;
         }
+        let _operation = control.operation();
         let started = Instant::now();
         control.emit(
             format!("session_track_open={track}"),
@@ -616,6 +657,7 @@ pub fn run_entries(entries: &[Entry], headless: bool, structured: bool) -> crate
         // The entire source adapter, decoder and sink are dropped before
         // acknowledging completion or opening another track.
         let result = run_track(&control, entry, device);
+        startup::mark("track_end");
         let action = control.end();
         match action {
             Action::Quit => {
@@ -762,6 +804,7 @@ impl GuiPlayback {
         }));
         let control = Arc::new(Control {
             gui: true,
+            next_trace: Mutex::new(Trace::current().or_start("dispatch")),
             volume: Mutex::new(Some(volume.clamp(0.0, 1.0))),
             #[cfg(studio_frontend)]
             audio: Mutex::new(profile.bounded()),
@@ -774,6 +817,7 @@ impl GuiPlayback {
         let o = outcome.clone();
         let q = queue.clone();
         let worker = std::thread::spawn(move || {
+            c.next_trace.lock().unwrap().mark("worker_start");
             let result = run_gui_queue(&c, &q, headless, initial);
             q.lock().unwrap().accepting = false;
             let phase = match result {
@@ -983,7 +1027,9 @@ impl Lookahead {
             if let Ok(handle) = std::thread::Builder::new()
                 .name("native-prefetch".into())
                 .spawn(move || {
+                    let _trace = Trace::start("prefetch").enter();
                     let _ = media::recording(&id, worker);
+                    startup::mark("prefetch_done");
                 })
             {
                 self.native = Some(Speculation(stop, Some(handle)))
@@ -1038,6 +1084,8 @@ fn run_gui_queue(
     headless: bool,
     mut initial: Option<(Entry, u64)>,
 ) -> crate::Result<()> {
+    let initial_trace = *control.next_trace.lock().unwrap();
+    initial_trace.mark("device_start");
     let output = if headless {
         None
     } else {
@@ -1048,6 +1096,7 @@ fn run_gui_queue(
         Some(stream)
     };
     let device = output.as_ref().map(|stream| stream.mixer());
+    initial_trace.mark("device_ready");
     let mut consecutive_failures = 0;
     let mut lookahead = Lookahead::default();
     loop {
@@ -1068,7 +1117,9 @@ fn run_gui_queue(
             }
             item.entry.clone()
         };
+        let _operation = control.operation();
         let result = run_track_with(control, &entry, device, Some((queue, &mut lookahead)));
+        startup::mark("track_end");
         let mut q = queue.lock().unwrap();
         match control.end() {
             Action::Quit => break,
@@ -1101,6 +1152,43 @@ fn run_gui_queue(
             break;
         }
     }
+    Ok(())
+}
+
+/// Reproduce desktop queue changes without a renderer, a profile or an audio device.
+pub fn queue_probe(entries: Vec<Entry>, script: &str) -> crate::Result<()> {
+    let queue = GuiPlayback::start_at(Playlist::from_entries(entries), 1., true, 0);
+    for step in script.split(',') {
+        match step {
+            "next" => queue.command(PlaybackCommand::Next),
+            "prev" => queue.command(PlaybackCommand::Previous),
+            "ready" | "end" => {
+                let since = Instant::now();
+                loop {
+                    let s = queue.snapshot();
+                    match s.phase {
+                        PlaybackPhase::Failed(e) => return Err(e.into()),
+                        PlaybackPhase::Finished if step == "end" && s.skipped == 0 => break,
+                        PlaybackPhase::Finished => {
+                            return Err("queue ended early or skipped a track".into());
+                        }
+                        PlaybackPhase::Playing if step == "ready" => break,
+                        _ => {}
+                    }
+                    if step == "ready" && since.elapsed() > Duration::from_secs(60) {
+                        return Err("queue startup timeout".into());
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            _ if step.starts_with("seek=") => {
+                queue.command(PlaybackCommand::Seek(step[5..].parse()?))
+            }
+            _ => std::thread::sleep(Duration::from_millis(step.parse()?)),
+        }
+    }
+    drop(queue);
+    println!("queue_probe=complete");
     Ok(())
 }
 

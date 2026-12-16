@@ -178,8 +178,10 @@ impl LeanProvider {
         stop.check().map_err(|_| ProviderError::ResolverFailed)?;
         self.cache.retain(Cached::fresh);
         if let Some(hit) = self.cached(id) {
+            crate::startup::mark("ticket_hit");
             return Ok(hit.clone());
         }
+        crate::startup::mark("ticket_miss");
         self.session.stop = stop;
         let response = self.session.player(id);
         let previous = std::mem::take(&mut self.session.stop);

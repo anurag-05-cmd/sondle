@@ -749,7 +749,7 @@ impl State {
         {
             self.autoplay_seen.insert(item.entry.clone());
         }
-        self.playback = Some(GuiPlayback::start_configured(
+        veloce::startup::mark("dispatch");self.playback = Some(GuiPlayback::start_configured(
             self.list.clone(),
             self.volume,
             self.fixture,
@@ -2520,7 +2520,7 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
         ($method:ident, |$s:ident, $w:ident $(, $arg:ident)*| $body:block) => {{
             let weak = ui.as_weak();
             let state = state.clone();
-            ui.$method(move |$($arg),*| {
+            ui.$method(move |$($arg),*| {let _trace=veloce::startup::Trace::start(stringify!($method)).enter();
                 if let Some($w) = weak.upgrade() {
                     let mut borrowed = state.borrow_mut();
                     let $s: &mut State = &mut borrowed;

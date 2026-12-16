@@ -1,0 +1,81 @@
+//! Opt-in timing across the UI, playback worker and its current-thread runtimes.
+//! No provider data or user input is included.
+use std::{
+    cell::Cell,
+    sync::{
+        OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Instant,
+};
+static ENABLED: OnceLock<bool> = OnceLock::new();
+static CLOCK: OnceLock<Instant> = OnceLock::new();
+static NEXT: AtomicU64 = AtomicU64::new(1);
+thread_local! { static ACTIVE: Cell<Trace> = const { Cell::new(Trace(0)) }; }
+
+#[derive(Default, Clone, Copy)]
+pub struct Trace(u64);
+pub struct Scope(Trace);
+impl Drop for Scope {
+    fn drop(&mut self) {
+        ACTIVE.set(self.0);
+    }
+}
+pub fn micros() -> u64 {
+    CLOCK.get_or_init(Instant::now).elapsed().as_micros() as u64
+}
+impl Trace {
+    pub fn start(stage: &'static str) -> Self {
+        if !*ENABLED
+            .get_or_init(|| std::env::var_os("SONDLE_PLAYBACK_TRACE").is_some_and(|v| v == "1"))
+        {
+            return Self::default();
+        }
+        let op = Self(NEXT.fetch_add(1, Ordering::Relaxed));
+        op.mark(stage);
+        op
+    }
+    pub fn or_start(self, stage: &'static str) -> Self {
+        if self.0 == 0 {
+            Self::start(stage)
+        } else {
+            self
+        }
+    }
+    pub fn current() -> Self {
+        ACTIVE.get()
+    }
+    #[must_use]
+    pub fn enter(self) -> Scope {
+        Scope(ACTIVE.replace(self))
+    }
+    pub fn mark(self, stage: &'static str) {
+        if self.0 != 0 {
+            self.write(stage, micros(), 0)
+        }
+    }
+    fn write(self, stage: &'static str, us: u64, value: u64) {
+        eprintln!(
+            r#"playback_trace={{"op":{},"us":{us},"stage":"{stage}","value":{value}}}"#,
+            self.0
+        );
+    }
+}
+pub fn mark(stage: &'static str) {
+    ACTIVE.get().mark(stage)
+}
+pub fn measure(stage: &'static str, value: u64) {
+    let op = ACTIVE.get();
+    if op.0 != 0 {
+        op.write(stage, micros(), value)
+    }
+}
+pub fn active() -> bool {
+    ACTIVE.get().0 != 0
+}
+pub fn at(stage: &'static str, us: u64) {
+    let op = ACTIVE.get();
+    if op.0 != 0 {
+        op.write(stage, us, 0)
+    }
+}
