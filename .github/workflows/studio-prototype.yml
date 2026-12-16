@@ -34,9 +34,8 @@ jobs:
       SONDLE_UPDATE_KEY: ${{ vars.SONDLE_UPDATE_KEY }}
       SONDLE_SYNC_URL: ${{ vars.SONDLE_SYNC_URL }}
       SONDLE_GOOGLE_CLIENT_ID: ${{ vars.SONDLE_GOOGLE_CLIENT_ID }}
-      SONDLE_SPOTIFY_CLIENT_ID: ${{ vars.SONDLE_SPOTIFY_CLIENT_ID }}
+      SONDLE_GOOGLE_REVIEWED: ${{ vars.SONDLE_GOOGLE_REVIEWED }}
       SONDLE_CLOUDFLARE_CLIENT_ID: ${{ vars.SONDLE_CLOUDFLARE_CLIENT_ID }}
-      SONDLE_CLOUDFLARE_SCOPES: ${{ vars.SONDLE_CLOUDFLARE_SCOPES }}
       SONDLE_DISCORD_CLIENT_ID: ${{ vars.SONDLE_DISCORD_CLIENT_ID }}
     steps:
       - uses: actions/checkout@v7
@@ -86,12 +85,13 @@ jobs:
         if: inputs.fast == true
         working-directory: prototypes/studio-slint
         run: |
-          cargo test --release --locked --bin veloce --features live,catalog -- ranking:: imports::migration:: imports::files::
+          cargo test --release --locked --bin veloce --features live,catalog -- ranking:: imports::
       - name: Identify the tested desktop executable
         id: hash
         run: |
           $digest = (Get-FileHash veloce.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           "sha256=$digest" >> $env:GITHUB_OUTPUT
+          Write-Host "validated-player $digest $((Get-Item veloce.exe).Length)"
           "Player SHA-256 $digest" >> $env:GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@v7.0.2
         with:

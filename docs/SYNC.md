@@ -16,7 +16,7 @@ Personal backups include liked songs, online playlist tracks in order, playlist 
 
 Open **Settings → Listening history and Discord** to pause event logging, export JSON Lines to a new file, or clear local listening events, listening counters and recent plays. Local files are identified by a path digest. Playback resume state and search history are separate. Audio settings and downloads stay available when history is off.
 
-Google OAuth is in testing. Only allowlisted Google accounts can authorize the read-only YouTube scope. Existing Spotify authorizations remain subject to provider restrictions. Imports create a one-time local copy. Review the match count before saving. Connection credentials are held in Windows Credential Manager. You can disconnect a provider locally from the import screen and revoke it separately in the provider’s account settings.
+Google OAuth is in testing. Only allowlisted Google accounts can authorize the read-only YouTube scope. Imports create a one-time local copy. Review the match count before saving. Connection credentials are held in Windows Credential Manager. You can disconnect a provider locally from the import screen and revoke it separately in the provider’s account settings.
 
 ## Legacy GitHub sign-in and shared sync
 
@@ -31,3 +31,9 @@ Use the legacy sync controls after a change on another device. Changes on this d
 Use the same GitHub identity on each device. When two devices edit the same record offline, the server version wins a conflict. This applies to a whole playlist. A playlist may contain at most 256 tracks and 16 KiB of encoded metadata. From Preview 7, larger playlists stay local and the app reports a partial backup. Other eligible records still sync. An existing cloud copy of an oversized playlist may be out of date. The desktop sync document and the logical cloud account each have a 4 MiB limit. Free service quotas can interrupt backup. Keep an independent local copy of your library.
 
 [Service code and API](../cloud/README.md) · [GitHub application settings](https://github.com/settings/applications)
+
+## Cloudflare owner checklist
+
+In Manage Account → OAuth clients, inspect the Sondle client. Confirm PKCE without a secret, authorization code and refresh grants, exact redirect `http://127.0.0.1:45831/callback`, and only `account-settings.read d1.write offline_access`. The account lookup selects a single account. D1 write supports creating and updating the backup. Offline access refreshes the connection.
+
+Add the name, logo and production client URL on an owned domain. Confirm that domain before verifying ownership, since it locks after verification. Test consent, restore, revocation and deletion with a dedicated free account. Only the owner should use Change Visibility after reviewing the scope disclosure. Public visibility is permanent. Verify an independent account before updating the pilot label. [Cloudflare instructions](https://developers.cloudflare.com/fundamentals/oauth/create-an-oauth-client/).

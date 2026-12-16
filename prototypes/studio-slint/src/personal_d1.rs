@@ -10,16 +10,22 @@ const CLIENT: Option<&str> = match option_env!("SONDLE_CLOUDFLARE_CLIENT_ID") {
     Some(v) if !v.is_empty() => Some(v),
     _ => Some("06edd3ecd1cbc964469b8a1d74bf78df"),
 };
-const SCOPES: Option<&str> = match option_env!("SONDLE_CLOUDFLARE_SCOPES") {
-    Some(v) if !v.is_empty() => Some(v),
-    _ => Some("account-settings.read d1.write offline_access"),
-};
+const SCOPES: &str = "account-settings.read d1.write offline_access";
+fn valid_grant(grant: &str) -> bool {
+    let required = ["account-settings.read", "d1.write"];
+    required
+        .iter()
+        .all(|key| grant.split_ascii_whitespace().any(|v| v == *key))
+        && grant
+            .split_ascii_whitespace()
+            .all(|v| SCOPES.split_ascii_whitespace().any(|scope| v == scope))
+}
 const REDIRECT: &str = "http://127.0.0.1:45831/callback";
 const API: &str = "https://api.cloudflare.com/client/v4/accounts";
 const NAME: &str = "sondle-personal-v1";
 const VAULT: &str = "Sondle/Personal/D1/v1";
 pub(super) fn configured() -> bool {
-    CLIENT.is_some_and(|s| !s.is_empty()) && SCOPES.is_some_and(|s| !s.is_empty())
+    CLIENT.is_some_and(|s| !s.is_empty())
 }
 pub(super) fn disconnect() {
     accounts::forget(VAULT)
@@ -86,7 +92,7 @@ impl Database {
                 ("client_id", client),
                 ("redirect_uri", REDIRECT),
                 ("response_type", "code"),
-                ("scope", SCOPES.unwrap_or_default()),
+                ("scope", SCOPES),
                 ("state", &state),
                 ("code_challenge_method", "S256"),
                 ("code_challenge", &challenge),
@@ -111,8 +117,12 @@ impl Database {
             http.post("https://dash.cloudflare.com/oauth2/token")
                 .form(&fields),
         )?;
+        if response["scope"].as_str().is_some_and(|v| !valid_grant(v)) {
+            return Err("Unexpected Cloudflare permissions. Revoke access and reconnect.");
+        }
         let token = response["access_token"]
             .as_str()
+            .filter(|v| !v.trim().is_empty() && v.len() <= 8192)
             .ok_or("Reconnect Cloudflare.")?
             .to_owned();
         let refresh = response["refresh_token"]
@@ -222,4 +232,11 @@ impl Database {
         disconnect();
         Ok(())
     }
+}
+
+#[test]
+fn scopes_are_limited_to_backup() {
+    assert!(valid_grant("d1.write offline_access account-settings.read"));
+    assert!(!valid_grant("d1.write"));
+    assert!(!valid_grant("d1.write account-settings.read workers.write"));
 }

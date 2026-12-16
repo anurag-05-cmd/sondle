@@ -250,6 +250,16 @@ fn run() -> Result<()> {
                 };
                 println!("{}", catalog::encode_suggestions(result));
             }
+            Some(kind @ ("radio" | "discover")) => {
+                let result = if fixture {
+                    catalog::fixture()
+                } else if kind == "radio" {
+                    catalog::radio(value)
+                } else {
+                    catalog::search(value)
+                };
+                println!("{}", catalog::encode_collection_tracks(result));
+            }
             Some("song-search") => {
                 let result = if fixture {
                     catalog::fixture()

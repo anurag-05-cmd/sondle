@@ -757,6 +757,32 @@ pub fn search_artists(_query: &str) -> Result<Vec<CollectionRef>> {
     Err(ProviderError::UnsupportedCatalogVersion)
 }
 
+/// One anonymous radio page. Never paginate or request playback here.
+#[cfg(feature = "catalog")]
+pub fn radio(id: &str) -> Result<Vec<Song>> {
+    if !valid_id(id) {
+        return Err(ProviderError::InvalidInput);
+    }
+    collection_runtime()?.block_on(async {
+        let client = collection_client()?;
+        let page = tokio::time::timeout(
+            std::time::Duration::from_secs(6),
+            client.query().unauthenticated().music_radio_track(id),
+        )
+        .await
+        .map_err(|_| ProviderError::ResolverTimeout)?
+        .map_err(catalog_error)?;
+        Ok(project_bounded(
+            page.items.into_iter().filter(|t| t.id != id),
+            24,
+        ))
+    })
+}
+#[cfg(not(feature = "catalog"))]
+pub fn radio(_id: &str) -> Result<Vec<Song>> {
+    Err(ProviderError::InvalidInput)
+}
+
 #[cfg(feature = "catalog")]
 pub fn song_album(id: &str) -> Result<Vec<CollectionRef>> {
     if !valid_id(id) {

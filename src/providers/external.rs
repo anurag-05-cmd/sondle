@@ -185,8 +185,8 @@ pub fn search_music(query: &str, fixture: bool) -> Result<super::catalog::Catalo
 }
 
 pub fn collection_request(mode: &str, value: &str, fixture: bool) -> Result<Vec<u8>> {
-    let background = mode == "discover";
-    let mode = if background { "song-search" } else { mode };
+    let mode = if mode == "station" { "radio" } else { mode };
+    let background = matches!(mode, "discover" | "radio");
     if !matches!(
         mode,
         "albums"
@@ -196,6 +196,8 @@ pub fn collection_request(mode: &str, value: &str, fixture: bool) -> Result<Vec<
             | "playlist-tracks"
             | "artist-tracks"
             | "song-search"
+            | "radio"
+            | "discover"
             | "song-album"
             | "suggestions"
     ) || !super::catalog::valid_query(value)
@@ -221,9 +223,13 @@ pub fn collection_request(mode: &str, value: &str, fixture: bool) -> Result<Vec<
         LIMIT
     };
     if background {
-        return Ok(
-            execute_bounded(command, Duration::from_secs(8), &DISCOVERY_FLIGHT, limit)?.stdout,
-        );
+        return Ok(execute_bounded(
+            command,
+            Duration::from_secs(8),
+            &DISCOVERY_FLIGHT,
+            96 * 1024,
+        )?
+        .stdout);
     }
     if mode == "suggestions" {
         return Ok(

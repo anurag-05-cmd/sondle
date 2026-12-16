@@ -6,7 +6,9 @@ Sondle is a native Windows music player. You may search, play accessible recordi
 
 The optional library reader requests youtube.readonly. It needs to list accessible playlists and liked videos and read the recordings you choose. Basic identity scopes cannot provide that information. Sondle does not request permission to create, modify or delete YouTube playlists. The browser returns an authorization result to an IPv4 loopback listener. Sondle checks state and uses PKCE. The Windows credential vault protects saved refresh tokens. Tokens are excluded from library exports, backups and the audio resolver.
 
-Imported playlist entries can include identifiers, names, durations and cover references. Catalogue searches send requested metadata to the relevant music service. Opening a third-party transfer site is optional. Its sign-in and data practices are separate. Review permissions with that provider and revoke them there as needed. Sondle stores a pending playlist name and submitted destination IDs locally until save or discard.
+Connected results are transient. After confirmation Sondle checks selected video IDs against the public catalogue. Saved matches use catalogue metadata. Matching sends queries and identifiers to YouTube. Home can send a few seed recordings or artist names to YouTube for related results. No account is required. No listening log is sent as a batch. See [Google privacy](https://policies.google.com/privacy), [YouTube terms](https://www.youtube.com/t/terms) and [Google connections](https://myaccount.google.com/connections).
+
+Sondle uses YouTube API Services when the optional library connection is enabled. Use and transfer of Google API information must comply with the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy), including Limited Use. Public builds currently withhold Google sign-in pending policy review.
 
 ## Retention and controls
 

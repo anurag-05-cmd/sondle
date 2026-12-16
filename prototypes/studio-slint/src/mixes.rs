@@ -18,7 +18,9 @@ pub(super) struct Taste {
     pub hits: Vec<Item>,
     pub album_due: Option<std::time::Instant>,
     album_checked: Option<std::time::Instant>,
-    playlist_seed: Option<String>,
+    pending: std::collections::VecDeque<(String, String)>,
+    pub rotation: u64,
+    pub sources: HashMap<String, (String, u8)>,
     pub fresh: Vec<super::Record>,
     current: Option<String>,
     last: u64,
@@ -112,18 +114,18 @@ impl State {
         }
         self.taste.hits.truncate(40);
     }
-    // Rotate up to two independent seeds per refresh. Leaving Home drops the second.
+    // One page per seed, at most four serial workers. Leaving Home drops pending seeds.
     pub(super) fn poll_albums(&mut self, ui: &super::Studio) {
         use super::{Duration, Instant, PlaybackPhase};
         let Some(due) = self.taste.album_due else {
             return;
         };
         if self.fixture || ui.get_page() != 0 {
-            self.taste.playlist_seed = None;
+            self.taste.pending.clear();
             self.taste.album_due = None;
             return;
         }
-        if self.taste.playlist_seed.is_none()
+        if self.taste.pending.is_empty()
             && self
                 .taste
                 .album_checked
@@ -145,69 +147,90 @@ impl State {
             return;
         }
         self.taste.album_due = None;
-        if let Some(artist) = self.taste.playlist_seed.take() {
-            self.request_remote("discover", &artist);
-            return;
+        if self.taste.pending.is_empty() {
+            self.taste.album_checked = Some(Instant::now());
+            self.taste.pending = seeds(self, day());
         }
-        self.taste.album_checked = Some(Instant::now());
-        let mut artists = Vec::<(&str, u32)>::new();
-        for i in self
-            .list
-            .history
-            .iter()
-            .take(12)
-            .chain(self.likes.iter().take(12))
-            .chain(self.playlists.iter().rev().flat_map(|p| &p.items).take(24))
-        {
-            let Entry::External(id) = &i.entry else {
-                continue;
-            };
-            if !self.taste.allows(i) || self.taste.stats.get(id).is_some_and(|s| s[2] > s[1]) {
-                continue;
+        if let Some((mode, value)) = self.taste.pending.pop_front() {
+            if !self.taste.pending.is_empty() {
+                self.taste.album_due = Some(Instant::now() + Duration::from_millis(1400));
             }
-            if !self.likes.iter().take(512).any(|l| l.entry == i.entry)
-                && self.taste.stats.get(id).is_none_or(|r| r[0] == 0)
-                && !self
-                    .playlists
-                    .iter()
-                    .rev()
-                    .flat_map(|p| &p.items)
-                    .take(24)
-                    .any(|t| t.entry == i.entry)
-            {
-                continue;
-            }
-            let name = i.subtitle.split(", ").next().unwrap_or_default().trim();
-            if catalog::valid_query(name) && !name.contains("://") {
-                let completed = self.taste.stats.get(id).map_or(0, |s| s[1].min(4) as u32);
-                let liked = self.likes.iter().take(512).any(|v| v.entry == i.entry);
-                let score = 1 + completed * 2 + u32::from(liked) * 3;
-                if let Some((_, total)) = artists
-                    .iter_mut()
-                    .find(|(artist, _)| artist.eq_ignore_ascii_case(name))
-                {
-                    *total += score
-                } else {
-                    artists.push((name, score))
-                }
-            }
-        }
-        if !artists.is_empty() {
-            artists.sort_by_key(|(_, score)| std::cmp::Reverse(*score));
-            let artist = artists[day() as usize % artists.len().min(3)].0.to_owned();
-            let mut seeds = artists
-                .iter()
-                .take(5)
-                .cycle()
-                .skip(day() as usize % artists.len().min(3) + 1);
-            self.taste.playlist_seed = seeds
-                .next()
-                .filter(|(name, _)| *name != artist)
-                .map(|(name, _)| (*name).to_owned());
-            self.taste.album_due = Some(Instant::now() + Duration::from_millis(1200));
-            self.request_remote("discover", &artist);
+            self.request_remote(&mode, &value);
         }
     }
+
+    pub(super) fn refresh_mixes(&mut self) {
+        self.taste.rotation = self.taste.rotation.wrapping_add(1);
+        if self
+            .taste
+            .album_checked
+            .is_none_or(|t| t.elapsed().as_secs() >= 60)
+        {
+            self.taste.pending.clear();
+            self.taste.album_checked = None;
+            self.taste.album_due = Some(std::time::Instant::now());
+        }
+    }
+}
+
+fn seeds(s: &State, today: u64) -> std::collections::VecDeque<(String, String)> {
+    let mut pool = Vec::new();
+    let liked: HashSet<_> = s.likes.iter().take(256).map(|t| &t.entry).collect();
+    let songs = s
+        .playlists
+        .iter()
+        .rev()
+        .take(8)
+        .flat_map(|p| p.items.iter().take(16));
+    for (i, saved) in s
+        .list
+        .history
+        .iter()
+        .take(32)
+        .map(|i| (i, false))
+        .chain(s.likes.iter().take(64).chain(songs).map(|i| (i, true)))
+    {
+        let Entry::External(id) = &i.entry else {
+            continue;
+        };
+        let [plays, ends, skips, last] = s.taste.stats.get(id).copied().unwrap_or_default();
+        let name = ranking::primary(&i.subtitle);
+        if !catalog::valid_id(id)
+            || !s.taste.allows(i)
+            || skips > ends
+            || (!saved && plays == 0)
+            || !catalog::valid_query(name)
+            || name.contains("://")
+        {
+            continue;
+        }
+        let weight = 1
+            + u64::from(liked.contains(&i.entry)) * 4
+            + (plays.min(5) + ends.min(5) * 3) / (1 + today.saturating_sub(last) / 30);
+        pool.push((weight, name, id));
+    }
+    pool.sort_by_key(|r| std::cmp::Reverse(r.0));
+    let mut seen = HashSet::new();
+    pool.retain(|r| seen.insert(r.1.to_lowercase()));
+    let mut q = std::collections::VecDeque::new();
+    if !pool.is_empty() {
+        pool.truncate(8);
+        let offset = today.wrapping_add(s.taste.rotation) as usize % pool.len();
+        pool.rotate_left(offset);
+        for (_, _, id) in pool.iter().take(3) {
+            q.push_back(("radio".into(), (*id).clone()));
+        }
+        if pool.len() < 3 || s.taste.fresh.len() < 24 {
+            q.push_back(("discover".into(), pool[0].1.to_owned()));
+        }
+    } else if let Some(artist) = s
+        .saved_collections
+        .iter()
+        .find(|c| c.is_artist() && catalog::valid_query(&c.title))
+    {
+        q.push_back(("discover".into(), artist.title.clone()));
+    }
+    q
 }
 
 pub(super) fn shelf(s: &State) -> Vec<Group> {
@@ -306,6 +329,18 @@ pub(super) fn shelf(s: &State) -> Vec<Group> {
                     today.saturating_sub(stats[3])
                 },
                 hidden: !s.taste.allows(i),
+                related: match &i.entry {
+                    Entry::External(id) => s
+                        .taste
+                        .sources
+                        .get(id)
+                        .filter(|(seed, _)| {
+                            !s.taste.hidden.contains(seed)
+                                && s.taste.stats.get(seed).is_none_or(|v| v[2] <= v[1])
+                        })
+                        .map_or(0, |(_, score)| *score),
+                    _ => 0,
+                },
             }
         })
         .collect();
@@ -317,28 +352,126 @@ pub(super) fn shelf(s: &State) -> Vec<Group> {
         .or_else(|| s.playlists.last()?.items.first())
         .map_or("", |i| ranking::primary(&i.subtitle));
     let mut groups = Vec::new();
-    let mut emitted = Vec::new();
+    let mut emitted: Vec<Vec<usize>> = Vec::new();
+    let mut used = HashSet::new();
+    let round = today.wrapping_add(s.taste.rotation.wrapping_mul(7));
     for (lens, name, subtitle) in [
-        (Lens::Daily, "Daylight", "Your daily selection"),
-        (Lens::Unheard, "Side streets", "New to you this week"),
+        (
+            Lens::Unheard,
+            "New to you",
+            "Unplayed tracks from your taste",
+        ),
+        (Lens::Daily, "Daylight", "Likes, listens and related songs"),
         (Lens::Returns, "Heavy rotation", "Recent repeat plays"),
         (Lens::Archive, "Time capsule", "Away for a month"),
         (Lens::Deep, "Deep cuts", "Less-played artist picks"),
         (Lens::Radio, "Artist radio", seed),
     ] {
-        let picks = ranking::rank(&signals, lens, seed, today);
+        let mut picks = ranking::rank(&signals, lens, seed, round);
+        picks.sort_by_key(|&i| used.contains(&signals[i].family));
+        if picks.len() > 10 {
+            picks.truncate(10);
+        }
+        if !ranking::distinct_mix(&emitted, &picks, &signals) {
+            picks.retain(|&i| !used.contains(&signals[i].family));
+        }
+
         if picks.len() < 2 || !ranking::distinct_mix(&emitted, &picks, &signals) {
             continue;
         }
         let tracks = picks.iter().map(|&i| items[i].clone()).collect();
+        used.extend(picks.iter().map(|&i| signals[i].family.clone()));
+        let subtitle = if matches!(lens, Lens::Unheard) {
+            picks
+                .iter()
+                .find_map(|&i| {
+                    let Entry::External(id) = &items[i].entry else {
+                        return None;
+                    };
+                    let (key, _) = s.taste.sources.get(id)?;
+                    items
+                        .iter()
+                        .find(|t| matches!(&t.entry,Entry::External(v) if v==key))
+                        .map(|t| format!("From {} radio", ranking::primary(&t.subtitle)))
+                })
+                .unwrap_or_else(|| subtitle.to_owned())
+        } else {
+            subtitle.to_owned()
+        };
         emitted.push(picks);
         groups.push(Group {
             name: name.into(),
-            subtitle: subtitle.into(),
+            subtitle,
             items: tracks,
             saved: None,
             remote: None,
         });
     }
     groups
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn track(n: u32, artist: u32) -> Item {
+        Item {
+            title: format!("Song {n}"),
+            subtitle: format!("Artist {artist}"),
+            entry: Entry::External(format!("{n:011}")),
+            duration_ms: Some(180000),
+            artwork: None,
+        }
+    }
+    #[test]
+    fn sparse_and_established_profiles() {
+        for count in [1, 35] {
+            let mut s = State::new(Vec::new(), true);
+            for i in 0..count {
+                s.likes.push(track(i, i % 7));
+                s.taste.stats.insert(format!("{i:011}"), [3, 2, 0, day()]);
+            }
+            let plan = seeds(&s, day());
+            assert_eq!(plan.len(), if count == 1 { 2 } else { 4 });
+            for i in 100..144 {
+                s.taste
+                    .sources
+                    .insert(format!("{i:011}"), (format!("{:011}", i % count), 12));
+                s.taste.fresh.push(super::super::Record {
+                    item: track(i, i % 22 + 10),
+                    album: String::new(),
+                });
+            }
+            s.taste.hidden.insert(format!("{:011}", 100));
+            s.taste
+                .stats
+                .insert(format!("{:011}", 101), [0, 0, 3, day()]);
+            let groups = shelf(&s);
+            assert!(groups.len() >= 2);
+            assert_eq!(groups[0].items.len(), 10);
+            assert!(
+                groups[0]
+                    .items
+                    .iter()
+                    .all(|t| !s.likes.iter().any(|l| same(t, l)))
+            );
+            for (n, g) in groups.iter().enumerate() {
+                assert!(
+                    !g.items
+                        .iter()
+                        .any(|t| same(t, &track(100, 0)) || same(t, &track(101, 0)))
+                );
+                for prev in &groups[..n] {
+                    let shared = g
+                        .items
+                        .iter()
+                        .filter(|i| prev.items.iter().any(|t| same(i, t)))
+                        .count();
+                    assert!(shared * 2 <= g.items.len().min(prev.items.len()));
+                }
+            }
+        }
+    }
+    fn same(a: &Item, b: &Item) -> bool {
+        a.entry == b.entry
+    }
 }

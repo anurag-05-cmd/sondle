@@ -45,6 +45,9 @@ pub fn family(artist: &str, title: &str) -> (String, &'static str) {
             "loop",
             "remix",
             "live",
+            "remastered",
+            "remaster",
+            "official music video",
             "official video",
             "official audio",
             "lyrics",
@@ -124,6 +127,7 @@ pub struct Signal<'a> {
     pub skips: u64,
     pub age_days: u64,
     pub hidden: bool,
+    pub related: u8,
 }
 
 #[derive(Clone, Copy)]
@@ -233,7 +237,7 @@ pub fn rank(rows: &[Signal<'_>], lens: Lens, seed: &str, day: u64) -> Vec<usize>
     let mut blocked = HashSet::new();
     for s in rows {
         if !s.family.is_empty() {
-            if s.hidden {
+            if s.hidden || s.skips > s.finishes.saturating_add(1) {
                 blocked.insert(&s.family);
             }
             if s.recent.is_some() || s.plays > 0 || s.finishes > 0 || s.liked || s.playlist {
@@ -275,6 +279,9 @@ pub fn rank(rows: &[Signal<'_>], lens: Lens, seed: &str, day: u64) -> Vec<usize>
             .unwrap_or(0)
             .clamp(-20, 48);
         let mut score = scores[i] + artist / 2 + album / 3 + affinities[i];
+        if s.skips == 0 && artist >= 0 {
+            score += i32::from(s.related);
+        }
         if !s.style.is_empty()
             && !s.liked
             && s.finishes == 0
@@ -300,7 +307,11 @@ pub fn rank(rows: &[Signal<'_>], lens: Lens, seed: &str, day: u64) -> Vec<usize>
                     && s.recent.is_none()
                     && !s.liked
                     && !s.playlist
-                    && score > 0 => {}
+                    && score > 0
+                    && s.skips == 0 =>
+            {
+                score += i32::from(artist == 0) * 18;
+            }
             Lens::Returns if s.plays >= 2 && s.age_days <= 30 => {
                 score += s.finishes.min(20) as i32 * 4;
             }
@@ -313,7 +324,8 @@ pub fn rank(rows: &[Signal<'_>], lens: Lens, seed: &str, day: u64) -> Vec<usize>
             }
             Lens::Radio
                 if !seed.is_empty()
-                    && (s.artist == seed || (score > 0 && s.topics & seed_topics != 0)) =>
+                    && (s.artist == seed
+                        || (score > 0 && (s.topics & seed_topics != 0 || s.related > 0))) =>
             {
                 score += i32::from(s.artist == seed) * 12;
             }
@@ -324,7 +336,7 @@ pub fn rank(rows: &[Signal<'_>], lens: Lens, seed: &str, day: u64) -> Vec<usize>
         } else {
             day
         };
-        let shift = ((period.wrapping_mul(7) + i as u64) % rows.len() as u64) as usize;
+        let shift = (i as u64 ^ period.wrapping_mul(0x9e3779b9)).wrapping_mul(0x517cc1b727220a95);
         pool.push((score, shift, i));
     }
     pool.sort_unstable_by(|a, b| b.cmp(a));

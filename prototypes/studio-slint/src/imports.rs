@@ -2,9 +2,6 @@ use super::{
     Duration, Entry, Instant, Item, MAX_PLAYLIST_TRACKS, MAX_PLAYLISTS, PlaybackPhase, SavedList,
     Song, State, Studio, catalog, lyrics, mpsc,
 };
-mod migration {
-    include!("migration.rs");
-}
 mod copied {
     include!("copied.rs");
 }
@@ -16,7 +13,7 @@ pub(super) use providers::{random, wait};
 use serde::Deserialize;
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    atomic::{AtomicBool, Ordering},
 };
 use std::{collections::HashMap, io::Read, path::Path};
 use veloce::providers::external;
@@ -110,14 +107,14 @@ fn parse(text: &str, file_name: &str) -> Outcome<Vec<Source>> {
             return Err("Export contains too many entries. Split it by playlist.");
         }
         serde_json::from_str::<Export>(text)
-            .map_err(|_| "Choose Playlist1.json from your Spotify account data.")?
+            .map_err(|_| "Choose a playlist JSON file.")?
             .playlists
     } else if text
         .lines()
         .next()
         .is_some_and(|h| h.contains("Track Name") && h.contains("Artist Name(s)"))
     {
-        vec![files::exportify(text, file_name)?]
+        vec![files::playlist_csv(text, file_name)?]
     } else {
         let mut lines = text.lines().filter(|line| !line.trim().is_empty());
         let first = |line: &str| {
@@ -187,10 +184,7 @@ fn read(path: &Path) -> Outcome<Vec<Source>> {
         if ext != "txt" {
             return Ok(vec![files::m3u(text, name)?]);
         }
-        return match copied::parse(text, name)? {
-            copied::Selection::Songs(list) => Ok(vec![list]),
-            _ => Err("Paste Spotify track links in the link field instead."),
-        };
+        return copied::parse(text, name).map(|list| vec![list]);
     }
     parse(
         &input,
@@ -288,8 +282,6 @@ fn lookup(row: &Row) -> Outcome<Option<Item>> {
 }
 
 enum Loaded {
-    Preview(String, providers::SpotifyLink),
-    Copied(Vec<Row>),
     Choices(Vec<Choice>),
     Lists(Vec<Source>),
     Public(catalog::CatalogReport),
@@ -301,10 +293,6 @@ enum Loaded {
 pub(super) struct Import {
     cancelled: Arc<AtomicBool>,
     choices: Vec<Choice>,
-    preview: Option<providers::SpotifyLink>,
-    migrating: bool,
-    copied_ids: Arc<[String]>,
-    reading: Option<Arc<AtomicUsize>>,
     lists: Vec<Source>,
     index: usize,
     position: usize,
@@ -324,37 +312,23 @@ impl Drop for Import {
 }
 impl Import {
     fn links(w: &Studio) {
-        w.set_spotify_connected(Provider::Spotify.connected());
         w.set_youtube_connected(Provider::YouTube.connected());
-        w.set_spotify_configured(Provider::Spotify.configured());
         w.set_youtube_configured(Provider::YouTube.configured());
     }
     fn provider(&mut self, w: &Studio, p: Provider, selection: Option<Selection>) {
         if !p.configured() {
-            w.set_transfer_message(if p==Provider::Spotify{
-                "Spotify sign-in is unavailable in this build. Public YouTube links and file imports still work."
-            }else{"YouTube sign-in is unavailable in this build. Paste a public playlist link instead."}.into());
+            w.set_transfer_message(
+                "YouTube sign-in unavailable. Paste a public playlist link.".into(),
+            );
             return;
         }
-        let library = p == Provider::Spotify
-            && matches!(
-                selection,
-                Some(
-                    Selection::Likes
-                        | Selection::Albums
-                        | Selection::Track(_)
-                        | Selection::Album(..)
-                )
-            );
         w.set_transfer_step(2);
         w.set_transfer_message(
-            if library {
-                "Reading your saved music. If asked, grant read-only library access in your browser."
-            } else if p.connected() {
+if p.connected(){
                 "Reading your selection…"
-            } else if p==Provider::YouTube {
+}else{
                 "Google may restrict this unverified app to testers. If blocked, close this dialog and paste an unlisted or public playlist link."
-            }else{"Finish connecting in your browser. This window will update automatically."}
+}
             .into(),
         );
         let stop = self.cancelled.clone();
@@ -366,9 +340,6 @@ impl Import {
         w.set_transfer_multiple(self.choices.len() > 1);
         w.set_browsing(true);
         w.set_transfer_help(match (&choice.provider,&choice.selection) {
-            (Provider::Spotify,Selection::Likes|Selection::Albums)=>"Spotify may request read-only access to saved music. Only the items you select will be matched.",
-            (Provider::Spotify,Selection::Track(_)|Selection::Album(..))=>"Only your saved music can be transferred.",
-            (Provider::Spotify,_)=>"You can transfer your own Spotify playlists. Only metadata is copied.",
             (Provider::YouTube,Selection::Likes)=>"Includes liked videos from your YouTube account, not just songs. Only public recordings can be matched.",
             (Provider::YouTube,_)=>"Only public recordings can be matched. Private and deleted videos are skipped.",
         }.into());
@@ -394,15 +365,6 @@ impl Import {
             let _ = tx.send(f());
         });
     }
-    fn read_copied(&mut self, w: &Studio) {
-        let progress = Arc::new(AtomicUsize::new(0));
-        self.reading = Some(progress.clone());
-        let stop = self.cancelled.clone();
-        let ids = self.copied_ids.clone();
-        w.set_transfer_step(2);
-        self.launch(move || providers::batch(&ids, &stop, &progress).map(Loaded::Copied));
-    }
-
     fn describe(&self, w: &Studio) {
         let p = &self.lists[self.index];
         w.set_transfer_message(
@@ -416,12 +378,9 @@ impl Import {
             .into(),
         );
         w.set_transfer_multiple(self.lists.len() > 1);
-        w.set_transfer_help(if self.copied_ids.is_empty() {
+        w.set_transfer_help(
             "Matching sends track titles and artists or video IDs to YouTube. Review the count before saving.".into()
-        } else {
-            let n = p.items.iter().filter(|r| r.track.is_some()).count();
-            format!("MusicBrainz identified {n} of {} pasted tracks. Check the count against your playlist. Matching uses YouTube.",p.items.len()).into()
-        });
+);
         w.set_transfer_step(1);
     }
     fn preview_item(&self, w: &Studio) {
@@ -457,7 +416,6 @@ impl Import {
         self.preview_item(w);
         if !retry && self.items.is_empty() {
             *self = Self::default();
-            w.set_spotify_preview(false);
             w.set_browsing(false);
             w.set_transfer_step(0);
         } else {
@@ -482,11 +440,6 @@ impl Import {
             || {
                 row.video
                     .clone()
-                    .or_else(|| {
-                        self.copied_ids
-                            .get(self.position)
-                            .map(|id| format!("spotify:track:{id}"))
-                    })
                     .unwrap_or_else(|| "Unavailable entry".into())
             },
             |t| {
@@ -575,10 +528,6 @@ impl Import {
 impl State {
     pub(super) fn transfer(&mut self, w: &Studio, action: i32) {
         let fixture = self.fixture;
-        let draft = self
-            .library_path
-            .as_ref()
-            .map(|p| p.with_file_name("transfer.json"));
         let job = &mut self.import;
         if job.pending.is_some() && action != 0 && action != 12 {
             return;
@@ -587,7 +536,6 @@ impl State {
             0 => {
                 Import::links(w);
                 w.set_browsing(false);
-                w.set_spotify_preview(false);
                 w.set_can_finish_transfer(false);
                 *job = Import::default();
                 w.set_transfer_message("".into());
@@ -595,25 +543,13 @@ impl State {
                 w.set_transfer_step(0);
                 w.set_playlist_form(3);
                 w.set_transfer_cover(Default::default());
-                if let Some((name, links)) = draft.as_deref().and_then(migration::restore) {
-                    job.migrating = true;
-                    w.set_playlist_name(name.into());
-                    w.set_transfer_link(links.into());
-                    w.set_transfer_step(6);
-                    w.set_transfer_message(migration::GUIDE.into());
-                }
             }
-            1 | 4 | 6 | 7 | 13 | 15 | 20 | 22 | 23 | 24 if self.downloads.offline => {
+            1 | 4 | 7 | 13 | 15 | 20 if self.downloads.offline => {
                 w.set_transfer_message("Turn off Offline Mode to connect or match tracks.".into());
             }
             13 | 14 if w.get_transfer_step() == 3 && w.get_transfer_retry() => {
                 job.position = 0;
-                if action == 13
-                    && !job.copied_ids.is_empty()
-                    && job.lists[0].items.iter().any(|r| r.track.is_none())
-                {
-                    job.read_copied(w);
-                } else if action == 13 {
+                if action == 13 {
                     w.set_transfer_step(2);
                     job.progress(w);
                 } else {
@@ -658,20 +594,12 @@ impl State {
                     ),
                 );
             }
-            6 | 7 if !fixture => {
-                let p = if action == 6 {
-                    Provider::Spotify
-                } else {
-                    Provider::YouTube
-                };
+            7 if !fixture => {
+                let p = Provider::YouTube;
                 job.provider(w, p, None);
             }
-            8 | 9 if !fixture => {
-                let p = if action == 8 {
-                    Provider::Spotify
-                } else {
-                    Provider::YouTube
-                };
+            9 if !fixture => {
+                let p = Provider::YouTube;
                 p.disconnect();
                 Import::links(w);
                 w.set_transfer_message(
@@ -683,94 +611,17 @@ impl State {
                     .into(),
                 );
             }
-            22 | 23 if w.get_transfer_step() == 6 && !fixture => {
-                let url = if action == 22 {
-                    "https://www.tunemymusic.com/transfer/spotify-to-youtube-music"
-                } else {
-                    "https://soundiiz.com/tutorial/spotify-to-youtube-music"
-                };
-                if !super::accounts::browser(url) {
-                    w.set_transfer_message(
-                        "Cannot open the transfer service. Check your default browser.".into(),
-                    );
-                }
-            }
-            24 if w.get_transfer_step() == 6 => {
-                let ids = match migration::parts(&w.get_transfer_link()) {
-                    Ok(ids) => ids,
-                    Err(e) => {
-                        w.set_transfer_message(e.into());
-                        return;
-                    }
-                };
-                let saved = migration::save(draft.as_deref(), &w.get_playlist_name(), &ids);
-                w.set_transfer_step(2);
-                w.set_transfer_message(
-                    if saved {
-                        "Reading playlist parts in order…"
-                    } else {
-                        "Reading playlists. Could not save the draft for restart."
-                    }
-                    .into(),
-                );
-                let stop = job.cancelled.clone();
-                job.launch(move || migration::read(ids, &stop, fixture).map(Loaded::Public));
-            }
-            25 if w.get_transfer_step() == 6 => {
-                if let Some(p) = draft.as_ref()
-                    && p.exists()
-                    && std::fs::remove_file(p).is_err()
-                {
-                    w.set_transfer_message("Could not clear this transfer. Check storage.".into());
-                    return;
-                }
-                *job = Import::default();
-                w.set_transfer_step(0);
-                w.set_spotify_preview(false);
-                w.set_transfer_link("".into());
-                w.set_transfer_message("".into());
-            }
-            26 if w.get_transfer_step() == 6 => {
-                w.set_transfer_step(5);
-                w.set_transfer_link("".into());
-                w.set_transfer_message(
-                    "Paste Spotify track links or one Artist - Title per line.".into(),
-                );
-            }
             21 if w.get_transfer_step() == 0 => {
                 w.set_playlist_name("Imported playlist".into());
                 w.set_transfer_step(5);
                 w.set_transfer_link("".into());
-                w.set_transfer_message("Paste Spotify track links or one Artist - Title per line. MusicBrainz checks track links.".into());
+                w.set_transfer_message("Paste one Artist - Title per line.".into());
             }
-            20 | 1
-                if w.get_transfer_step() == 5
-                    || (action == 1
-                        && w.get_transfer_step() == 0
-                        && w.get_transfer_link().split_whitespace().nth(1).is_some()
-                        && w.get_transfer_link()
-                            .split_whitespace()
-                            .next()
-                            .and_then(providers::address)
-                            .is_some()) =>
-            {
-                if w.get_transfer_step() == 0 {
-                    w.set_playlist_name("Imported playlist".into());
-                }
+            20 if w.get_transfer_step() == 5 => {
                 let name = w.get_playlist_name().to_string();
                 match copied::parse(&w.get_transfer_link(), name) {
-                    Ok(copied::Selection::Links(ids)) if !fixture => {
+                    Ok(list) => {
                         w.set_transfer_link("".into());
-                        job.copied_ids = ids.into();
-                        job.read_copied(w);
-                    }
-                    Ok(copied::Selection::Links(_)) => {
-                        w.set_transfer_message("Network disabled for fixture.".into())
-                    }
-                    Ok(copied::Selection::Songs(list)) => {
-                        w.set_transfer_link("".into());
-                        job.preview = None;
-                        w.set_spotify_preview(false);
                         job.lists = vec![list];
                         job.describe(w);
                     }
@@ -778,13 +629,6 @@ impl State {
                 }
             }
             1 => {
-                if !fixture && let Some(addr) = providers::address(w.get_transfer_link().as_str()) {
-                    w.set_transfer_step(2);
-                    w.set_transfer_message("Reading Spotify link…".into());
-                    let stop = job.cancelled.clone();
-                    job.launch(move || providers::preview(addr, &stop));
-                    return;
-                }
                 let input = w.get_transfer_link().to_string();
                 let input = input.trim();
                 let album = album_id(input);
@@ -818,22 +662,8 @@ impl State {
                     });
                 } else {
                     w.set_transfer_message(
-                        "Paste a Spotify, YouTube or YouTube Music track, album or playlist link."
-                            .into(),
+                        "Paste a YouTube or YouTube Music track, album or playlist link.".into(),
                     );
-                }
-            }
-            10 => {
-                if let Some(link) = &job.preview
-                    && !super::accounts::browser(&link.url())
-                {
-                    w.set_transfer_message("Could not open Spotify in your browser.".into());
-                }
-            }
-            4 if job.preview.is_some() => {
-                if let Some(link) = job.preview.take() {
-                    w.set_spotify_preview(false);
-                    job.provider(w, Provider::Spotify, Some(link.selection()));
                 }
             }
             2 | 3 if !job.choices.is_empty() => {
@@ -896,11 +726,6 @@ impl State {
                     w.set_transfer_message("Cannot save library. Check storage and retry.".into());
                     return;
                 }
-                if self.import.migrating
-                    && let Some(p) = draft
-                {
-                    let _ = std::fs::remove_file(p);
-                }
                 self.import = Import::default();
                 self.cloud.changed();
                 w.set_playlist_form(0);
@@ -930,7 +755,6 @@ impl State {
                 w.set_transfer_link("".into());
             }
             if job.pending.is_some()
-                || job.preview.is_some()
                 || !job.choices.is_empty()
                 || !job.lists.is_empty()
                 || !job.items.is_empty()
@@ -957,16 +781,6 @@ impl State {
             w.set_transfer_message("Import stopped in Offline Mode.".into());
             return;
         }
-        if let Some(progress) = &job.reading {
-            let done = progress.load(Ordering::Relaxed);
-            let msg = format!(
-                "Identifying songs with MusicBrainz · {done} of {}",
-                job.copied_ids.len()
-            );
-            if w.get_transfer_message().as_str() != msg {
-                w.set_transfer_message(msg.into());
-            }
-        }
         if let Some(rx) = &job.pending {
             let result = match rx.try_recv() {
                 Ok(r) => r,
@@ -974,55 +788,10 @@ impl State {
                 Err(_) => Err("Import interrupted."),
             };
             job.pending = None;
-            job.reading = None;
             if !matches!(result, Ok(Loaded::One(_))) {
                 Import::links(w);
             }
             match result {
-                Ok(Loaded::Copied(items)) => {
-                    job.preview = None;
-                    w.set_spotify_preview(false);
-                    if job.lists.is_empty() {
-                        job.lists.push(Source {
-                            name: w.get_playlist_name().to_string(),
-                            items,
-                        });
-                        job.describe(w);
-                    } else {
-                        for (prior, new) in job.lists[0].items.iter_mut().zip(items) {
-                            if prior.track.is_none() {
-                                *prior = new;
-                            }
-                        }
-                        job.progress(w);
-                    }
-                }
-                Ok(Loaded::Preview(title, link)) if link.playlist() => {
-                    job.preview = Some(link);
-                    w.set_playlist_name(clean(&title, 48).into());
-                    w.set_spotify_preview(true);
-                    w.set_transfer_link("".into());
-                    job.migrating = true;
-                    w.set_transfer_step(6);
-                    let path = self
-                        .library_path
-                        .as_ref()
-                        .map(|p| p.with_file_name("transfer.json"));
-                    let saved = migration::save(path.as_deref(), &w.get_playlist_name(), &[]);
-                    w.set_transfer_message(if saved {migration::GUIDE}else{"Draft unavailable after restart. Connect Spotify and YouTube Music in the browser, then paste unlisted or public links in order."}.into());
-                }
-                Ok(Loaded::Preview(title, link)) => {
-                    job.preview = Some(link);
-                    w.set_spotify_preview(true);
-                    w.set_transfer_multiple(false);
-                    w.set_transfer_step(1);
-                    w.set_transfer_message(title.into());
-                    w.set_transfer_help(if Provider::Spotify.configured() {
-                        "Continue with Spotify to read your own playlists or saved music. Review tracks before matching."
-                    }else{
-                        "Link preview only. Library transfers require an approved Spotify app. You can still open this link in Spotify."
-                    }.into());
-                }
                 Ok(Loaded::Choices(choices)) => {
                     job.choices = choices;
                     job.index = 0;
@@ -1043,9 +812,7 @@ impl State {
                         return;
                     }
                     let title = clean(meta["title"].as_str().unwrap_or("YouTube playlist"), 48);
-                    if !job.migrating || w.get_transfer_link().split_whitespace().count() == 1 {
-                        w.set_playlist_name(title.into());
-                    }
+                    w.set_playlist_name(title.into());
                     job.description = clean(meta["description"].as_str().unwrap_or_default(), 256);
                     job.items = report.songs.into_iter().map(item).collect();
                     if let Some(art) = meta["artwork"].as_str().and_then(catalog::artwork_url) {
@@ -1077,20 +844,6 @@ impl State {
                     w.set_transfer_message("Unavailable. Try another recording or skip.".into())
                 }
                 Ok(Loaded::One(found)) => job.accept(w, found),
-                Err(e)
-                    if job.migrating
-                        && w.get_transfer_step() == 2
-                        && job.copied_ids.is_empty()
-                        && job.lists.is_empty() =>
-                {
-                    w.set_transfer_step(6);
-                    w.set_transfer_message(e.into());
-                }
-                Err(e) if !job.copied_ids.is_empty() && job.lists.is_empty() => {
-                    job.copied_ids = Default::default();
-                    w.set_transfer_step(5);
-                    w.set_transfer_message(e.into());
-                }
                 Err(e) => {
                     let info = if job.items.is_empty() {
                         e.into()

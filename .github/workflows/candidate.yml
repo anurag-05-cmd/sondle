@@ -64,7 +64,7 @@
           "run": "python ci/check_budget.py veloce.exe --combined --import-playback | Tee-Object -FilePath budget.jsonl"
         },
         {
-          "run": "./ci/package.ps1"
+          "run": "./ci/package.ps1\nif ($LASTEXITCODE) { exit $LASTEXITCODE }\nGet-Content dist/SHA256SUMS"
         },
         {
           "run": "python -c \"import subprocess; subprocess.run(['./veloce.exe','studio-snapshots','native'],check=True,timeout=60)\"",

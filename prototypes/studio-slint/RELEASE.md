@@ -2,8 +2,7 @@
 
 ## Changelog
 
-* Move Spotify playlists through TuneMyMusic or Soundiiz in your browser. Return to Connections and imports to review one or more YouTube Music links in order. Closing the dialog keeps a local transfer draft. Use Discard transfer to start over.
-* Review Exportify CSV, extended M3U and M3U8 labels, and text song lists alongside Spotify account JSON and YouTube Takeout. Check source totals before saving. Save & play opens the playlist and starts playback.
+* Review CSV, extended M3U and M3U8 labels, text lists, playlist JSON and YouTube Takeout before saving.
 * Home separates Jump back in from discovery. Daily mixes limit repeated recording families. Side streets favors unheard songs, Deep cuts explores less played material and Heavy rotation keeps familiar tracks.
 * Right-click songs or collection covers for relevant actions. Not interested hides recommendations without deleting saved music. Right-click the saved song to restore it. Save upcoming catalogue songs as a playlist, duplicate local playlists and undo a queue clear of up to 256 tracks while the queue is empty.
 * Removed LAN listening rooms. Playback state, private backups and account connections remain available.
@@ -12,7 +11,7 @@
 
 The native InnerTube player retains the 0.1.1 stream ticket, denial handling and range reader. Home requests at most two artist searches per five-minute refresh, waits during foreground preparation and keeps at most 48 fresh candidates. Ranking uses local likes, playlist membership, completion, skips, explicit topics, time decay and version preferences. Explicit searches alone cannot create positive artist affinity.
 
-Transfer services have separate accounts, privacy terms and limits. They may miss or substitute songs. Compare the service report and destination playlist with your source. Google library sign-in may be restricted to approved testers. A public or unlisted playlist link can work without Sondle sign-in. Availability depends on the provider.
+Google library access may be limited to approved testers. Public links work independently.
 
 ## Performance and compatibility
 

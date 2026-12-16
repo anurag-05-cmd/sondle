@@ -1,6 +1,7 @@
 // Local playlist metadata only. Never open paths or fetch URLs found in exports.
 use super::{MAX_PLAYLIST_TRACKS, Outcome, Row, Source, Track, copied};
-const CSV: &str = "Invalid CSV. Use UTF-8 Exportify CSV with one record per line.";
+const CSV: &str =
+    "Invalid CSV. Use UTF-8 CSV with track and artist names with one record per line.";
 fn fields(line: &str) -> Outcome<Vec<String>> {
     if line.len() > 32768 {
         return Err(CSV);
@@ -38,7 +39,7 @@ fn fields(line: &str) -> Outcome<Vec<String>> {
     Ok(result)
 }
 
-pub(super) fn exportify(text: &str, name: &str) -> Outcome<Source> {
+pub(super) fn playlist_csv(text: &str, name: &str) -> Outcome<Source> {
     let mut lines = text.lines();
     let header = fields(lines.next().ok_or(CSV)?)?;
     let position = |key: &str| header.iter().position(|s| s == key);
@@ -110,7 +111,7 @@ mod tests {
     use super::*;
     #[test]
     fn metadata_only_and_strict_csv() {
-        let rows = exportify(
+        let rows = playlist_csv(
             "Track Name,Artist Name(s),Track Duration (ms)\n\"A, \"\"B\"\"\",Artist,40000\n,,",
             "List",
         )
