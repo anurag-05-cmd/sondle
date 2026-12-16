@@ -47,7 +47,7 @@ component SongRow inherits Rectangle {
     callback select();
     callback mark(bool,bool);
     in property <bool> marked;
-    Tooltip { text: root.song.title + "  ·  " + root.song.artist; }
+    Tooltip { text: @markdown("\{root.song.title}  ·  \{root.song.artist}"); }
     property <bool> range-mark;
     property <bool> toggle-mark;
     callback queue-action();
@@ -100,7 +100,7 @@ component Tile inherits Rectangle {
     in property <bool> has-photo;
     callback clicked();
     in property <string> spine: "COLLECTION";
-    Tooltip { text: root.title + "  ·  " + root.subtitle; }
+    Tooltip { text: @markdown("\{root.title}  ·  \{root.subtitle}"); }
     in property <bool> as-list;
     property <length> edge: root.as-list ? self.height - 10px * Theme.ui-scale : self.width;
     property <length> inset: root.as-list ? edge + 14px * Theme.ui-scale : 0px;
@@ -170,8 +170,16 @@ component Kicker inherits Label {
 export component Studio inherits Window {
     title: root.live ? "Sondle" : "Sondle preview";
     icon: @image-url("assets/sondle.svg");
-    preferred-width: (1240px * Theme.ui-scale); preferred-height: (root.live ? 700px : 780px) * Theme.ui-scale;
-    min-width: root.mini ? 350px : (740px * Theme.ui-scale); min-height: root.mini ? 110px : (530px * Theme.ui-scale);
+    preferred-width: 1240px * root.ui-zoom / 100; preferred-height: (root.live ? 700px : 780px) * root.ui-zoom / 100;
+    min-width: root.mini ? 350px : 740px; min-height: root.mini ? 110px : 530px;
+    // Keep settings reachable on shorter monitors, even with a saved 150% preference.
+    function fit-desktop() {
+        if !root.mini && root.width >= 740px && root.height >= 530px {
+            Theme.fit-scale = min(1.5, min(root.width / 740px, root.height / 530px));
+        }
+    }
+    changed width => { root.fit-desktop(); }
+    changed height => { root.fit-desktop(); }
     background: Theme.bg; default-font-family: Theme.family; default-font-size: (14px * Theme.ui-scale);
     in-out property <int> page: 0;
     in-out property <int> theme-mode <=> Theme.mode;

@@ -19,7 +19,8 @@ export global Theme {
     in-out property <int> lyric-size: 1;
     in-out property <color> artwork: #ff782f;
     out property <bool> light: mode == 1 || (mode == 2 && Palette.color-scheme == ColorScheme.light);
-    out property <float> ui-scale: ui-zoom / 100.0;
+    in-out property <float> fit-scale: 1.5;
+    out property <float> ui-scale: min(fit-scale, ui-zoom / 100.0);
     out property <duration> fast: motion && system-motion ? 100ms : 0ms;
     out property <duration> glide: motion && system-motion ? 180ms : 0ms;
     out property <length> pitch: (density == 0 ? 56px : density == 2 ? 74px : 65px) * ui-scale;

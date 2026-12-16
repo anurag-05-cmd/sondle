@@ -33,7 +33,11 @@ cargo build --target x86_64-pc-windows-msvc --release --locked --manifest-path p
 
 The production player shares the engine in `src`. The root Cargo package also contains a legacy GUI test target. [Windows verification](docs/WINDOWS.md) covers profiling, packaging and CI. See the [0.1.3 changelog](docs/releases/v0.1.3.md), [measured Windows results](docs/VALIDATION-0.1.3.md), [upgrade guide](docs/UPGRADES.md), [architecture history](docs/INNERTUBE-PERFORMANCE.md) and [license](LICENSE).
 
-## Preview 8 screenshots
+## Desktop appearance in 0.2.0
+
+Use **Settings → Appearance** to customise the colours, motion, density, font and scale. The mini player shares your playback session. Press Escape to restore the full window. See the [desktop guide](prototypes/studio-slint/SIDECAR.md) and [0.2.0 changes](docs/releases/v0.2.0.md).
+
+## Earlier Preview 8 screenshots
 
 ![Lyrics with timed sample lines](docs/screenshots/preview8/Lyrics.png)
 

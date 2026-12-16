@@ -1,13 +1,33 @@
-# SIGNAL / SIDECAR native contract
-Approved source: veloce_signal_sidecar.html, final CSS override. Header 58, left rail 210
-(186 <=900), right 278 docked >=1120 otherwise overlay, dock 92, main padding 24/18,
-max content 980; stage 196 high, art <=160; collection tiles <=152; track rows 62,
-titles 15, metadata 13, control targets 38 and glyphs 20. Segoe UI.
-Palette #111216 #17181d #1c1e24 #30323a #f1eee9 #b7b7c2 #9799a5 #d4c6ff #ff627b.
-Native UI shares the existing playback, catalog, artwork and library implementation.
-Static layered record sleeves are used instead of CSS rotation and blur, and no new
-dependencies are added. The queue menu supports move up/down, play next and clear
-confirmation; no drag-reorder or pointer-anchored context menu yet. Playlist name and description use modal editors and persist in the existing JSON. Navigation restores local collections by name rather than stale index. No fabricated artwork
-palette or recommendations in live mode. Settings, sorting,
-Ctrl+K/Space shortcuts, inline queue when closed, and complete pixel parity remain follow-ups.
-Screenshot acceptance includes 1240, 820 and 1920 widths, detail, focus, likes, empty states.
+# Sondle desktop appearance
+
+The production player and the preview use the same Slint components. Change shared surfaces,
+ink, spacing and animation durations in `ui/theme.slint`. Reusable controls are in
+`ui/controls.slint`. The appearance editor lives in `ui/appearance.slint` and the Rust
+adapter in `src/appearance.rs`. The Windows build generates ten icon sizes from
+`ui/assets/sondle.svg`.
+
+## Interaction
+
+Open Settings → Appearance. Start with a theme, then choose an accent, gradient,
+font and density. System mode follows the platform colour scheme. Install optional fonts
+through Windows. Missing fonts fall back through the native renderer. Switch off
+animations for immediate transitions. Windows animation preferences are read at startup.
+A local settings change is saved after a short pause and again on normal shutdown.
+
+Use Alt+Left and Alt+Right for history, Ctrl+K for search and Ctrl+J for the queue.
+The panel icon collapses the sidebar. Small windows collapse it automatically.
+Choose the list icon on a collection page to change layouts. Use the mini player
+button beside the volume control to shrink the window, the pin to stay on top,
+and Escape to restore the full player.
+
+## Rendering and verification
+
+The UI uses the Slint software renderer. The player, queue and compact view share
+a single Rust playback session. Album suggestions use existing discovery and catalogue
+records. Opening an album can require a provider request. Colour sampling visits at most
+256 pixels of an already decoded thumbnail. Theme preferences remain local to the device.
+
+The Windows candidate workflow checks the preview at narrow, normal and wide sizes.
+It captures dark, light, Midnight, Appearance and mini player fixtures plus production
+screens. The workflow also exercises keyboard control, row dragging, window restore,
+audio and library persistence. See the workflow run for actual results.
