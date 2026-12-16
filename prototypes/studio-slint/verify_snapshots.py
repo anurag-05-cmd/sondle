@@ -2,7 +2,7 @@
 from pathlib import Path
 from PIL import Image
 
-BG = (18,19,21)
+BG = (6,6,8)
 DECK = (34,36,41)
 ACCENT = (255,121,63)
 RED = (255,98,123)
@@ -41,13 +41,22 @@ def verify(name,width,height):
     canvas=(248,248,250) if light else (12,19,33) if midnight else BG
     ink=(23,23,25) if light else TEXT
     accent=(99,172,255) if midnight else ACCENT
+    def backdrop(y):
+        amount=(.055 if light else .09)*max(0,1-y/(.72*height))
+        return tuple(round(a+(b-a)*amount) for a,b in zip(canvas,accent))
+    # Header, rail and scroll gutter share a single vertical fade. Both
+    # sides of its bottom edge must converge on the untinted canvas.
+    edge=int(.72*height)
+    check(im,4,edge-2,canvas,f"{name} fade end")
+    check(im,4,edge+2,canvas,f"{name} canvas below fade")
+    assert close(im.getpixel((4,edge-2)),im.getpixel((4,edge+2)),2),f"{name} clipped gradient"
     rail=62 if width<880 or midnight else 190
     deck=width>=1060 and name!="focus"
     main=width-rail-(406 if deck else 0)
     content=min(1220,main-2*(14 if rail==62 else 26))
     start=rail+(main-content)//2
     for x,y,label in [(width-90,5,"header"),(4,72,"rail"),(4,height-124,"rail bottom"),(rail+4,72,"gutter"),(width-8,height-8,"inset")]:
-        check(im,x,y,canvas,f"{name} {label}")
+        check(im,x,y,backdrop(y),f"{name} {label}")
     inset=max(16,(height-816)//2)
     bottom=height-inset
     if deck:
@@ -73,18 +82,18 @@ def verify(name,width,height):
         else:
             has(im,(start,137,start+300,171),ink,12,"rotation title")
             for x in (start+16,start+210):
-                assert not close(im.getpixel((x,233)),canvas), "missing artwork"
+                assert not close(im.getpixel((x,233)),backdrop(233)), "missing artwork"
             has(im,(start,400,start+330,525),ink,12,"playlist shelf")
     if name=="liked":
         has(im,(width-120,height-247,width-32,height-177),RED,40,"liked recording")
     if name=="empty-playlists":
         orange(im,(start,162,start+146,202),100,"new playlist button")
-        check(im,start+40,228,canvas,"gap below creation action")
+        check(im,start+40,228,backdrop(228),"gap below creation action")
         has(im,(start+60,246,start+350,307),ink,10,"empty playlist")
     if name=="detail":
         has(im,(start+135,80,start+content,128),ink,10,"playlist title")
         orange(im,(start+135,160,start+230,200),350,"collection play")
-        check(im,start+400,285,BG,"playing row remains neutral")
+        check(im,start+400,285,backdrop(285),"playing row remains neutral")
         has(im,(start,264,start+5,320),accent,15,"playing marker")
     print(f"sidecar_render={name}:PASS")
 

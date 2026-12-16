@@ -63,7 +63,7 @@ try:
     before=capture(hwnd)
     before.save("snapshots/restore-before.png")
     # Fail if desktop capture is blank or clipped instead of claiming success.
-    assert max(abs(a-b) for a,b in zip(before.getpixel((5,72)),(22,22,24)))<=8,"baseline client not visible"
+    assert max(abs(a-b) for a,b in zip(before.getpixel((5,72)),(25,15,12)))<=5,"baseline client not visible"
     for cycle in range(3):
         user.ShowWindow(hwnd,6)
         until(lambda:user.IsIconic(hwnd),"window did not minimize")
