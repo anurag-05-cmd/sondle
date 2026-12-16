@@ -97,6 +97,12 @@ pub(super) fn tone(image: &slint::Image) -> slint::Color {
 }
 
 pub(super) fn bind_window(ui: &Studio) {
+    ui.set_app_version(env!("CARGO_PKG_VERSION").into());
+    ui.on_setting_matches(|query, labels| {
+        query
+            .split_whitespace()
+            .all(|term| labels.contains(&term.to_lowercase()))
+    });
     #[cfg(windows)]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{

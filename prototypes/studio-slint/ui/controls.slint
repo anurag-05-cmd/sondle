@@ -15,6 +15,7 @@ export component IconButton inherits Rectangle {
     accessible-enabled: root.available;
     accessible-role: button;
     accessible-label: root.label;
+    Tooltip { text: root.label; }
     accessible-action-default => { if root.available { root.clicked(); } }
     in property <image> glyph;
     in property <bool> active: false;
@@ -33,6 +34,7 @@ export component IconButton inherits Rectangle {
 export component Nav inherits Rectangle {
     accessible-role: button;
     accessible-label: root.label;
+    Tooltip { text: root.label; }
     accessible-action-default => { root.clicked(); }
     in property <string> label;
     in property <image> glyph;
@@ -50,6 +52,7 @@ export component Nav inherits Rectangle {
 export component Primary inherits Rectangle {
     accessible-role: button;
     accessible-label: root.label;
+    Tooltip { text: root.label; }
     in property <bool> available: true;
     accessible-enabled: root.available;
     accessible-action-default => { if root.available { root.clicked(); } }
