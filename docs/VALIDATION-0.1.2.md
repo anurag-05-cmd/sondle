@@ -2,6 +2,12 @@
 
 The [stable Windows release](https://github.com/anurag-05-cmd/sondle/releases/tag/v0.1.2) uses the native Rust, Slint and InnerTube player tested below. The signed update and the portable package share the same executable.
 
+## Stable update verification
+
+The [promotion workflow](https://github.com/anurag-05-cmd/sondle/actions/runs/49798691303) verified the source tag and anonymously downloaded all five public assets. An independent check confirmed that GitHub marked v0.1.2 as the latest stable release. The latest installer and portable ZIP matched the checksums below and the update signature verified against the pinned publisher key.
+
+A copy of the public 0.1.1 player in an isolated Windows profile detected 0.1.2, downloaded it from the public update channel, installed it through the in-app controls and restarted. The running installation matched the approved player hash. The test profile retained its like, both positions of a repeated recording in the playlist, listening statistics, volume and autoplay setting. The test did not modify an existing user installation.
+
 ## Recommendation comparison
 
 [Offline comparison](tools/discovery_probe.rs) of the 0.1.1 and candidate rankers on one synthetic 512-row profile with 16 artists, four topics, one repeatedly played song per artist, three version siblings each, search hits, early skips, a hidden recording and less familiar alternatives. The same family definition evaluates both versions. The reference day is fixed.
@@ -33,7 +39,7 @@ The provider check uses playlist metadata only. No third-party accounts were con
 
 The player retains the existing queue identity and repeat semantics. Repeated positions in a playlist are separate from a deduplicated upcoming queue. Removal of a repeated recording deletes one matching occurrence. Undo retains at most one cleared queue of 256 songs in memory. Saving a queue requires catalogue songs because signed URLs and private local paths must stay out of library exports.
 
-Extended playback soaks, broad provider sampling and a stable channel rollout are outside this candidate check.
+Extended playback soaks and broad provider sampling are outside this check.
 
 ## Desktop tests
 
