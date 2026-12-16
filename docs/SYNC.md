@@ -16,7 +16,7 @@ Personal backups include liked songs, online playlist tracks in order, playlist 
 
 Open **Settings → Listening history and Discord** to pause event logging, export JSON Lines to a new file, or clear local listening events, listening counters and recent plays. Local files are identified by a path digest. Playback resume state and search history are separate. Audio settings and downloads stay available when history is off.
 
-Google OAuth is in testing. Only allowlisted Google accounts can authorize the read-only YouTube scope. Imports create a one-time local copy. Review the match count before saving. Connection credentials are held in Windows Credential Manager. You can disconnect a provider locally from the import screen and revoke it separately in the provider’s account settings.
+The Google project remains unverified. Public v0.1.3 builds gate new sign-ins pending policy review. A Google tester listing alone does not enable the connection in this build. Imports create a one-time local copy. Review the match count before saving. Connection credentials are held in Windows Credential Manager. You can disconnect a provider locally from the import screen and revoke it separately in the provider’s account settings.
 
 ## Legacy GitHub sign-in and shared sync
 

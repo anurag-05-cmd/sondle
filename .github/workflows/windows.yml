@@ -44,7 +44,64 @@ env:
   CARGO_INCREMENTAL: '0'
 
 jobs:
+  # Only a direct child of the tested candidate, with no product changes,
+  # may reuse its successful Slint workflow. All ordinary pushes and tags build.
+  verified-studio:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Validate Windows candidate run ')
+    runs-on: windows-2025
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Require a successful candidate for the exact product tree
+        id: origin
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $subject = git log -1 --format=%s
+          if ($subject -notmatch '^Validate Windows candidate run ([0-9]+)$') { throw 'Missing run ID' }
+          $id = $Matches[1]
+          $source = git rev-parse HEAD^
+          git diff --exit-code $source HEAD -- . ':(exclude).github/workflows/windows.yml' ':(exclude)docs/**'
+          if ($LASTEXITCODE) { throw 'Product changed after verification' }
+          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$id" | ConvertFrom-Json
+          $version = python -c "import tomllib;print(tomllib.load(open('prototypes/studio-slint/Cargo.toml','rb'))['package']['version'])"
+          if ($run.head_sha -ne $source -or $run.path -ne '.github/workflows/candidate.yml' -or
+              $run.head_branch -ne "release/$version" -or $run.event -ne 'push' -or
+              $run.head_repository.full_name -ne $env:GITHUB_REPOSITORY -or
+              $run.conclusion -ne 'success') { throw 'Candidate has not passed' }
+          $files = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$id/artifacts" | ConvertFrom-Json
+          $player = @($files.artifacts | Where-Object { $_.name -eq 'veloce.exe' -and !$_.expired })
+          if ($player.Count -ne 1 -or $player[0].digest -notmatch '^sha256:[a-f0-9]{64}$') { throw 'Missing tested player' }
+          "id=$id" >> $env:GITHUB_OUTPUT
+          "digest=$($player[0].digest)" >> $env:GITHUB_OUTPUT
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: veloce.exe
+          run-id: ${{ steps.origin.outputs.id }}
+          github-token: ${{ github.token }}
+      - name: Verify exact player and exercise the radio worker
+        env:
+          DIGEST: ${{ steps.origin.outputs.digest }}
+        run: |
+          if ("sha256:$((Get-FileHash veloce.exe).Hash)" -ne $env:DIGEST) { throw 'Incorrect player' }
+          $fixture = ./veloce.exe collection-worker-fixture radio 01234567890 | ConvertFrom-Json
+          if ($LASTEXITCODE -or !$fixture.songs.Count) { throw 'Radio fixture failed' }
+          $radio = ./veloce.exe collection-worker radio dQw4w9WgXcQ | ConvertFrom-Json
+          if ($LASTEXITCODE) { throw 'Worker did not exit cleanly' }
+          if ($radio.error -or !$radio.songs.Count) {
+            Write-Warning "Provider did not supply a radio page ($($radio.error))"
+          } else {
+            if ($radio.songs.Count -gt 24 -or $radio.songs.id -contains 'dQw4w9WgXcQ') { throw 'Invalid radio results' }
+            Write-Host "Radio returned $($radio.songs.Count) tracks and $(@($radio.songs.artist | Sort-Object -Unique).Count) artists"
+          }
+
   studio:
+    if: github.event_name != 'push' || github.ref != 'refs/heads/main' || !startsWith(github.event.head_commit.message, 'Validate Windows candidate run ')
     name: Production Slint application
     uses: ./.github/workflows/studio-prototype.yml
 
