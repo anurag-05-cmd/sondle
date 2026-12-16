@@ -1,0 +1,17 @@
+{
+  "tag": "v0.1.0",
+  "run": 49760211909,
+  "artifact": 16982150716,
+  "commit": "580fa329e97669a666fec540043f9cc940e12a0d83b3a7f766277b63b2b63762",
+  "archive_sha256": "330375cd2eb9708549d18758d913bb8a1ed887f5da5dc4877fdbaf7e393dca90",
+  "files": {
+    "Sondle-Portable-x64.zip": "ec5d5d7d5439b394943dd13b302dab91cfdf4da4c6e5a01cf25561a81392c725",
+    "Sondle-Setup-x64.exe": "e5870e7718aaaf3db03108c7c763c2b7f29f078c3b6b53a865ad5679b7256d0d"
+  },
+  "update": {
+    "version": "0.1.0",
+    "size": 33470976,
+    "sha256": "67aa63945157034a80952990aa0cbeac75fbf6c329127362818b22d1f67b5840",
+    "signature": "d5b7229d8d3079c2c20f7aef4d339f3edaef77d227280716af25a0d11456a5ae16a623ce25017df5b0eeb2efdb7cd6e756c20700ab45770d30b54dff1ec5370c"
+  }
+}

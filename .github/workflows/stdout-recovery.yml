@@ -1,0 +1,53 @@
+{
+  "name": "Native transport recovery diagnostics",
+  "on": {
+    "workflow_dispatch": {}
+  },
+  "permissions": {
+    "contents": "read"
+  },
+  "jobs": {
+    "probe": {
+      "runs-on": "windows-2025",
+      "timeout-minutes": 20,
+      "steps": [
+        {
+          "uses": "actions/checkout@v7",
+          "with": {
+            "persist-credentials": false
+          }
+        },
+        {
+          "uses": "Swatinem/rust-cache@v2",
+          "with": {
+            "shared-key": "sondle-engine-v1",
+            "cache-all-crates": true
+          }
+        },
+        {
+          "run": "cargo build --release --locked --features catalog --bin veloce"
+        },
+        {
+          "run": "./target/release/veloce.exe songs-search-fixture fixture"
+        },
+        {
+          "run": "python ci/test_resumable_transport.py target/release/veloce.exe"
+        },
+        {
+          "run": "python ci/test_engine.py target/release/veloce.exe"
+        },
+        {
+          "run": "python ci/stress_ranges.py target/release/veloce.exe stress.jsonl"
+        },
+        {
+          "uses": "actions/upload-artifact@v7.0.2",
+          "with": {
+            "name": "native-recovery-traces",
+            "path": "stress.jsonl",
+            "if-no-files-found": "error"
+          }
+        }
+      ]
+    }
+  }
+}

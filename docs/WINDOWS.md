@@ -27,6 +27,7 @@ $player = "prototypes/studio-slint/target/x86_64-pc-windows-msvc/release/veloce.
 Get-FileHash $player
 python ci/check_budget.py $player --combined --import-playback
 python ci/soak_ranges.py $player target/steady-after.json --fragments 300
+python docs/tools/measure_window.py $player
 python ci/verify_native.py $player
 python ci/test_resumable_transport.py $player
 python ci/test_engine.py $player
