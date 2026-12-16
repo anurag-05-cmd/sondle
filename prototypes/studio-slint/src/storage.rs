@@ -8,14 +8,12 @@ use std::path::Path;
 pub(super) enum Document {
     Library,
     Session,
-    Transfer,
 }
 
 impl Document {
     fn limit(self) -> u64 {
         match self {
             Self::Library => super::MAX_LIBRARY_BYTES,
-            Self::Transfer => 8192,
             Self::Session => 16 * 1024 * 1024,
         }
     }
@@ -28,9 +26,6 @@ impl Document {
                     && ["playlists", "history", "collections", "recent_searches"]
                         .iter()
                         .all(|key| value.get(*key).is_none_or(Value::is_array))
-            }
-            Self::Transfer => {
-                value["version"] == 1 && value["name"].is_string() && value["parts"].is_array()
             }
             Self::Session => {
                 value["version"] == 1

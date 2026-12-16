@@ -354,7 +354,7 @@ pub(super) fn shelf(s: &State) -> Vec<Group> {
     let mut groups = Vec::new();
     let mut emitted: Vec<Vec<usize>> = Vec::new();
     let mut used = HashSet::new();
-    let round = today.wrapping_add(s.taste.rotation.wrapping_mul(7));
+    let round = today;
     for (lens, name, subtitle) in [
         (
             Lens::Unheard,
@@ -368,6 +368,12 @@ pub(super) fn shelf(s: &State) -> Vec<Group> {
         (Lens::Radio, "Artist radio", seed),
     ] {
         let mut picks = ranking::rank(&signals, lens, seed, round);
+        // Rotate the leading discoveries within the relevant shortlist, including when
+        // an explicit refresh falls inside the network cooldown.
+        if matches!(lens, Lens::Unheard | Lens::Daily) && picks.len() > 3 {
+            let offset = (s.taste.rotation as usize).wrapping_mul(3) % picks.len();
+            picks.rotate_left(offset);
+        }
         picks.sort_by_key(|&i| used.contains(&signals[i].family));
         if picks.len() > 10 {
             picks.truncate(10);
@@ -448,6 +454,8 @@ mod tests {
             let groups = shelf(&s);
             assert!(groups.len() >= 2);
             assert_eq!(groups[0].items.len(), 10);
+            s.refresh_mixes();
+            assert_ne!(groups[0].items[0].entry, shelf(&s)[0].items[0].entry);
             assert!(
                 groups[0]
                     .items
