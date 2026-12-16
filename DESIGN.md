@@ -79,7 +79,10 @@ and [Manrope’s OFL](https://github.com/google/fonts/blob/main/ofl/manrope/OFL.
   transient workspace. Closed mode places the seek control below the transport
   inside an 88 px inset bar, capped at 1120 px. Now Playing can use the whole page.
 - Give artwork the colour budget. No text on unpredictable artwork. Keep gradients
-  optional and confined to progress, with static neutral surfaces behind content.
+  optional. A single stationary 166° fade spans the top 72% of the shell.
+  Fade the selected accent from 11.5% opacity (5.5% in light mode) to zero.
+  Original uses near-black #060608 below the fade. OLED stays black. Keep
+  panels and rows neutral. The Appearance switch also controls progress.
   Use neutral disabled controls. Catalogue rows without artwork may use a play glyph.
   On first launch show direct actions and recordings from the existing catalogue.
   Hold the full player closed until a song is selected or a module is requested.

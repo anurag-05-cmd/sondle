@@ -103,6 +103,7 @@ component Tile inherits Rectangle {
     in property <image> photo;
     in property <bool> has-photo;
     callback clicked();
+    callback pointer(PointerEvent);
     in property <string> spine: "COLLECTION";
     Tooltip { text: @markdown("\{root.title}  ·  \{root.subtitle}"); }
     in property <bool> as-list;
@@ -137,7 +138,7 @@ component Tile inherits Rectangle {
         animate opacity,y { duration: Theme.glide; easing: ease-out; }
         Image { source: root.spine == "PLAY" ? @image-url("assets/play.svg") : @image-url("assets/forward.svg"); colorize: Theme.on-accent; width: 16px * Theme.ui-scale; height: self.width; }
     }
-    hit := TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; mouse-cursor: pointer; pointer-event(event) => { if event.button == PointerEventButton.back || event.button == PointerEventButton.forward { root.side-click(event); }
+    hit := TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; mouse-cursor: pointer; pointer-event(event) => { root.pointer(event); if event.button == PointerEventButton.back || event.button == PointerEventButton.forward { root.side-click(event); }
             if event.button == PointerEventButton.right && event.kind == PointerEventKind.up { root.context-at(self.absolute-position.x + self.mouse-x,self.absolute-position.y + self.mouse-y); } } clicked => { root.clicked(); } }
 }
 component EmptyState inherits Rectangle {
@@ -268,6 +269,14 @@ export component Studio inherits Window {
     in property <int> song-total: 0;
     in property <bool> autoplay: false;
     in-out property <bool> reordering: false;
+    in-out property <bool> home-pressed: false;
+    function hold-home(event: PointerEvent) {
+        if event.kind == PointerEventKind.cancel || (event.kind == PointerEventKind.up && event.button == PointerEventButton.left) {
+            root.home-pressed = false;
+        } else if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+            root.home-pressed = true;
+        }
+    }
     in-out property <string> library-filter;
     in-out property <int> sort-mode: 0;
     in property <int> like-count: 0;
@@ -568,6 +577,7 @@ export component Studio inherits Window {
     changed modal-open => { if root.modal-open && Theme.glide > 0ms { root.enter-dialog = 10px; } }
     Timer { running: root.enter-dialog > 0px; interval: 12ms; triggered => { root.enter-dialog = 0px; } }
     changed page => {
+        root.home-pressed = false;
         root.manage-open = false;
         if (!root.deck-pinned || root.overlay-side || root.page == 11) && (root.transient-deck || root.deck-tab != 0) { root.switch-deck(-1); }
         root.slide = !root.instant-nav && Theme.glide > 0ms ? (root.reverse ? -12px : 12px) : 0px;
@@ -647,9 +657,15 @@ export component Studio inherits Window {
     desktop := Rectangle {
         x: 0px; y: 0px; visible: !root.mini; width: max(parent.width, 740px * Theme.ui-scale);
         height: max(parent.height, 530px * Theme.ui-scale);
+        // One stationary backdrop across the rail, title strip and content.
+        background: Theme.canvas;
+        if Theme.gradients && Theme.preset != 6: Rectangle {
+            x: 0px; y: 0px; width: parent.width; height: parent.height * 0.72;
+            background: Theme.backdrop;
+        }
         TouchArea { pointer-event(event) => { root.side-button(event); } }
     // Native shell: explicit positions prevent Slint's implicit centering.
-    Rectangle { x: 0px; y: 0px; width: parent.width - root.side-w; height: (58px * Theme.ui-scale); background: Theme.bg;
+    Rectangle { x: 0px; y: 0px; width: parent.width - root.side-w; height: (58px * Theme.ui-scale); background: transparent;
         Rectangle {
             x: 17px * Theme.ui-scale; y: 14px * Theme.ui-scale;
             width: (root.compact ? 30px : 130px) * Theme.ui-scale; height: 30px * Theme.ui-scale;
@@ -699,7 +715,7 @@ export component Studio inherits Window {
         }
         IconButton { label: root.show-deck ? "Collapse player" : "Listening workspace"; x: parent.width - (53px * Theme.ui-scale); y: (12px * Theme.ui-scale); glyph: @image-url("assets/expand.svg"); active: root.show-deck; clicked => { if root.show-deck { root.close-deck(); } else { root.switch-deck(0); } } }
     }
-    Rectangle { x: 0px; y: (58px * Theme.ui-scale); width: root.rail-w; height: root.body-h; background: Theme.bg;
+    Rectangle { x: 0px; y: (58px * Theme.ui-scale); width: root.rail-w; height: root.body-h; background: transparent;
         if root.live: Nav {
             x: 10px * Theme.ui-scale; y: parent.height - 45px * Theme.ui-scale; width: parent.width - 20px * Theme.ui-scale;
             label: "Settings"; compact: root.compact; glyph: @image-url("assets/settings.svg"); active: root.settings-open;
@@ -771,6 +787,7 @@ export component Studio inherits Window {
                 label: "Full history"; glyph: @image-url("assets/history.svg"); clicked => { root.dismiss-search(); root.navigate(3); }
             }
             for t[i] in (root.home ? root.picks : []): Tile {
+                pointer(event) => { root.hold-home(event); }
                 visible: i < root.recent-cols; x: i*(root.recent-w+root.gap); y: 102px * Theme.ui-scale;
                 width: root.recent-w; title: t.title; subtitle: t.artist; art: t.art; photo: t.cover; has-photo: t.has-cover;
                 spine: "PLAY"; side-click(event) => { root.side-button(event); } context-at(px,py) => { root.context(t,0,px,py); }
@@ -789,12 +806,14 @@ export component Studio inherits Window {
                 label: "View all"; glyph: @image-url("assets/forward.svg"); clicked => { root.open-shelf(root.shelf[0].id); }
             }
             for song[i] in (root.home && root.sampling ? root.starter : []): Nav {
+                pointer(event) => { root.hold-home(event); }
                 x: 0px; y: root.crate-y + (45px + i*56px) * Theme.ui-scale;
                 width: min(root.mix-w,740px * Theme.ui-scale); height: 52px * Theme.ui-scale;
                 label: song.title + (song.artist == "" ? "" : "    ·    " + song.artist); glyph: @image-url("assets/play.svg");
                 clicked => { root.dismiss-search(); root.select-track(song.id); }
             }
             for c[i] in (root.home && !root.sampling ? root.shelf : []): Tile {
+                pointer(event) => { root.hold-home(event); }
                 as-list: true; x: 0px; y: root.crate-y + 40px * Theme.ui-scale + i*(Theme.pitch + 12px * Theme.ui-scale);
                 width: root.mix-w; title: c.title; subtitle: c.subtitle; art: c.art; photo: c.cover; has-photo: c.has-cover;
                 spine: c.badge; side-click(event) => { root.side-button(event); } context-at(px,py) => { root.tile-menu(c,3,px,py); }
@@ -809,6 +828,7 @@ export component Studio inherits Window {
                 Label { x: 0px; y: 0px; width: parent.width; height: 32px * Theme.ui-scale;
                     text: "Discover albums"; font-weight: 600; font-size: 20px * Theme.ui-scale; }
                 for a[i] in root.album-picks: Tile {
+                    pointer(event) => { root.hold-home(event); }
                     as-list: true; x: 0px; y: 40px * Theme.ui-scale + i*(Theme.pitch + 12px * Theme.ui-scale);
                     width: parent.width; title: a.album; subtitle: a.artist; art: a.art; photo: a.cover; has-photo: a.has-cover; spine: "ALBUM";
                     side-click(event) => { root.side-button(event); } context-at(px,py) => { root.context(a,0,px,py); }
@@ -820,6 +840,7 @@ export component Studio inherits Window {
                 text: "Explore artists"; font-weight: 600; font-size: 20px * Theme.ui-scale;
             }
             for a[i] in (root.home ? root.artist-picks : []): Tile {
+                pointer(event) => { root.hold-home(event); }
                 visible: i < root.recent-cols; x: i*(root.recent-w+root.gap); y: root.artist-y + 48px * Theme.ui-scale;
                 width: root.recent-w; title: a.artist; subtitle: "Find artist"; art: a.art; photo: a.cover; has-photo: a.has-cover; spine: "ARTIST";
                 clicked => { root.dismiss-search(); root.discover-artist(a.artist); }

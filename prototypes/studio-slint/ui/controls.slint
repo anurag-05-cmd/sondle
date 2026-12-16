@@ -63,13 +63,14 @@ export component Nav inherits Rectangle {
     in property <bool> active;
     in property <bool> compact;
     callback clicked();
+    callback pointer(PointerEvent);
     height: (37px * Theme.ui-scale); border-radius: (8px * Theme.ui-scale);
     background: hit.pressed ? Theme.line : hit.has-hover ? Theme.hover : transparent;
     animate background { duration: Theme.fast; }
     if root.active: Rectangle { x: 0px; y: (8px * Theme.ui-scale); width: (2px * Theme.ui-scale); height: parent.height - (16px * Theme.ui-scale); border-radius: (2px * Theme.ui-scale); background: Theme.accent; }
     Image { source: root.glyph; width: (18px * Theme.ui-scale); height: (18px * Theme.ui-scale); x: root.compact ? (parent.width - self.width)/2 : (11px * Theme.ui-scale); y: (parent.height - self.height)/2; colorize: root.active ? Theme.active-text : Theme.muted; }
     if !root.compact: Label { y: 0px; x: (39px * Theme.ui-scale); width: parent.width - (45px * Theme.ui-scale); height: parent.height; font-size: Theme.body-size; text: root.label; color: root.active ? Theme.text : Theme.muted; font-weight: root.active ? 600 : 500; }
-    hit := TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; enabled: root.available; mouse-cursor: pointer; clicked => { root.clicked(); } }
+    hit := TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; enabled: root.available; mouse-cursor: pointer; pointer-event(event) => { root.pointer(event); } clicked => { root.clicked(); } }
 }
 export component Primary inherits Rectangle {
     accessible-role: button;

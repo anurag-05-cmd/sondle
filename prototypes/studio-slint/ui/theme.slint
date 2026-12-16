@@ -35,6 +35,8 @@ export global Theme {
     out property <color> dim: light ? #666670 : #a0a0aa;
     out property <color> fill: accent-id == 1 ? #63acff : accent-id == 2 ? #c5a0ff : accent-id == 3 ? #49dcab : accent-id == 4 ? #ff89a6 : accent-id == 5 ? (light ? #242428 : #f7f7f8) : accent-id == 6 ? #ffc459 : accent-id == 7 ? #52d5ec : #ff793f;
     out property <color> accent: !light ? fill : accent-id == 1 ? #105ab0 : accent-id == 2 ? #7638ac : accent-id == 3 ? #00694e : accent-id == 4 ? #ab2452 : accent-id == 5 ? #242428 : accent-id == 6 ? #945000 : accent-id == 7 ? #006677 : #b73b00;
+    out property <color> canvas: gradients && !light && preset == 0 ? #060608 : bg;
+    out property <brush> backdrop: @linear-gradient(166deg, fill.with-alpha(light ? 0.055 : 0.115), fill.with-alpha(0));
     out property <color> end: !gradients || accent-id == 5 ? fill : gradient == 1 ? #ff7061 : gradient == 2 ? #68aaff : gradient == 3 ? #fa82c8 : gradient == 4 ? #46dcee : gradient == 5 ? #ffb693 : #ffa33d;
     out property <brush> action: fill;
     out property <brush> progress: @linear-gradient(90deg, fill, dynamic-art && artwork != transparent && gradients ? artwork : end);

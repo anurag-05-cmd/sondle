@@ -77,6 +77,32 @@ with tempfile.TemporaryDirectory() as tmp:
         tap(0x1B)
         expect(lambda s:not s["settings"],"settings did not dismiss")
         print("orange_native_window_and_settings=PASS")
+
+        def point(x, y):
+            scale=state()["scale"]
+            pt=W.POINT(round(x*scale),round(y*scale))
+            assert user.ClientToScreen(hwnd,C.byref(pt))
+            assert user.SetCursorPos(pt.x,pt.y)
+            time.sleep(.08)
+
+        # Enter Home through navigation, then hold over the first recent
+        # recording across at least two refreshes before releasing the mouse.
+        point(34,96)
+        user.mouse_event(2,0,0,0,0)
+        user.mouse_event(4,0,0,0,0)
+        home=expect(lambda s:s["page"]==0 and s["recent"] and not s["original"],
+                    "Home did not expose the previous recording")
+        time.sleep(.25)
+        point(home["first_x"]+54,232)
+        user.mouse_event(2,0,0,0,0)
+        try:
+            expect(lambda s:s["held"] and s["deferred"] and s["held_updates"]>=2
+                   and not s["original"],"Home lost the pressed tile during refresh")
+        finally:
+            user.mouse_event(4,0,0,0,0)
+        expect(lambda s:s["original"] and s["playing"] and s["position"]>0
+               and not s["held"] and not s["deferred"],"Home click did not start the selected track")
+        print("home_click_across_refresh=PASS")
     finally:
         proc.terminate()
         proc.wait(timeout=8)

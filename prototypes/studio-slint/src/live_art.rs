@@ -33,6 +33,10 @@ pub(super) struct Art {
     wanted: VecDeque<Key>,
     pending: Vec<Pending>,
     bytes: usize,
+    // Highest resolution admitted per source in the current view, including
+    // work in flight. Admission follows display priority, not worker timing.
+    admitted: Vec<Key>,
+    reserved: usize,
 }
 
 pub(super) fn valid_cover_key(key: &str) -> bool {
@@ -203,6 +207,29 @@ pub(super) fn decode(data: Vec<u8>, edge: u32) -> Option<Vec<u8>> {
 impl Art {
     pub(super) fn begin(&mut self) {
         self.wanted.clear();
+        self.admitted.clear();
+        self.reserved = 0;
+    }
+
+    fn reserve(&mut self, id: &str, edge: u32) -> bool {
+        let slot = self.admitted.iter_mut().find(|key| key.0 == id);
+        let previous = slot.as_ref().map_or(0, |key| key.1);
+        if previous >= edge {
+            return true;
+        }
+        let extra = ((edge * edge - previous * previous) * 4) as usize;
+        if self.reserved + extra > BUDGET {
+            return false;
+        }
+        if let Some(key) = slot {
+            key.1 = edge;
+        } else if self.admitted.len() < MAX_WANTED {
+            self.admitted.push((id.to_owned(), edge));
+        } else {
+            return false;
+        }
+        self.reserved += extra;
+        true
     }
 
     pub(super) fn get(&mut self, key: Option<String>, edge: u32) -> Option<Image> {
@@ -210,8 +237,22 @@ impl Art {
         if !(1..=MAX_EDGE).contains(&edge) {
             return None;
         }
+        // A full view must settle. Otherwise loading the last cover can evict
+        // the first one and trigger another render and download indefinitely.
+        let cached = self.cached.iter().position(|c| c.key.0 == id);
+        let resident = cached.map_or(0, |i| self.cached[i].key.1);
+        let pending = self
+            .pending
+            .iter()
+            .find(|job| job.key.0 == id)
+            .map_or(0, |job| job.key.1);
+        if !self.reserve(&id, edge.max(resident).max(pending)) {
+            return cached
+                .filter(|_| self.admitted.iter().any(|k| k.0 == id))
+                .and_then(|i| self.cached[i].image.clone());
+        }
         let mut image = None;
-        if let Some(index) = self.cached.iter().position(|c| c.key.0 == id) {
+        if let Some(index) = cached {
             let found = self.cached.remove(index)?;
             let large_enough = found.image.is_some() && found.key.1 >= edge;
             let cooling_down = found.retry_at.is_some_and(|t| t > Instant::now());
@@ -224,7 +265,7 @@ impl Art {
 
         // The player, hero and track list can ask for the same URL at three
         // resolutions in one render. Keep its original priority and fetch once.
-        if self.pending.iter().any(|job| job.key.0 == id) {
+        if pending != 0 {
             return image;
         }
         if let Some(request) = self.wanted.iter_mut().find(|k| k.0 == id) {
@@ -279,8 +320,10 @@ impl Art {
             if self.pending[i].worker.is_finished() {
                 let Pending { key, worker } = self.pending.swap_remove(i);
                 let data = worker.join().ok().flatten();
-                changed |= data.is_some();
-                self.store(key, data);
+                if self.admitted.iter().any(|k| k.0 == key.0) {
+                    changed |= data.is_some();
+                    self.store(key, data);
+                }
             } else {
                 i += 1;
             }
@@ -368,13 +411,36 @@ mod tests {
         }
         assert!(art.wanted.is_empty());
         for id in 0..MAX_WANTED + 1 {
-            assert!(art.get(Some(id.to_string()), 96).is_none());
+            assert!(art.get(Some(id.to_string()), 64).is_none());
         }
         assert!(art.get(Some("0".into()), MAX_EDGE).is_none());
         assert_eq!(art.wanted.len(), MAX_WANTED);
         assert_eq!(art.wanted[0].1, MAX_EDGE);
         art.begin();
         assert!(art.wanted.is_empty());
+    }
+
+    #[test]
+    fn oversized_view_settles_and_releases_capacity_on_navigation() {
+        let mut art = Art::default();
+        let bytes = (MAX_EDGE * MAX_EDGE * 4) as usize;
+        let capacity = BUDGET / bytes;
+        for frame in 0..capacity + 4 {
+            art.begin();
+            for i in 0..capacity * 2 {
+                let cover = art.get(Some(i.to_string()), MAX_EDGE);
+                assert_eq!(cover.is_some(), i < frame.min(capacity));
+            }
+            assert_eq!(art.reserved, BUDGET);
+            assert_eq!(art.wanted.len(), capacity.saturating_sub(frame));
+            if let Some(request) = art.wanted.pop_front() {
+                art.store(request, Some(vec![255; bytes]));
+            }
+            assert!(art.bytes <= BUDGET);
+        }
+        art.begin();
+        assert!(art.get(Some("other page".into()), MAX_EDGE).is_none());
+        assert_eq!(art.wanted.len(), 1);
     }
 
     #[test]

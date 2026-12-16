@@ -140,6 +140,25 @@ struct Group {
     remote: Option<CollectionRef>,
 }
 
+// Keep Slint repeaters and their pointer/focus state alive across cover loads,
+// playback ticks and other updates that leave the shape of the list intact.
+fn sync_rows<T: Clone + PartialEq + 'static>(
+    model: ModelRc<T>,
+    rows: Vec<T>,
+    replace: impl FnOnce(ModelRc<T>),
+) {
+    use slint::Model;
+    if model.row_count() != rows.len() {
+        replace(ModelRc::new(VecModel::from(rows)));
+        return;
+    }
+    for (index, row) in rows.into_iter().enumerate() {
+        if model.row_data(index).as_ref() != Some(&row) {
+            model.set_row_data(index, row);
+        }
+    }
+}
+
 fn same_pick(a: &Item, b: &Item) -> bool {
     a.entry == b.entry
         || (!a.subtitle.is_empty()
@@ -1790,10 +1809,8 @@ impl State {
         }
     }
 
-    fn rows(&mut self, items: Vec<Item>, edge: u32) -> ModelRc<Track> {
-        ModelRc::new(VecModel::from(
-            items.iter().map(|i| self.row(i, edge)).collect::<Vec<_>>(),
-        ))
+    fn rows(&mut self, items: Vec<Item>, edge: u32) -> Vec<Track> {
+        items.iter().map(|i| self.row(i, edge)).collect()
     }
 
     fn remote_group(r: &CollectionRef) -> Group {
@@ -1996,12 +2013,12 @@ impl State {
         false
     }
 
-    fn group_image(&mut self, g: &Group) -> Option<slint::Image> {
+    fn group_image(&mut self, g: &Group, edge: u32) -> Option<slint::Image> {
         let key = self.group_cover(g);
-        self.artwork.get(key.clone(), 160).or_else(|| {
+        self.artwork.get(key.clone(), edge).or_else(|| {
             let fallback = g.items.first().and_then(cover_key);
             if fallback != key {
-                self.artwork.get(fallback, 160)
+                self.artwork.get(fallback, edge)
             } else {
                 None
             }
@@ -2012,7 +2029,7 @@ impl State {
         let cover = if self.fixture {
             None
         } else {
-            self.group_image(g)
+            self.group_image(g, 96)
         };
         Collection {
             id,
@@ -2164,17 +2181,6 @@ impl State {
             self.render(ui);
             ui.invoke_restore_scroll(context.scroll);
         }
-    }
-
-    fn local_summary(&self, index: usize) -> Option<Group> {
-        let p = self.playlists.get(index)?;
-        Some(Group {
-            name: p.name.clone(),
-            subtitle: format!("{} tracks", p.items.len()),
-            items: p.items.first().cloned().into_iter().collect(),
-            saved: Some(index),
-            remote: None,
-        })
     }
 
     fn local_group(&self, index: usize) -> Option<Group> {
@@ -2384,7 +2390,7 @@ impl State {
 
     fn render(&mut self, ui: &Studio) {
         ui.set_search_mode(self.search_mode);
-        if ui.get_reordering() {
+        if ui.get_reordering() || ui.get_home_pressed() {
             self.deferred_render = true;
             return;
         }
@@ -2476,7 +2482,7 @@ impl State {
                 .cloned()
                 .collect()
         };
-        ui.set_drawer_songs(self.rows(drawer, 96));
+        // Allocate artwork for the main view before the optional queue.
         let recommendations = if page == 0 {
             mixes::shelf(self)
         } else {
@@ -2504,10 +2510,10 @@ impl State {
                 96,
             )
         } else {
-            ModelRc::default()
+            Vec::new()
         };
-        ui.set_starter(starter);
-        ui.set_picks(self.rows(picks, 192));
+        sync_rows(ui.get_starter(), starter, |v| ui.set_starter(v));
+        sync_rows(ui.get_picks(), self.rows(picks, 192), |v| ui.set_picks(v));
         // Reuse the discovery pool. Album details are resolved only on selection.
         let mut albums = Vec::new();
         let mut artists = Vec::new();
@@ -2533,8 +2539,12 @@ impl State {
                 }
             }
         }
-        ui.set_album_picks(self.rows(albums, 96));
-        ui.set_artist_picks(self.rows(artists, 128));
+        sync_rows(ui.get_album_picks(), self.rows(albums, 96), |v| {
+            ui.set_album_picks(v)
+        });
+        sync_rows(ui.get_artist_picks(), self.rows(artists, 128), |v| {
+            ui.set_artist_picks(v)
+        });
         let items = match page {
             13 => self
                 .local_hits
@@ -2583,13 +2593,15 @@ impl State {
                 ..Default::default()
             };
         }
-        ui.set_marks(ModelRc::new(VecModel::from(
+        sync_rows(
+            ui.get_marks(),
             (0..items.len())
                 .map(|i| self.marks.chosen.contains(&i))
                 .collect::<Vec<_>>(),
-        )));
+            |v| ui.set_marks(v),
+        );
         ui.set_mark_count(self.marks.chosen.len() as i32);
-        ui.set_songs(self.rows(items, 96));
+        sync_rows(ui.get_songs(), self.rows(items, 96), |v| ui.set_songs(v));
         let top = if page == 1 {
             self.results.first().map(|r| r.item.clone())
         } else {
@@ -2653,7 +2665,7 @@ impl State {
                 let cover = if self.fixture {
                     None
                 } else {
-                    self.group_image(g)
+                    self.group_image(g, 160)
                 };
                 Collection {
                     id: i as i32,
@@ -2666,15 +2678,20 @@ impl State {
                 }
             })
             .collect();
-        ui.set_collections(ModelRc::new(VecModel::from(collections)));
-        let shortcuts: Vec<_> = (0..self.playlists.len().min(5))
-            .filter_map(|i| self.local_summary(i).map(|g| (i, g)))
-            .collect();
-        let shortcut_rows: Vec<_> = shortcuts
+        sync_rows(ui.get_collections(), collections, |v| ui.set_collections(v));
+        // Sidebar links display names and a fixed glyph, never cover art.
+        let shortcut_rows: Vec<_> = self
+            .playlists
             .iter()
-            .map(|(i, g)| self.group_row(*i as i32, g))
+            .take(5)
+            .enumerate()
+            .map(|(i, list)| Collection {
+                id: i as i32,
+                title: list.name.as_str().into(),
+                ..Default::default()
+            })
             .collect();
-        ui.set_shortcuts(ModelRc::new(VecModel::from(shortcut_rows)));
+        sync_rows(ui.get_shortcuts(), shortcut_rows, |v| ui.set_shortcuts(v));
         self.shelf_groups = recommendations;
         let shelf = self.shelf_groups.clone();
         let shelf_rows: Vec<_> = shelf
@@ -2682,9 +2699,9 @@ impl State {
             .enumerate()
             .map(|(i, g)| self.group_row(i as i32, g))
             .collect();
-        ui.set_shelf(ModelRc::new(VecModel::from(shelf_rows)));
+        sync_rows(ui.get_shelf(), shelf_rows, |v| ui.set_shelf(v));
         let detail = self.detail.as_ref();
-        let detail_art = if let Some(g) = detail {
+        let detail_art = if let Some(g) = detail.filter(|_| page == 7) {
             let cover = if self.fixture {
                 None
             } else {
@@ -2723,6 +2740,9 @@ impl State {
             ui.set_artwork_tone(slint::Color::default());
         }
         ui.set_detail_art(detail_art);
+        sync_rows(ui.get_drawer_songs(), self.rows(drawer, 48), |v| {
+            ui.set_drawer_songs(v)
+        });
         ui.set_detail_description(
             detail
                 .as_ref()
@@ -2851,12 +2871,14 @@ impl State {
             3 => self.list.history.len(),
             _ => 0,
         } as i32);
-        ui.set_playlist_choices(ModelRc::new(VecModel::from(
+        sync_rows(
+            ui.get_playlist_choices(),
             self.playlists
                 .iter()
                 .map(|p| SharedString::from(p.name.as_str()))
                 .collect::<Vec<_>>(),
-        )));
+            |v| ui.set_playlist_choices(v),
+        );
         ui.set_liked(
             current_item
                 .as_ref()
@@ -3104,7 +3126,7 @@ impl State {
             self.render(ui);
         }
         if (self.playback.is_some() || self.seek_pending.is_some())
-            && (ui.get_reordering() || (!dirty && !self.deferred_render))
+            && (self.deferred_render || !dirty)
         {
             self.transport(ui);
         }
@@ -4235,6 +4257,7 @@ pub fn snapshots(folder: OsString) -> crate::Result<()> {
 // Isolated native Windows test: real keyboard events exercise the exact production
 // bindings and headless audio worker; no user library or network is involved.
 pub fn keyboard_probe(audio: OsString, report: OsString) -> crate::Result<()> {
+    let original = Entry::File(audio.clone());
     let second = PathBuf::from(&audio).with_extension("second.wav");
     std::fs::copy(&audio, &second)?;
     let (ui, state) = setup(
@@ -4257,11 +4280,22 @@ pub fn keyboard_probe(audio: OsString, report: OsString) -> crate::Result<()> {
     let timer = slint::Timer::default();
     let path = PathBuf::from(report);
     let mut last = String::new();
+    let mut held_updates = 0_u32;
     timer.start(slint::TimerMode::Repeated,Duration::from_millis(75),move || {
         if let Some(w) = weak.upgrade() {
             let mut s = state.borrow_mut();
             s.poll(&w);
+            // Force the same refresh path as an arriving cover while a real
+            // Windows mouse press is being held over a recent track.
+            if w.get_home_pressed() {
+                s.render(&w);
+                held_updates += 1;
+            }
             let value = serde_json::json!({
+                "page":w.get_page(),"recent":slint::Model::row_count(&w.get_picks()),
+                "original":s.list.current.as_ref().is_some_and(|i| i.entry == original),
+                "held_updates":held_updates,"deferred":s.deferred_render,"held":w.get_home_pressed(),
+                "first_x":w.get_layout_song_x(),"scale":w.window().scale_factor(),
                 "playing":w.get_playing(),"position":s.position_ms(),"volume":s.volume,
                 "shuffle":s.list.shuffle,"repeat":repeat_mode(s.list.repeat),
                 "liked":w.get_liked(),"query":w.get_query().as_str(),
