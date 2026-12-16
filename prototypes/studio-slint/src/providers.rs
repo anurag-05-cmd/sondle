@@ -178,7 +178,7 @@ pub(super) fn preview(addr: Address, stop: &AtomicBool) -> Outcome<Loaded> {
     if link.playlist() && Spotify.configured() && Spotify.connected() {
         match load(Spotify, Some(link.clone().selection()), stop) {
             Ok(lists) => return Ok(lists),
-            Err(NOT_OWNED) => {}
+            Err(_) if !stop.load(Ordering::Relaxed) => {}
             Err(e) => return Err(e),
         }
     }
@@ -522,7 +522,11 @@ impl Provider {
             if !accounts::browser(url.as_str()) {
                 return Err("Set a default browser to sign in.");
             }
-            let code = wait(listener, &state, path, stop)?;
+            let code = wait(listener, &state, path, stop).map_err(|reason| {
+                if self == YouTube && matches!(reason, "Permission declined." | "Sign-in cancelled or timed out. Try again.") {
+                    "Google sign-in did not finish. Unverified apps may be limited to testers. Paste a public or unlisted playlist instead."
+                } else { reason }
+            })?;
             body.extend([
                 ("grant_type", "authorization_code".into()),
                 ("code", code),

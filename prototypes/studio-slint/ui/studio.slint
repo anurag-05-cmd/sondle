@@ -1,5 +1,6 @@
 // Sondle desktop. Logical dimensions are shared with the keyboard and drag probes.
 export struct OfflineTrack { title: string, artist: string, ready: bool, queued: bool, confirm: bool }
+export struct ChoiceRow { label: string, action: int }
 export struct Track { id: int, title: string, artist: string, album: string, duration: string, seconds: int, art: int, queued: bool, liked: bool, cover: image, has-cover: bool }
 export struct Collection { id: int, badge: string, title: string, subtitle: string, art: int, cover: image, has-cover: bool }
 global Theme {
@@ -137,6 +138,7 @@ component SongRow inherits Rectangle {
     callback drag-drop(int);
     callback like-action();
     callback playlist-action();
+    callback context-at(length,length);
     callback more-action();
     callback select();
     callback queue-action();
@@ -154,6 +156,7 @@ component SongRow inherits Rectangle {
         x: root.reorderable ? (34px * Theme.ui-scale) : 0px; y: 0px; height: parent.height; width: parent.width - self.x - (root.library-actions ? (80px * Theme.ui-scale) : (42px * Theme.ui-scale)); mouse-cursor: pointer;
         clicked => { if !root.row-moved { root.select(); } }
         pointer-event(event) => {
+            if event.button == PointerEventButton.right && event.kind == PointerEventKind.up { root.context-at(self.absolute-position.x + self.mouse-x,self.absolute-position.y + self.mouse-y); }
             if event.kind == PointerEventKind.down && event.button == PointerEventButton.left { root.row-moved = false; root.row-delta = 0; root.dragging-row = false; }
             if event.kind == PointerEventKind.up && event.button == PointerEventButton.left && root.dragging-row { root.dragging-row = false; root.drag-drop(root.row-delta); }
             if event.kind == PointerEventKind.cancel && root.dragging-row { root.dragging-row = false; root.drag-drop(0); }
@@ -177,6 +180,7 @@ component SongRow inherits Rectangle {
     if !root.library-actions: IconButton { label: root.remove-mode ? "Remove song" : "Add to queue"; x: parent.width - (38px * Theme.ui-scale); y: (14px * Theme.ui-scale); glyph: root.remove-mode ? @image-url("assets/close.svg") : root.song.queued ? @image-url("assets/check.svg") : @image-url("assets/plus.svg"); active: root.song.queued && !root.remove-mode; clicked => { root.queue-action(); } }
 }
 component Tile inherits Rectangle {
+    callback context-at(length,length);
     accessible-role: button;
     accessible-label: root.title + ", " + root.subtitle;
     accessible-action-default => { root.clicked(); }
@@ -200,7 +204,7 @@ component Tile inherits Rectangle {
         width: 26px * Theme.ui-scale; height: self.width; border-radius: self.width / 2; background: Theme.accent;
         Image { source: @image-url("assets/forward.svg"); colorize: Theme.on-accent; width: 16px * Theme.ui-scale; height: self.width; }
     }
-    hit := TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; mouse-cursor: pointer; clicked => { root.clicked(); } }
+    hit := TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; mouse-cursor: pointer; pointer-event(event) => { if event.button == PointerEventButton.right && event.kind == PointerEventKind.up { root.context-at(self.absolute-position.x + self.mouse-x,self.absolute-position.y + self.mouse-y); } } clicked => { root.clicked(); } }
 }
 component EmptyState inherits Rectangle {
     in property <image> glyph;
@@ -215,6 +219,7 @@ component EmptyState inherits Rectangle {
     Label { x: (74px * Theme.ui-scale); y: (39px * Theme.ui-scale); width: parent.width - (90px * Theme.ui-scale); height: (24px * Theme.ui-scale); text: root.subtitle; font-size: (13px * Theme.ui-scale); color: Theme.muted; }
 }
 component RewindCard inherits Rectangle {
+    callback context-at(length,length);
     accessible-role: button;
     accessible-label: "Play " + root.song.title + " by " + root.song.artist;
     accessible-action-default => { root.clicked(); }
@@ -225,7 +230,7 @@ component RewindCard inherits Rectangle {
     Label { x: (54px * Theme.ui-scale); y: (4px * Theme.ui-scale); width: parent.width - (81px * Theme.ui-scale); height: (22px * Theme.ui-scale); text: root.song.title; font-size: (13px * Theme.ui-scale); font-weight: 600; }
     Label { x: (54px * Theme.ui-scale); y: (26px * Theme.ui-scale); width: parent.width - (81px * Theme.ui-scale); height: (19px * Theme.ui-scale); text: root.song.artist; font-size: (11px * Theme.ui-scale); color: Theme.muted; }
     Image { x: parent.width - (24px * Theme.ui-scale); y: (18px * Theme.ui-scale); width: (15px * Theme.ui-scale); height: (15px * Theme.ui-scale); source: @image-url("assets/play.svg"); colorize: Theme.accent; }
-    hit := TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; mouse-cursor: pointer; clicked => { root.clicked(); } }
+    hit := TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; mouse-cursor: pointer; pointer-event(event) => { if event.button == PointerEventButton.right && event.kind == PointerEventKind.up { root.context-at(self.absolute-position.x + self.mouse-x,self.absolute-position.y + self.mouse-y); } } clicked => { root.clicked(); } }
 }
 component Kicker inherits Label {
     font-size: 11px * Theme.ui-scale;
@@ -367,19 +372,6 @@ export component Studio inherits Window {
     in property <string> download-status;
     in property <string> download-path;
     callback download-action(int,int);
-    in-out property <bool> sessions-open;
-    in-out property <string> session-name;
-    in-out property <string> session-code;
-    in property <bool> session-active;
-    in property <bool> session-host;
-    in property <bool> session-relay;
-    in property <bool> session-shared;
-    in property <int> session-me: -1;
-    in property <[string]> session-members;
-    in property <string> session-now;
-    in property <string> session-queue;
-    in property <string> session-status;
-    callback session-action(int);
     in-out property <bool> insights-open;
     in-out property <bool> erase-confirm;
     in property <bool> history-enabled: true;
@@ -418,6 +410,7 @@ export component Studio inherits Window {
     in property <bool> can-hide;
     callback seek(float);
     callback seek-relative(int);
+    in property <image> transfer-cover;
     in property <int> transfer-step;
     in property <string> transfer-message;
     in property <bool> transfer-multiple;
@@ -458,6 +451,46 @@ export component Studio inherits Window {
     callback import-cover(string);
     callback remove-cover();
     callback clear-queue();
+    callback queue-tools(int);
+    in property <bool> can-undo-queue;
+    callback prepare-actions(int,int);
+    callback extra-action(int,int);
+    in property <[ChoiceRow]> actions;
+    property <length> menu-x;
+    property <length> menu-y;
+    property <int> highlight;
+    property <string> menu-title;
+    function context(t: Track, kind: int, px: length, py: length) {
+        root.dismiss-search();
+        root.menu-x = px; root.menu-y = py; root.highlight = 0;
+        root.menu-track = t; root.menu-title = t.title;
+        root.menu-from-queue = kind == 1;
+        root.prepare-actions(t.id,kind);
+        root.song-menu = root.actions.length > 0;
+    }
+    function tile-menu(c: Collection, kind: int, px: length, py: length) {
+        root.dismiss-search();
+        root.menu-x = px; root.menu-y = py; root.highlight = 0;
+        root.menu-title = c.title;
+        root.prepare-actions(c.id,kind);
+        root.song-menu = root.actions.length > 0;
+    }
+    function run-choice(action: int) {
+        root.song-menu = false;
+        if action == 0 { if root.menu-from-queue { root.select-queued(root.menu-track.id); } else { root.select-track(root.menu-track.id); } }
+        else if action == 1 { root.play-next(root.menu-track.id); }
+        else if action == 2 { root.queue-track(root.menu-track.id); }
+        else if action == 3 { root.choose-playlist(root.menu-track.id); }
+        else if action == 4 { root.like-track(root.menu-track.id); }
+        else if action == 7 { if root.menu-from-queue { root.remove-track(root.menu-track.id); } else { root.remove-playlist-track(root.menu-track.id); } }
+        else if action == 5 || action == 6 || action == 8 || action == 9 {
+            if root.menu-from-queue { root.move-queue(root.menu-track.id,action == 5 ? -1 : action == 6 ? 1 : action == 8 ? -100000 : 100000); }
+            else { root.reorder-track(root.menu-track.id,action == 5 ? -1 : action == 6 ? 1 : action == 8 ? -100000 : 100000); }
+        }
+        else if action == 10 { root.open-track-album(root.menu-track.id); }
+        else if action == 12 { root.search(root.menu-track.artist); }
+        else { root.extra-action(root.menu-track.id,action); }
+    }
     callback play-next(int);
     callback play-liked(bool);
     callback shuffle-collection();
@@ -518,6 +551,12 @@ export component Studio inherits Window {
         capture-key-pressed(event) => {
             if event.text == Key.Escape && (root.modal-open || root.suggestions-open || !keyboard.has-focus) {
                 root.close-popup(); accept
+            } else if root.song-menu && event.text == Key.DownArrow {
+                root.highlight = mod(root.highlight + 1,root.actions.length); accept
+            } else if root.song-menu && event.text == Key.UpArrow {
+                root.highlight = mod(root.highlight + root.actions.length - 1,root.actions.length); accept
+            } else if root.song-menu && event.text == Key.Return {
+                if !event.repeat { root.run-choice(root.actions[root.highlight].action); } accept
             } else if !root.modal-open && event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta && !event.modifiers.shift && (event.text == "k" || event.text == "K") {
                 if !event.repeat { input.focus(); if root.live { root.query-edited(root.query); } }
                 accept
@@ -668,18 +707,18 @@ export component Studio inherits Window {
                 Label { x: (20px * Theme.ui-scale); y: (88px * Theme.ui-scale); width: text-w; height: (22px * Theme.ui-scale); text: root.hero.artist; font-size: (13px * Theme.ui-scale); color: Theme.muted; }
                 Primary { x: (20px * Theme.ui-scale); y: (119px * Theme.ui-scale); width: (132px * Theme.ui-scale); height: (35px * Theme.ui-scale); glyph: root.hero.id < 0 ? @image-url("assets/search.svg") : root.hero.id == root.current.id ? @image-url("assets/expand.svg") : @image-url("assets/play.svg"); label: root.hero.id < 0 ? "Explore" : root.hero.id == root.current.id ? "Focus mode" : "Play"; clicked => { if root.hero.id < 0 { root.navigate(1); input.focus(); } else if root.hero.id == root.current.id { root.navigate(11); } else { root.select-track(root.hero.id); } } }
                 if root.hero.id >= 0 && root.content-w >= (470px * Theme.ui-scale): IconButton { label: root.hero.liked ? "Unlike song" : "Like song"; x: (159px * Theme.ui-scale); y: (119px * Theme.ui-scale); width: (35px * Theme.ui-scale); height: (35px * Theme.ui-scale); glyph: @image-url("assets/heart.svg"); heart: true; active: root.hero.liked; clicked => { root.like-track(root.hero.id); } }
-                if root.hero.id >= 0 && root.content-w >= (470px * Theme.ui-scale): IconButton { label: "More song options"; x: (198px * Theme.ui-scale); y: (119px * Theme.ui-scale); width: (35px * Theme.ui-scale); height: (35px * Theme.ui-scale); glyph: @image-url("assets/more.svg"); clicked => { root.menu-from-queue = false; root.menu-track = root.hero; root.song-menu = true; } }
+                if root.hero.id >= 0 && root.content-w >= (470px * Theme.ui-scale): IconButton { label: "More song options"; x: (198px * Theme.ui-scale); y: (119px * Theme.ui-scale); width: (35px * Theme.ui-scale); height: (35px * Theme.ui-scale); glyph: @image-url("assets/more.svg"); clicked => { root.context(root.hero,0,self.absolute-position.x,self.absolute-position.y); } }
                 if root.content-w >= (470px * Theme.ui-scale) && root.hero.album != "": Kicker { x: (20px * Theme.ui-scale); y: (167px * Theme.ui-scale); width: text-w; height: (18px * Theme.ui-scale); text: root.hero.album; font-size: (11px * Theme.ui-scale); }
             }
-            if root.home: Kicker { x: 0px; y: root.rewind-y - (52px * Theme.ui-scale); width: parent.width; height: (16px * Theme.ui-scale); text: root.live ? "BASED ON YOUR MUSIC" : "HISTORY & LIKES"; }
-            if root.home: Label { x: 0px; y: root.rewind-y - (34px * Theme.ui-scale); width: parent.width - (120px * Theme.ui-scale); height: (28px * Theme.ui-scale); text: root.live ? "Songs for you" : "In rotation"; font-size: (20px * Theme.ui-scale); font-weight: 650; }
+            if root.home: Kicker { x: 0px; y: root.rewind-y - (52px * Theme.ui-scale); width: parent.width; height: (16px * Theme.ui-scale); text: root.live ? "RECENT & SAVED" : "HISTORY & LIKES"; }
+            if root.home: Label { x: 0px; y: root.rewind-y - (34px * Theme.ui-scale); width: parent.width - (120px * Theme.ui-scale); height: (28px * Theme.ui-scale); text: root.live ? "Jump back in" : "In rotation"; font-size: (20px * Theme.ui-scale); font-weight: 650; }
             if root.home: Nav { x: parent.width - (125px * Theme.ui-scale); y: root.rewind-y - (38px * Theme.ui-scale); width: (125px * Theme.ui-scale); height: (32px * Theme.ui-scale); label: "Full history"; glyph: @image-url("assets/forward.svg"); clicked => { root.dismiss-search(); root.navigate(3); } }
             if root.home && root.picks.length == 0: EmptyState { x: 0px; y: root.rewind-y; width: parent.width; glyph: @image-url("assets/history.svg"); title: "Nothing in rotation yet"; subtitle: "Play or like a song to bring it here."; }
-            for t[i] in (root.home ? root.picks : []): RewindCard { x: mod(i,root.rewind-cols)*(root.rewind-w+(8px * Theme.ui-scale)); y: root.rewind-y+floor(i/(1.0*root.rewind-cols))*(59px * Theme.ui-scale); width: root.rewind-w; song: t; clicked => { root.dismiss-search(); root.select-track(t.id); } }
-            if root.home: Kicker { x: 0px; y: root.crate-y - (52px * Theme.ui-scale); width: parent.width; height: (16px * Theme.ui-scale); text: root.live ? "MIXES, PLAYLISTS & ALBUMS" : "YOUR LIBRARY"; }
-            if root.home: Label { x: 0px; y: root.crate-y - (34px * Theme.ui-scale); width: parent.width - (140px * Theme.ui-scale); height: (28px * Theme.ui-scale); text: root.live ? "Selected for you" : "Playlists"; font-size: (20px * Theme.ui-scale); font-weight: 650; }
+            for t[i] in (root.home ? root.picks : []): RewindCard { x: mod(i,root.rewind-cols)*(root.rewind-w+(8px * Theme.ui-scale)); y: root.rewind-y+floor(i/(1.0*root.rewind-cols))*(59px * Theme.ui-scale); width: root.rewind-w; song: t; context-at(px,py) => {root.context(t,0,px,py);} clicked => { root.dismiss-search(); root.select-track(t.id); } }
+            if root.home: Kicker { x: 0px; y: root.crate-y - (52px * Theme.ui-scale); width: parent.width; height: (16px * Theme.ui-scale); text: root.live ? "DISCOVERY" : "YOUR LIBRARY"; }
+            if root.home: Label { x: 0px; y: root.crate-y - (34px * Theme.ui-scale); width: parent.width - (140px * Theme.ui-scale); height: (28px * Theme.ui-scale); text: root.live ? "Mixes & discoveries" : "Playlists"; font-size: (20px * Theme.ui-scale); font-weight: 650; }
             if root.home: Nav { x: parent.width - (140px * Theme.ui-scale); y: root.crate-y - (38px * Theme.ui-scale); width: (140px * Theme.ui-scale); height: (32px * Theme.ui-scale); label: "Open playlists"; glyph: @image-url("assets/forward.svg"); clicked => { root.dismiss-search(); root.navigate(6); } }
-            for c[i] in (root.home ? root.shelf : []): Tile { x: mod(i,root.columns)*(root.tile-w+(10px * Theme.ui-scale)); y: root.crate-y+floor(i/(1.0*root.columns))*(root.tile-w+(57px * Theme.ui-scale)); width: root.tile-w; title: c.title; subtitle: c.subtitle; art: c.art; photo: c.cover; has-photo: c.has-cover; spine: root.live ? c.badge : "PLAYLIST"; clicked => { root.dismiss-search(); root.open-shelf(c.id); } }
+            for c[i] in (root.home ? root.shelf : []): Tile { x: mod(i,root.columns)*(root.tile-w+(10px * Theme.ui-scale)); y: root.crate-y+floor(i/(1.0*root.columns))*(root.tile-w+(57px * Theme.ui-scale)); width: root.tile-w; title: c.title; subtitle: c.subtitle; art: c.art; photo: c.cover; has-photo: c.has-cover; spine: root.live ? c.badge : "PLAYLIST"; context-at(px,py) => {root.tile-menu(c,3,px,py);} clicked => { root.dismiss-search(); root.open-shelf(c.id); } }
             if root.home: Rectangle { x: mod(root.shelf.length,root.columns)*(root.tile-w+(10px * Theme.ui-scale))+(6px * Theme.ui-scale); y: root.crate-y+floor(root.shelf.length/(1.0*root.columns))*(root.tile-w+(57px * Theme.ui-scale))+(6px * Theme.ui-scale); width: root.tile-w - (22px * Theme.ui-scale); height: root.tile-w - (22px * Theme.ui-scale); border-radius: (10px * Theme.ui-scale); border-width: (1px * Theme.ui-scale); border-color: Theme.line; background: Theme.panel;
                 Image { x: (parent.width - (25px * Theme.ui-scale))/2; y: parent.height/2 - (29px * Theme.ui-scale); width: (25px * Theme.ui-scale); height: (25px * Theme.ui-scale); source: @image-url("assets/plus.svg"); colorize: Theme.accent; }
                 Label { x: (5px * Theme.ui-scale); y: parent.height/2+(1px * Theme.ui-scale); width: parent.width - (10px * Theme.ui-scale); height: (23px * Theme.ui-scale); text: "New playlist"; horizontal-alignment: center; font-size: (13px * Theme.ui-scale); font-weight: 600; }
@@ -695,7 +734,7 @@ export component Studio inherits Window {
                 IconButton { label: root.liked ? "Unlike song" : "Like song"; available: root.current.id >= 0; x: parent.focus-w+(25px * Theme.ui-scale); y: (226px * Theme.ui-scale); width: (38px * Theme.ui-scale); height: (38px * Theme.ui-scale); glyph: @image-url("assets/heart.svg"); heart: true; active: root.liked; clicked => { root.dismiss-search(); root.toggle-like(); } }
                 if root.current.id >= 0: Primary { x: parent.focus-w+(70px * Theme.ui-scale); y: (225px * Theme.ui-scale); width: (145px * Theme.ui-scale); glyph: @image-url("assets/playlist.svg"); label: "Add to playlist"; clicked => { root.choose-playlist(root.current.id); } }
                 Kicker { x: parent.focus-w+(25px * Theme.ui-scale); y: (290px * Theme.ui-scale); width: parent.width - self.x; height: (18px * Theme.ui-scale); text: root.next-song.id < 0 ? "END OF QUEUE" : "UP NEXT"; }
-                if root.next-song.id >= 0: RewindCard { x: parent.focus-w+(25px * Theme.ui-scale); y: (315px * Theme.ui-scale); width: parent.width - self.x; song: root.next-song; clicked => { root.dismiss-search(); root.select-track(root.next-song.id); } }
+                if root.next-song.id >= 0: RewindCard { x: parent.focus-w+(25px * Theme.ui-scale); y: (315px * Theme.ui-scale); width: parent.width - self.x; song: root.next-song; context-at(px,py) => {root.context(root.next-song,0,px,py);} clicked => { root.dismiss-search(); root.select-track(root.next-song.id); } }
             }
             if root.page == 4 || root.page == 7: Rectangle { x: 0px; y: 0px; width: parent.width; height: (190px * Theme.ui-scale); border-radius: (10px * Theme.ui-scale); background: #25232c; border-width: (1px * Theme.ui-scale); border-color: #3b3743;
                 property <length> cover-w: min((150px * Theme.ui-scale),max((90px * Theme.ui-scale),parent.width*0.25));
@@ -718,7 +757,7 @@ export component Studio inherits Window {
                 Label { x: (76px * Theme.ui-scale); y: (50px * Theme.ui-scale); width: parent.width - (130px * Theme.ui-scale); height: (20px * Theme.ui-scale); text: root.current.artist; font-size: (12px * Theme.ui-scale); color: Theme.muted; }
                 IconButton { label: root.playing ? "Pause" : "Play"; x: parent.width - (48px * Theme.ui-scale); y: (20px * Theme.ui-scale); width: (38px * Theme.ui-scale); height: (38px * Theme.ui-scale); primary: true; glyph: root.playing ? @image-url("assets/pause.svg") : @image-url("assets/play.svg"); clicked => { root.dismiss-search(); root.toggle-play(); } }
             }
-            for c[i] in (root.collection-grid ? root.collections : []): Tile { x: mod(i,root.columns)*(root.tile-w+(10px * Theme.ui-scale)); y: root.collection-y+floor(i/(1.0*root.columns))*(root.tile-w+(57px * Theme.ui-scale)); width: root.tile-w; title: c.title; subtitle: c.subtitle; art: c.art; photo: c.cover; has-photo: c.has-cover; spine: root.page == 12 ? "ARTIST" : root.page == 5 || root.page == 9 ? "ALBUM" : "PLAYLIST"; clicked => { root.dismiss-search(); root.select-collection(c.id); } }
+            for c[i] in (root.collection-grid ? root.collections : []): Tile { x: mod(i,root.columns)*(root.tile-w+(10px * Theme.ui-scale)); y: root.collection-y+floor(i/(1.0*root.columns))*(root.tile-w+(57px * Theme.ui-scale)); width: root.tile-w; title: c.title; subtitle: c.subtitle; art: c.art; photo: c.cover; has-photo: c.has-cover; spine: root.page == 12 ? "ARTIST" : root.page == 5 || root.page == 9 ? "ALBUM" : "PLAYLIST"; context-at(px,py) => {root.tile-menu(c,4,px,py);} clicked => { root.dismiss-search(); root.select-collection(c.id); } }
             if root.collection-grid && root.collections.length == 0: EmptyState { x: 0px; y: root.collection-y; width: parent.width; glyph: root.page == 6 ? @image-url("assets/playlist.svg") : @image-url("assets/disc.svg"); title: root.search-page ? "No collections to display" : root.page == 6 ? "No playlists yet" : "No albums yet"; subtitle: root.search-page ? "Enter a search or wait for results." : root.page == 6 ? "Choose New playlist to start a collection." : "Search for music to discover albums."; }
             for tab[i] in (root.live && root.search-page ? ["Songs","Albums","Playlists","Artists","Library"] : []): Rectangle { x: i*min((104px * Theme.ui-scale), parent.width / 5); y: (80px * Theme.ui-scale); width: min((96px * Theme.ui-scale), parent.width / 5 - (4px * Theme.ui-scale)); height: (36px * Theme.ui-scale); border-radius: (7px * Theme.ui-scale); background: (i == 0 && root.page == 1) || (i == 1 && root.page == 9) || (i == 2 && root.page == 10) || (i == 3 && root.page == 12) || (i == 4 && root.page == 13) ? Theme.selection : Theme.panel;
                 Label { x: 0px; y: 0px; width: parent.width; height: parent.height; text: tab; horizontal-alignment: center; }
@@ -733,7 +772,7 @@ export component Studio inherits Window {
             }
             if root.live && root.page == 1 && root.top-result.id >= 0: Rectangle { x: 0px; y: (125px * Theme.ui-scale); width: parent.width; height: (84px * Theme.ui-scale); background: Theme.panel; border-radius: (10px * Theme.ui-scale); border-color: Theme.line; border-width: (1px * Theme.ui-scale);
                 Kicker { x: (12px * Theme.ui-scale); y: (6px * Theme.ui-scale); width: (160px * Theme.ui-scale); height: (15px * Theme.ui-scale); text: "TOP RESULT"; color: Theme.accent; }
-                RewindCard { x: (8px * Theme.ui-scale); y: (24px * Theme.ui-scale); width: parent.width - (16px * Theme.ui-scale); song: root.top-result; clicked => { root.dismiss-search(); root.select-track(root.top-result.id); } }
+                RewindCard { x: (8px * Theme.ui-scale); y: (24px * Theme.ui-scale); width: parent.width - (16px * Theme.ui-scale); song: root.top-result; context-at(px,py) => {root.context(root.top-result,0,px,py);} clicked => { root.dismiss-search(); root.select-track(root.top-result.id); } }
             }
             if root.live && root.page == 1 && root.can-expand-search: Nav { x: 0px; y: root.song-y+max((78px * Theme.ui-scale),root.songs.length*(65px * Theme.ui-scale))+(4px * Theme.ui-scale); width: (160px * Theme.ui-scale); height: (34px * Theme.ui-scale); label: "More results"; glyph: @image-url("assets/down.svg"); clicked => { root.expand-search(); } }
             if root.live && (root.page == 13 || root.page == 1 || root.page == 2 || root.page == 7 || root.page == 8) && root.library-pages > 1: Rectangle { x: parent.width - (192px * Theme.ui-scale); y: root.song-y+max((78px * Theme.ui-scale),root.songs.length*(65px * Theme.ui-scale))+(4px * Theme.ui-scale); width: (192px * Theme.ui-scale); height: (34px * Theme.ui-scale); background: Theme.bg;
@@ -781,9 +820,11 @@ export component Studio inherits Window {
             if root.live && root.page == 6: Primary { x: (158px * Theme.ui-scale); y: (82px * Theme.ui-scale); width: (180px * Theme.ui-scale); glyph: @image-url("assets/playlist.svg"); label: "Import playlist"; clicked => { root.transfer(0); } }
             if !root.collection-grid && !root.home && root.page != 11 && root.page != 14 && !(root.live && root.page == 4 && root.sort-mode == 0 && root.library-filter == ""): Label { x: 0px; y: root.song-y - (26px * Theme.ui-scale); width: parent.width - (100px * Theme.ui-scale); height: (30px * Theme.ui-scale); text: root.list-title; font-size: (20px * Theme.ui-scale); font-weight: 600; visible: root.page != 7; }
             if root.live && root.page == 2: Nav { x: 0px; y: (170px * Theme.ui-scale); width: (210px * Theme.ui-scale); height: (32px * Theme.ui-scale); glyph: @image-url("assets/repeat.svg"); label: root.autoplay ? "Library autoplay: on" : "Library autoplay: off"; active: root.autoplay; clicked => { root.toggle-autoplay(); } }
+            if root.page == 2 && root.live && root.queue-count > 0: IconButton { label: "Save upcoming as playlist"; x: parent.width - 86px * Theme.ui-scale; y: 10px * Theme.ui-scale; glyph: @image-url("assets/playlist.svg"); clicked => {root.queue-tools(1);} }
+            if root.page == 2 && root.live && root.can-undo-queue: Nav { label: "Undo clear"; x: parent.width - 180px * Theme.ui-scale; y: 9px * Theme.ui-scale; width: 138px * Theme.ui-scale; glyph: @image-url("assets/back.svg"); clicked => {root.queue-tools(2);} }
             if root.page == 2: IconButton { label: "Clear queue"; x: parent.width - (40px * Theme.ui-scale); y: (10px * Theme.ui-scale); glyph: @image-url("assets/trash.svg"); clicked => { root.confirm-clear = true; } }
             if !root.collection-grid && !root.home && root.page != 11 && root.page != 14: Label { x: parent.width - (100px * Theme.ui-scale); y: root.song-y - (26px * Theme.ui-scale); width: (100px * Theme.ui-scale); height: (25px * Theme.ui-scale); text: root.visible-song-count == 1 ? "1 song" : "\{root.visible-song-count} songs"; color: Theme.muted; font-size: (12px * Theme.ui-scale); horizontal-alignment: right; }
-            for t[i] in (!root.collection-grid && !root.home && root.page != 11 && root.page != 14 ? root.songs : []): SongRow { x: 0px; y: root.song-y+i*(65px * Theme.ui-scale); width: parent.width; song: t; number: i+1+root.library-page*40; selected: t.id == root.current.id; reorderable: root.live && (root.page == 2 || root.page == 8 || ((root.page == 4 || (root.page == 7 && (root.playlist-detail || (root.remote-detail && !root.artist-detail)))) && root.sort-mode == 0 && root.library-filter == "")); drag-start => { root.reordering = true; } drag-drop(delta) => { root.reordering = false; root.reorder-track(t.id,delta); } remove-mode: root.page == 2 || (root.page == 7 && root.playlist-detail); library-actions: root.live; like-action => { root.like-track(t.id); } playlist-action => { root.choose-playlist(t.id); } more-action => { root.menu-from-queue = false; root.menu-track = t; root.song-menu = true; } select => { if root.live && (root.page == 2 || root.page == 8) { root.select-queued(t.id); } else { root.select-track(t.id); } } queue-action => { if root.page == 2 { root.remove-track(t.id); } else if root.page == 7 && root.playlist-detail { root.remove-playlist-track(t.id); } else { root.queue-track(t.id); } } }
+            for t[i] in (!root.collection-grid && !root.home && root.page != 11 && root.page != 14 ? root.songs : []): SongRow { x: 0px; y: root.song-y+i*(65px * Theme.ui-scale); width: parent.width; song: t; number: i+1+root.library-page*40; selected: t.id == root.current.id; reorderable: root.live && (root.page == 2 || root.page == 8 || ((root.page == 4 || (root.page == 7 && (root.playlist-detail || (root.remote-detail && !root.artist-detail)))) && root.sort-mode == 0 && root.library-filter == "")); drag-start => { root.reordering = true; } drag-drop(delta) => { root.reordering = false; root.reorder-track(t.id,delta); } remove-mode: root.page == 2 || (root.page == 7 && root.playlist-detail); library-actions: root.live; like-action => { root.like-track(t.id); } playlist-action => { root.choose-playlist(t.id); } context-at(px,py) => {root.context(t,root.page == 2 || root.page == 8 ? 1 : 0,px,py);} more-action => { root.context(t,root.page == 2 || root.page == 8 ? 1 : 0,self.absolute-position.x + self.width - 40px,self.absolute-position.y); } select => { if root.live && (root.page == 2 || root.page == 8) { root.select-queued(t.id); } else { root.select-track(t.id); } } queue-action => { if root.page == 2 { root.remove-track(t.id); } else if root.page == 7 && root.playlist-detail { root.remove-playlist-track(t.id); } else { root.queue-track(t.id); } } }
             if !root.collection-grid && !root.home && root.page != 11 && root.page != 14 && root.songs.length == 0: EmptyState { x: 0px; y: root.song-y+(10px * Theme.ui-scale); width: parent.width; glyph: @image-url("assets/history.svg"); title: root.page == 3 ? "No listening history yet" : root.page == 2 || root.page == 8 ? "The queue is empty" : root.page == 13 ? "Search your library" : root.page == 1 ? "Search for music" : root.library-filter != "" ? "No matching songs" : "No songs here yet";
                 subtitle: root.page == 3 ? "Songs you play will appear here." : root.page == 4 && root.library-filter == "" ? "Select the heart on a song to save it." : root.page == 8 ? "Browse for a file or paste an audio URL above." : root.page == 13 ? "Try a title or artist from your saved music." : root.page == 1 ? "Try a song, artist or album in the search bar." : root.library-filter != "" ? "Try a shorter filter." : "Use a song’s menu to add it here."; }
         }
@@ -815,8 +856,8 @@ export component Studio inherits Window {
                 Label { x: (64px * Theme.ui-scale); y: (4px * Theme.ui-scale); width: (112px * Theme.ui-scale); height: (22px * Theme.ui-scale); text: t.title; font-size: (12px * Theme.ui-scale); font-weight: 600; }
                 Label { x: (64px * Theme.ui-scale); y: (26px * Theme.ui-scale); width: (112px * Theme.ui-scale); height: (18px * Theme.ui-scale); text: t.artist; font-size: (11px * Theme.ui-scale); color: Theme.muted; }
                 Label { x: (181px * Theme.ui-scale); y: 0px; width: (37px * Theme.ui-scale); height: parent.height; text: t.duration; font-size: (10px * Theme.ui-scale); color: Theme.muted; horizontal-alignment: right; }
-                drawer-row-hit := TouchArea { x: root.live && !root.history-tab ? (22px * Theme.ui-scale) : 0px; y: 0px; width: (220px * Theme.ui-scale) - self.x; height: parent.height; mouse-cursor: pointer; clicked => { if root.live { root.select-queued(t.id); } else { root.select-track(t.id); } } }
-                IconButton { label: "More options for " + t.title; x: (222px * Theme.ui-scale); y: (9px * Theme.ui-scale); width: (30px * Theme.ui-scale); height: (30px * Theme.ui-scale); glyph-size: (18px * Theme.ui-scale); glyph: @image-url("assets/more.svg"); clicked => { root.menu-from-queue = true; root.menu-track = t; root.song-menu = true; } }
+                drawer-row-hit := TouchArea { pointer-event(e) => { if e.button == PointerEventButton.right && e.kind == PointerEventKind.up { root.context(t,root.history-tab ? 2 : 1,self.absolute-position.x + self.mouse-x,self.absolute-position.y + self.mouse-y); }} x: root.live && !root.history-tab ? (22px * Theme.ui-scale) : 0px; y: 0px; width: (220px * Theme.ui-scale) - self.x; height: parent.height; mouse-cursor: pointer; clicked => { if root.live { root.select-queued(t.id); } else { root.select-track(t.id); } } }
+                IconButton { label: "More options for " + t.title; x: (222px * Theme.ui-scale); y: (9px * Theme.ui-scale); width: (30px * Theme.ui-scale); height: (30px * Theme.ui-scale); glyph-size: (18px * Theme.ui-scale); glyph: @image-url("assets/more.svg"); clicked => { root.context(t,root.history-tab ? 2 : 1,self.absolute-position.x,self.absolute-position.y); } }
             }
             if root.drawer-songs.length == 0: Label { x: 0px; y: (7px * Theme.ui-scale); width: (252px * Theme.ui-scale); height: (24px * Theme.ui-scale); text: root.history-tab ? "Nothing in history yet." : "Nothing queued."; color: Theme.muted; font-size: (12px * Theme.ui-scale); }
         }
@@ -936,57 +977,6 @@ export component Studio inherits Window {
         }
         if root.timed: Label { x: parent.width - 106px; y: 65px; width: 95px; height: 40px; text: "\{root.lyric-offset} ms"; color: Theme.accent; font-size: 13px; }
     }
-    if root.sessions-open: Rectangle {
-        width: parent.width; height: parent.height; background: #00000099;
-        TouchArea { clicked => { root.sessions-open = false; } }
-        Rectangle {
-            x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
-            width: min(parent.width - 32px, 540px * Theme.ui-scale);
-            height: min(parent.height - 32px, (root.session-active ? 580px : 432px) * Theme.ui-scale);
-            background: Theme.rail; border-radius: 15px; border-width: 1px; border-color: Theme.line;
-            TouchArea {}
-            Label { x: 22px; y: 10px; height: 52px * Theme.ui-scale; width: parent.width - 84px; font-size: 24px * Theme.ui-scale; font-weight: 700; text: "Sondle Sessions"; }
-            IconButton { x: parent.width - self.width - 16px; y: 15px; glyph: @image-url("assets/close.svg"); label: "Close sessions"; clicked => { root.sessions-open = false; } }
-            Flickable {
-                x: 22px; y: 66px * Theme.ui-scale; width: parent.width - 44px; height: parent.height - 82px * Theme.ui-scale;
-                content-width: self.width; content-height: (root.session-active ? 384px + root.session-members.length * 42px : 350px) * Theme.ui-scale;
-                Kicker { y: 0px; width: parent.width; height: 20px * Theme.ui-scale; text: root.session-active ? "SESSION CODE   /   SAME NETWORK" : "SAME NETWORK   /   UP TO 8 LISTENERS"; }
-                if !root.session-active: Rectangle {
-                    y: 30px * Theme.ui-scale; width: parent.width; height: 99px * Theme.ui-scale;
-                    Label { width: parent.width; height: 51px * Theme.ui-scale; wrap: word-wrap; text: "Invite people on your trusted Wi-Fi for up to four hours. Each player streams independently. Only track IDs and session activity are shared."; color: Theme.muted; }
-                    Rectangle {
-                        y: 60px * Theme.ui-scale; width: parent.width; height: 42px * Theme.ui-scale; background: Theme.bg; border-radius: 7px;
-                        Label { x: 10px; y: 0px; width: 110px * Theme.ui-scale; height: parent.height; text: "Display name"; color: Theme.muted; }
-                        TextInput { x: 124px * Theme.ui-scale; y: 0px; width: parent.width - 138px * Theme.ui-scale; height: parent.height; vertical-alignment: center; accessible-label: "Temporary display name"; single-line: true; color: Theme.text; text <=> root.session-name; }
-                    }
-                }
-                if !root.session-active: Primary { y: 144px * Theme.ui-scale; width: parent.width; label: "Start a Session"; glyph: @image-url("assets/plus.svg"); clicked => { root.session-action(0); } }
-                if !root.session-active: Kicker { y: 200px * Theme.ui-scale; width: parent.width; height: 21px * Theme.ui-scale; text: "OR ENTER A SESSION CODE"; }
-                Rectangle {
-                    y: (root.session-active ? 30px : 230px) * Theme.ui-scale; width: parent.width - 148px * Theme.ui-scale; height: 42px * Theme.ui-scale; background: Theme.bg; border-radius: 7px;
-                    code-input := TextInput { x: 10px; y: 0px; width: parent.width - 20px; height: parent.height; vertical-alignment: center; accessible-label: "Session code"; single-line: true; color: Theme.accent; text <=> root.session-code; read-only: root.session-active; font-size: 15px * Theme.ui-scale; accepted => { if !root.session-active { root.session-action(1); } } }
-                }
-                Nav { x: parent.width - 141px * Theme.ui-scale; y: (root.session-active ? 33px : 233px) * Theme.ui-scale; width: 141px * Theme.ui-scale; glyph: @image-url("assets/forward.svg"); label: root.session-active ? "Copy code" : "Join a Session"; clicked => { if root.session-active { code-input.select-all(); code-input.copy(); } else { root.session-action(1); } } }
-                Label { y: (root.session-active ? 78px : 281px) * Theme.ui-scale; width: parent.width; height: 45px * Theme.ui-scale; wrap: word-wrap; color: Theme.accent; text: root.session-status; }
-                if root.session-active: Rectangle {
-                    y: 134px * Theme.ui-scale; width: parent.width; height: (245px + root.session-members.length * 42px) * Theme.ui-scale;
-                    Kicker { width: parent.width; height: 18px * Theme.ui-scale; text: "NOW PLAYING   /   UP NEXT"; }
-                    Label { y: 24px * Theme.ui-scale; height: 24px * Theme.ui-scale; width: parent.width; font-size: 18px * Theme.ui-scale; font-weight: 600; text: root.session-now; }
-                    Label { y: 51px * Theme.ui-scale; height: 24px * Theme.ui-scale; width: parent.width; color: Theme.muted; text: root.session-queue == "" ? "Use Add to queue on a catalogue song to share it." : root.session-queue; }
-                    Nav { y: 84px * Theme.ui-scale; width: parent.width; label: root.session-shared ? "Everyone can control playback" : "Host controls playback • All can add songs"; glyph: @image-url("assets/queue.svg"); active: root.session-shared; clicked => { if root.session-host { root.session-action(3); } } }
-                    Kicker { y: 136px * Theme.ui-scale; height: 18px * Theme.ui-scale; width: parent.width; text: "LISTENERS"; }
-                    for person[i] in root.session-members: Rectangle {
-                        y: (157px + 42px * i) * Theme.ui-scale; width: parent.width; height: 41px * Theme.ui-scale;
-                        Label { width: root.session-host ? parent.width - 234px * Theme.ui-scale : parent.width; height: parent.height; text: person; color: root.session-me == i ? Theme.accent : Theme.text; }
-                        if root.session-host && root.session-me != i: Nav { x: parent.width - 232px * Theme.ui-scale; width: 125px * Theme.ui-scale; glyph: @image-url("assets/forward.svg"); label: "Make host"; clicked => { root.session-action(10 + i); } }
-                        if root.session-host && root.session-me != i && i > 0: Nav { x: parent.width - 106px * Theme.ui-scale; width: 106px * Theme.ui-scale; glyph: @image-url("assets/close.svg"); label: "Remove"; clicked => { root.session-action(20 + i); } }
-                    }
-                    Primary { y: (177px + 42px * root.session-members.length) * Theme.ui-scale; width: 183px * Theme.ui-scale; glyph: @image-url("assets/close.svg"); label: root.session-relay ? "End Session" : "Leave Session"; clicked => { root.session-action(2); } }
-                    if root.session-host && !root.session-relay: Nav { x: 192px * Theme.ui-scale; y: (177px + 42px * root.session-members.length) * Theme.ui-scale; width: 160px * Theme.ui-scale; glyph: @image-url("assets/close.svg"); label: "End for all"; clicked => { root.session-action(4); } }
-                }
-            }
-        }
-    }
     if root.insights-open: Rectangle {
         x: 0px; y: 0px; width: parent.width; height: parent.height; background: #00000099;
         TouchArea { clicked => { root.insights-open = false; } }
@@ -1015,7 +1005,7 @@ export component Studio inherits Window {
         width: parent.width; height: parent.height; background: #00000088;
         TouchArea { clicked => { root.settings-open = false; root.confirm-deletion = false; } }
         Rectangle {
-            width: min(570px * Theme.ui-scale, parent.width - 32px); height: min(parent.height - 32px, root.update-configured || root.cloud-configured ? 545px * Theme.ui-scale : 335px);
+            width: min(570px * Theme.ui-scale, parent.width - 32px); height: min(parent.height - 32px, root.update-configured || root.cloud-configured ? 495px * Theme.ui-scale : 335px);
             x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
             background: Theme.rail; border-radius: 14px; border-width: 1px; border-color: Theme.line;
             TouchArea {}
@@ -1023,17 +1013,16 @@ export component Studio inherits Window {
             IconButton { x: parent.width - 55px; y: 14px; label: "Close settings"; glyph: @image-url("assets/close.svg"); clicked => { root.settings-open = false; } }
             Flickable {
                 x: 24px; width: parent.width - 48px; y: 65px; height: parent.height - 85px;
-                content-width: self.width; content-height: (root.can-hide ? 488px : 432px) * Theme.ui-scale;
+                content-width: self.width; content-height: (root.can-hide ? 438px : 382px) * Theme.ui-scale;
                 Kicker { x: 0px; y: 0px; width: parent.width; height: 23px * Theme.ui-scale; text: "LISTENING"; }
                 Nav { y: 28px * Theme.ui-scale; width: parent.width; glyph: @image-url("assets/volume.svg"); label: "Audio"; clicked => { root.settings-open = false; root.audio-open = true; root.audio-action(30,0); } }
                 Nav { y: 78px * Theme.ui-scale; width: parent.width; glyph: @image-url("assets/folder.svg"); label: "Downloads and offline mode"; clicked => { root.settings-open = false; root.downloads-open = true; } }
-                Nav { y: 128px * Theme.ui-scale; width: parent.width; glyph: @image-url("assets/wave.svg"); label: "Sondle Sessions"; clicked => { root.settings-open = false; root.sessions-open = true; } }
-                Kicker { x: 0px; y: 188px * Theme.ui-scale; width: parent.width; height: 23px * Theme.ui-scale; text: "LIBRARY AND PRIVACY"; }
-                Nav { y: 216px * Theme.ui-scale; width: parent.width; glyph: @image-url("assets/playlist.svg"); label: "Connections and imports"; clicked => { root.settings-open = false; root.transfer(0); } }
-                Nav { y: 266px * Theme.ui-scale; width: parent.width; glyph: @image-url("assets/panel.svg"); label: "Backup and restore"; clicked => { root.settings-open = false; root.backup-open = true; root.confirm-deletion = false; } }
-                Nav { y: 316px * Theme.ui-scale; width: parent.width; glyph: @image-url("assets/history.svg"); label: "Listening history and Discord"; clicked => { root.settings-open = false; root.insights-open = true; root.erase-confirm = false; root.insights(0); } }
-                Nav { y: 366px * Theme.ui-scale; width: parent.width; glyph: @image-url("assets/down.svg"); label: root.has-update ? "Software updates  ·  Update available" : "Software updates and release notes"; clicked => { root.settings-open = false; root.show-lyrics = false; root.navigate(14); } }
-                if root.can-hide: Nav { y: 416px * Theme.ui-scale; width: parent.width; glyph: @image-url("assets/disc.svg"); label: root.hidden-track ? "Include this track in mixes" : "Hide this track from mixes"; clicked => { root.preferences(4); } }
+                Kicker { x: 0px; y: 138px * Theme.ui-scale; width: parent.width; height: 23px * Theme.ui-scale; text: "LIBRARY AND PRIVACY"; }
+                Nav { y: 166px * Theme.ui-scale; width: parent.width; glyph: @image-url("assets/playlist.svg"); label: "Connections and imports"; clicked => { root.settings-open = false; root.transfer(0); } }
+                Nav { y: 216px * Theme.ui-scale; width: parent.width; glyph: @image-url("assets/panel.svg"); label: "Backup and restore"; clicked => { root.settings-open = false; root.backup-open = true; root.confirm-deletion = false; } }
+                Nav { y: 266px * Theme.ui-scale; width: parent.width; glyph: @image-url("assets/history.svg"); label: "Listening history and Discord"; clicked => { root.settings-open = false; root.insights-open = true; root.erase-confirm = false; root.insights(0); } }
+                Nav { y: 316px * Theme.ui-scale; width: parent.width; glyph: @image-url("assets/down.svg"); label: root.has-update ? "Software updates  ·  Update available" : "Software updates and release notes"; clicked => { root.settings-open = false; root.show-lyrics = false; root.navigate(14); } }
+                if root.can-hide: Nav { y: 366px * Theme.ui-scale; width: parent.width; glyph: @image-url("assets/disc.svg"); label: root.hidden-track ? "Include this track in mixes" : "Hide this track from mixes"; clicked => { root.preferences(4); } }
             }
         }
     }
@@ -1202,30 +1191,24 @@ export component Studio inherits Window {
             }
         }
     }
-    if root.song-menu: Rectangle { x: 0px; y: 0px; width: parent.width; height: parent.height; background: #00000066;
-        TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; clicked => { root.song-menu = false; } }
-        Rectangle { x: (parent.width - (320px * Theme.ui-scale))/2; y: (parent.height - self.height)/2; width: (320px * Theme.ui-scale); height: min((520px * Theme.ui-scale),parent.height - (40px * Theme.ui-scale)); background: Theme.panel; border-radius: (15px * Theme.ui-scale); border-width: (1px * Theme.ui-scale); border-color: Theme.line;
-            TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; }
-            Cover { x: (14px * Theme.ui-scale); y: (14px * Theme.ui-scale); width: (44px * Theme.ui-scale); height: (44px * Theme.ui-scale); art: root.menu-track.art; photo: root.menu-track.cover; has-photo: root.menu-track.has-cover; }
-            Label { x: (68px * Theme.ui-scale); y: (12px * Theme.ui-scale); width: (202px * Theme.ui-scale); height: (24px * Theme.ui-scale); text: root.menu-track.title; font-weight: 600; }
-            Label { x: (68px * Theme.ui-scale); y: (36px * Theme.ui-scale); width: (202px * Theme.ui-scale); height: (20px * Theme.ui-scale); text: root.menu-track.artist; color: Theme.muted; font-size: (12px * Theme.ui-scale); }
-            IconButton { label: "Close song menu"; x: (278px * Theme.ui-scale); y: (14px * Theme.ui-scale); glyph: @image-url("assets/close.svg"); clicked => { root.song-menu = false; } }
-            Flickable { x: 0px; y: (68px * Theme.ui-scale); width: parent.width; height: parent.height - (77px * Theme.ui-scale); content-width: self.width; content-height: (440px * Theme.ui-scale);
-            for n[i] in [{label:"Play now",glyph:@image-url("assets/play.svg"),action:0},{label:"Play next",glyph:@image-url("assets/next.svg"),action:1},{label:"Add to queue",glyph:@image-url("assets/queue.svg"),action:2},{label:"Add to playlist",glyph:@image-url("assets/playlist.svg"),action:3},{label:root.menu-track.liked ? "Unlike" : "Like song",glyph:@image-url("assets/heart.svg"),action:4},{label:"Move up",glyph:@image-url("assets/up.svg"),action:5},{label:"Move down",glyph:@image-url("assets/down.svg"),action:6},{label:!root.menu-from-queue && root.playlist-detail && root.page == 7 ? "Remove from playlist" : "Remove from queue",glyph:@image-url("assets/trash.svg"),action:7},{label:"Move to start",glyph:@image-url("assets/up.svg"),action:8},{label:"Move to end",glyph:@image-url("assets/down.svg"),action:9},{label:"Open album",glyph:@image-url("assets/disc.svg"),action:10}]: Nav {
-                x: (9px * Theme.ui-scale); y: i*(40px * Theme.ui-scale); width: parent.width - (18px * Theme.ui-scale); label: n.label; glyph: n.glyph; clicked => {
-                    root.song-menu = false;
-                    if n.action == 0 { if root.menu-from-queue { root.select-queued(root.menu-track.id); } else { root.select-track(root.menu-track.id); } }
-                    if n.action == 1 { root.play-next(root.menu-track.id); }
-                    if n.action == 2 { root.queue-track(root.menu-track.id); }
-                    if n.action == 3 { root.choose-playlist(root.menu-track.id); }
-                    if n.action == 4 { root.like-track(root.menu-track.id); }
-                    if n.action == 5 { if !root.menu-from-queue && (root.page == 4 || (root.page == 7 && (root.playlist-detail || (root.remote-detail && !root.artist-detail)))) { root.reorder-track(root.menu-track.id,-1); } else { root.move-queue(root.menu-track.id,-1); } }
-                    if n.action == 6 { if !root.menu-from-queue && (root.page == 4 || (root.page == 7 && (root.playlist-detail || (root.remote-detail && !root.artist-detail)))) { root.reorder-track(root.menu-track.id,1); } else { root.move-queue(root.menu-track.id,1); } }
-                    if n.action == 7 { if !root.menu-from-queue && root.playlist-detail && root.page == 7 { root.remove-playlist-track(root.menu-track.id); } else { root.remove-track(root.menu-track.id); } }
-                    if n.action == 8 || n.action == 9 { if !root.menu-from-queue && (root.page == 4 || (root.page == 7 && (root.playlist-detail || (root.remote-detail && !root.artist-detail)))) { root.reorder-track(root.menu-track.id,n.action == 8 ? -100000 : 100000); } else { root.move-queue(root.menu-track.id,n.action == 8 ? -100000 : 100000); } }
-                    if n.action == 10 { root.open-track-album(root.menu-track.id); }
+    if root.song-menu: Rectangle {
+        TouchArea { clicked => {root.song-menu = false;} pointer-event(e) => {if e.button == PointerEventButton.right && e.kind == PointerEventKind.up {root.song-menu = false;}} }
+        Rectangle {
+            x: clamp(root.menu-x, 6px, parent.width - self.width - 6px);
+            y: clamp(root.menu-y, 6px, parent.height - self.height - 6px);
+            width: min(parent.width - 12px, 255px * Theme.ui-scale);
+            height: min(parent.height - 12px, (48px + root.actions.length * 34px) * Theme.ui-scale);
+            border-radius: 10px; background: Theme.panel; border-width: 1px; border-color: Theme.line;
+            TouchArea {}
+            Label { x: 12px; width: parent.width - 24px; height: 40px * Theme.ui-scale; color: Theme.accent; text: root.menu-title; overflow: elide; font-weight: 600; }
+            Flickable { x: 6px; y: 40px * Theme.ui-scale; width: parent.width - 12px; height: parent.height - self.y - 5px; content-width: self.width; content-height: root.actions.length * 34px * Theme.ui-scale;
+                content-y: min(0px,max(self.height - self.content-height, self.height - (root.highlight + 1) * 34px * Theme.ui-scale));
+                for n[i] in root.actions: Rectangle {
+                    y: i * 34px * Theme.ui-scale; height: 34px * Theme.ui-scale; width: parent.width; border-radius: 6px;
+                    background: hit.has-hover ? Theme.hover : root.highlight == i ? Theme.selection : transparent;
+                    Label { x: 10px; width: parent.width - 20px; height: parent.height; text: n.label; font-size: 14px * Theme.ui-scale; }
+                    hit := TouchArea { accessible-role: button; accessible-label: n.label; accessible-action-default => {root.run-choice(n.action);} mouse-cursor: pointer; clicked => { root.run-choice(n.action); } }
                 }
-            }
             }
         }
     }
@@ -1258,7 +1241,7 @@ export component Studio inherits Window {
         Rectangle { x: (parent.width - (498px * Theme.ui-scale))/2; y: (parent.height - (375px * Theme.ui-scale))/2; width: (498px * Theme.ui-scale); height: (375px * Theme.ui-scale); border-radius: (16px * Theme.ui-scale); background: Theme.panel; border-width: (1px * Theme.ui-scale); border-color: Theme.line;
             TouchArea { x: (0px * Theme.ui-scale); y: (0px * Theme.ui-scale); width: parent.width; height: parent.height; }
             Kicker { x: (22px * Theme.ui-scale); y: (19px * Theme.ui-scale); width: (330px * Theme.ui-scale); height: (15px * Theme.ui-scale); text: "YOUR LIBRARY"; color: Theme.accent; }
-            Label { x: (22px * Theme.ui-scale); y: (40px * Theme.ui-scale); width: (330px * Theme.ui-scale); height: (38px * Theme.ui-scale); text: root.transfer-step == 3 ? "Review tracks" : root.transfer-step == 4 ? "Resolve track" : root.transfer-step == 5 ? "Import songs" : "Import music"; font-size: (24px * Theme.ui-scale); font-weight: 700; }
+            Label { x: (22px * Theme.ui-scale); y: (40px * Theme.ui-scale); width: (330px * Theme.ui-scale); height: (38px * Theme.ui-scale); text: root.transfer-step == 3 ? "Review tracks" : root.transfer-step == 4 ? "Resolve track" : root.transfer-step == 6 ? "Move from Spotify" : root.transfer-step == 5 ? "Import songs" : "Import music"; font-size: (24px * Theme.ui-scale); font-weight: 700; }
             IconButton { label: "Close playlist form"; x: parent.width - (48px * Theme.ui-scale); y: (20px * Theme.ui-scale); glyph: @image-url("assets/close.svg"); clicked => { root.playlist-form = 0; } }
             if root.transfer-step == 0 || root.transfer-step == 3: Label { x: (22px * Theme.ui-scale); y: (80px * Theme.ui-scale); width: parent.width - (44px * Theme.ui-scale); height: (28px * Theme.ui-scale); text: root.transfer-step == 0 ? "Spotify or YouTube · track, album or playlist" : "Playlist name"; }
             if root.transfer-step == 0 || root.transfer-step == 3: Rectangle { x: (22px * Theme.ui-scale); y: (114px * Theme.ui-scale); width: (454px * Theme.ui-scale); height: (42px * Theme.ui-scale); border-radius: (9px * Theme.ui-scale); background: Theme.bg; border-width: (1px * Theme.ui-scale); border-color: Theme.line;
@@ -1277,6 +1260,25 @@ export component Studio inherits Window {
             if root.transfer-step == 3 && root.transfer-multiple: IconButton { x: 70px * Theme.ui-scale; y: 250px * Theme.ui-scale; label: "Next track"; glyph: @image-url("assets/forward.svg"); clicked => { root.transfer(19); } }
             if root.transfer-step == 3 && root.transfer-retry: Nav { x: 134px * Theme.ui-scale; y: 246px * Theme.ui-scale; width: 140px * Theme.ui-scale; label: "Retry"; glyph: @image-url("assets/forward.svg"); clicked => { root.transfer(13); } }
             if root.transfer-step == 3 && root.transfer-retry: Nav { x: 284px * Theme.ui-scale; y: 246px * Theme.ui-scale; width: 185px * Theme.ui-scale; label: "Resolve"; glyph: @image-url("assets/playlist.svg"); clicked => { root.transfer(14); } }
+            if root.transfer-step == 6: Rectangle {
+                x: 22px * Theme.ui-scale; y: 76px * Theme.ui-scale; width: parent.width - 44px * Theme.ui-scale; height: 290px * Theme.ui-scale;
+                Label { width: parent.width; height: 24px * Theme.ui-scale; text: root.playlist-name; color: Theme.accent; overflow: elide; }
+                Label { y: 27px * Theme.ui-scale; width: parent.width; height: 55px * Theme.ui-scale; font-size: 13px * Theme.ui-scale; wrap: word-wrap; text: root.transfer-message; }
+                Primary { y: 86px * Theme.ui-scale; width: 265px * Theme.ui-scale; label: "Transfer to YouTube Music"; glyph: @image-url("assets/forward.svg"); clicked => {root.transfer(22);} }
+                Nav { x: 275px * Theme.ui-scale; y: 86px * Theme.ui-scale; width: 173px * Theme.ui-scale; label: "Soundiiz"; glyph: @image-url("assets/forward.svg"); clicked => {root.transfer(23);} }
+                Label { y: 128px * Theme.ui-scale; height: 32px * Theme.ui-scale; width: parent.width; font-size: 12px * Theme.ui-scale; color: Theme.muted; text: "Free limits may change · TuneMyMusic 500 tracks · Soundiiz 200 per list"; wrap: word-wrap; }
+                Rectangle { y: 163px * Theme.ui-scale; width: parent.width; height: 50px * Theme.ui-scale; border-radius: 7px; background: Theme.bg; clip: true;
+                    if root.transfer-link == "": Label { x: 10px; width: parent.width - 20px; height: parent.height; color: Theme.dim; text: "YouTube Music link · one per line to merge"; }
+                    dest := TextInput { x: 10px; y: 4px; width: parent.width - 20px; height: parent.height - 8px; accessible-label: "YouTube Music playlist links in order"; text <=> root.transfer-link; color: Theme.text; single-line: false; }
+                }
+                Nav { y: 215px * Theme.ui-scale; width: 120px * Theme.ui-scale; label: "Paste"; glyph: @image-url("assets/playlist.svg"); clicked => {dest.focus(); dest.select-all(); dest.paste(); root.transfer(24);} }
+                Nav { x: 122px * Theme.ui-scale; y: 215px * Theme.ui-scale; width: 145px * Theme.ui-scale; label: "Use songs"; glyph: @image-url("assets/queue.svg"); clicked => {root.transfer(26);} }
+                Primary { x: 269px * Theme.ui-scale; y: 216px * Theme.ui-scale; width: 185px * Theme.ui-scale; label: "Read & merge"; glyph: @image-url("assets/check.svg"); clicked => {root.transfer(24);} }
+                Label { x: 8px; y: 257px * Theme.ui-scale; height: 31px * Theme.ui-scale; width: 220px * Theme.ui-scale; color: Theme.muted; font-size: 12px * Theme.ui-scale; text: "Close to resume later"; }
+                Nav { x: 253px * Theme.ui-scale; y: 251px * Theme.ui-scale; width: 200px * Theme.ui-scale; label: "Discard transfer"; glyph: @image-url("assets/close.svg"); clicked => {root.transfer(25);} }
+            }
+            if root.transfer-step == 3 && root.transfer-cover.width > 0: Image { x: 398px * Theme.ui-scale; y: 55px * Theme.ui-scale; width: 52px * Theme.ui-scale; height: self.width; source: root.transfer-cover; }
+            if root.transfer-step == 3 && root.transfer-ready: Nav { x: 144px * Theme.ui-scale; y: 311px * Theme.ui-scale; width: 140px * Theme.ui-scale; glyph: @image-url("assets/play.svg"); label: "Save & play"; clicked => {root.transfer(27);} }
             if root.transfer-step == 5: Label { x: 22px * Theme.ui-scale; y: 80px * Theme.ui-scale; width: 454px * Theme.ui-scale; height: 26px * Theme.ui-scale; text: root.playlist-name; overflow: elide; }
             if root.transfer-step == 5: Label { x: 22px * Theme.ui-scale; y: 112px * Theme.ui-scale; width: 454px * Theme.ui-scale; height: 54px * Theme.ui-scale; font-size: 14px * Theme.ui-scale; text: root.transfer-message; wrap: word-wrap; }
             if root.transfer-step == 5: Rectangle { x: 22px * Theme.ui-scale; y: 168px * Theme.ui-scale; width: 454px * Theme.ui-scale; height: 78px * Theme.ui-scale; background: Theme.bg; border-radius: 8px * Theme.ui-scale; clip: true;
@@ -1295,11 +1297,11 @@ export component Studio inherits Window {
             if root.transfer-step == 4: Nav { x: 270px * Theme.ui-scale; y: 240px * Theme.ui-scale; width: 204px * Theme.ui-scale; glyph: @image-url("assets/playlist.svg"); label: "Back to review"; clicked => { root.transfer(17); } }
             if root.transfer-step == 4: Primary { x: 248px * Theme.ui-scale; y: 311px * Theme.ui-scale; width: 226px * Theme.ui-scale; label: "Use recording"; glyph: @image-url("assets/check.svg"); clicked => { root.transfer(15); } }
             if root.transfer-step == 2 && root.can-finish-transfer: Primary { x: 245px * Theme.ui-scale; y: 311px * Theme.ui-scale; width: 225px * Theme.ui-scale; label: "Use matches so far"; glyph: @image-url("assets/check.svg"); clicked => { root.transfer(12); } }
-            if root.transfer-step < 4: Label { x: (22px * Theme.ui-scale); y: root.transfer-step == 0 ? (270px * Theme.ui-scale) : root.transfer-step == 3 ? (164px * Theme.ui-scale) : (85px * Theme.ui-scale); height: (78px * Theme.ui-scale); width: parent.width - (44px * Theme.ui-scale); font-size: (14px * Theme.ui-scale); vertical-alignment: top; wrap: word-wrap; text: root.transfer-message == "" ? "Paste a public YouTube link or multiple Spotify track links. For a Spotify playlist, you may need to copy the songs together." : root.transfer-message; }
+            if root.transfer-step < 4: Label { x: (22px * Theme.ui-scale); y: root.transfer-step == 0 ? (270px * Theme.ui-scale) : root.transfer-step == 3 ? (164px * Theme.ui-scale) : (85px * Theme.ui-scale); height: (78px * Theme.ui-scale); width: parent.width - (44px * Theme.ui-scale); font-size: (14px * Theme.ui-scale); vertical-alignment: top; wrap: word-wrap; text: root.transfer-message == "" ? "Spotify playlist? Transfer it through YouTube Music. Public and unlisted YouTube links work without connecting. Google sign-in may be tester-only." : root.transfer-message; }
             if root.transfer-step == 1 && root.transfer-multiple: Nav { x: (22px * Theme.ui-scale); y: (170px * Theme.ui-scale); width: (158px * Theme.ui-scale); label: "Previous"; glyph: @image-url("assets/playlist.svg"); clicked => { root.transfer(2); } }
             if root.transfer-step == 1 && root.transfer-multiple: Nav { x: (190px * Theme.ui-scale); y: (170px * Theme.ui-scale); width: (140px * Theme.ui-scale); label: "Next"; glyph: @image-url("assets/forward.svg"); clicked => { root.transfer(3); } }
             if root.transfer-step == 1: Label { x: (22px * Theme.ui-scale); y: (219px * Theme.ui-scale); width: parent.width - (44px * Theme.ui-scale); height: (82px * Theme.ui-scale); font-size: (15px * Theme.ui-scale); wrap: word-wrap; text: root.transfer-help; }
-            Nav { x: (22px * Theme.ui-scale); y: (311px * Theme.ui-scale); width: (140px * Theme.ui-scale); glyph: @image-url("assets/close.svg"); label: "Cancel"; clicked => { root.playlist-form = 0; } }
+            if root.transfer-step != 6: Nav { x: (22px * Theme.ui-scale); y: (311px * Theme.ui-scale); width: (130px * Theme.ui-scale); glyph: @image-url("assets/close.svg"); label: "Cancel"; clicked => { root.playlist-form = 0; } }
             if root.transfer-step == 1 && root.spotify-preview: Nav { x: 22px * Theme.ui-scale; y: 170px * Theme.ui-scale; width: 240px * Theme.ui-scale; label: "Open on Spotify"; glyph: @image-url("assets/forward.svg"); clicked => { root.transfer(10); } }
             if (root.transfer-step == 1 && (!root.spotify-preview || root.spotify-configured)) || (root.transfer-step == 3 && root.transfer-ready): Primary { x: parent.width - (212px * Theme.ui-scale); y: (311px * Theme.ui-scale); width: (190px * Theme.ui-scale); glyph: @image-url("assets/check.svg"); label: root.transfer-step == 1 ? (root.spotify-preview ? "Continue" : root.browsing ? "Open selection" : "Match tracks") : "Save playlist"; clicked => { root.transfer(root.transfer-step == 1 ? 4 : 5); } }
         }

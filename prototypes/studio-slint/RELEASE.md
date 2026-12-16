@@ -1,17 +1,15 @@
-# Sondle 0.1.1 for Windows x64
+# Sondle 0.1.2 for Windows x64
 
 ## Changelog
 
-* A refused audio link leaves the playback cache immediately. If YouTube refuses a media request, Sondle can move on to one different track already in your queue. Repeated denials, login requirements and rate limits still stop playback.
-* Paste multiple Spotify track links together, or use **Paste songs** for a list of **Artist - Title** lines. Sondle keeps the original order and repeated tracks and shows how many entries need review.
-* A Spotify playlist link opens a song input with the playlist name. If you already have an authorized Spotify connection, Sondle first checks for an owned playlist it can read directly. A shared playlist URL alone cannot supply a complete track list.
+* Move Spotify playlists through TuneMyMusic or Soundiiz in your browser. Return to Connections and imports to review one or more YouTube Music links in order. Closing the dialog keeps a local transfer draft. Use Discard transfer to start over.
+* Review Exportify CSV, extended M3U and M3U8 labels, and text song lists alongside Spotify account JSON and YouTube Takeout. Check source totals before saving. Save & play opens the playlist and starts playback.
+* Home separates Jump back in from discovery. Daily mixes limit repeated recording families. Side streets favors unheard songs, Deep cuts explores less played material and Heavy rotation keeps familiar tracks.
+* Right-click songs or collection covers for relevant actions. Not interested hides recommendations without deleting saved music. Right-click the saved song to restore it. Save upcoming catalogue songs as a playlist, duplicate local playlists and undo a queue clear of up to 256 tracks while the queue is empty.
+* Removed LAN listening rooms. Playback state, private backups and account connections remain available.
 
 ## Technical details
 
-The native player starts with a small audio prefix. During steady playback it requests up to 256 KiB at once for versioned audio and goes back to 64 KiB after transient failures. It never retries a refused range. These changes reduce requests and the impact of a refusal. YouTube still controls access to each recording.
+The native InnerTube player retains the 0.1.1 stream ticket, denial handling and range reader. Home requests at most two artist searches per five-minute refresh, waits during foreground preparation and keeps at most 48 fresh candidates. Ranking uses local likes, playlist membership, completion, skips, explicit topics, time decay and version preferences. Explicit searches alone cannot create positive artist affinity.
 
-MusicBrainz checks groups of up to 25 canonical track links. Coverage varies. Unidentified tracks keep their original positions for manual resolution. The count reflects the pasted selection, which can differ from the number of tracks on Spotify. No new runtime or background service is required.
-
-## Installation
-
-Close Sondle and run Sondle-Setup-x64.exe, or extract the portable ZIP into a new directory. Keep your existing Sondle profile. The installer has no Windows Authenticode signature.
+Transfer services have separate accounts, privacy terms and limits. They may miss or substitute songs. Compare the service report and destination playlist with your source. Google library sign-in may be restricted to approved testers. A public or unlisted playlist link can work without Sondle sign-in. Availability depends on the provider.

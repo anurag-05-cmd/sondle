@@ -9,9 +9,6 @@ mod presence {
 mod accounts {
     include!("accounts.rs");
 }
-mod sessions {
-    include!("sessions.rs");
-}
 mod imports {
     include!("imports.rs");
 }
@@ -139,8 +136,7 @@ struct Group {
 fn same_pick(a: &Item, b: &Item) -> bool {
     a.entry == b.entry
         || (!a.subtitle.is_empty()
-            && a.title.eq_ignore_ascii_case(&b.title)
-            && a.subtitle.eq_ignore_ascii_case(&b.subtitle))
+            && ranking::family(&a.subtitle, &a.title).0 == ranking::family(&b.subtitle, &b.title).0)
 }
 
 impl Group {
@@ -251,7 +247,6 @@ fn read_items(v: &serde_json::Value, cap: usize) -> Vec<Item> {
 
 struct State {
     audio: audio::Audio,
-    sessions: sessions::Sessions,
     downloads: downloads::Downloads,
     import: imports::Import,
     cloud: cloud::Cloud,
@@ -290,6 +285,8 @@ struct State {
     autoplay: bool,
     autoplay_seen: HashSet<Entry>,
     shelf_groups: Vec<Group>,
+    menu_group: Option<Group>,
+    cleared: Option<(VecDeque<Item>, bool)>,
     back_pages: Vec<(i32, Option<Group>)>,
     forward_pages: Vec<(i32, Option<Group>)>,
     groups: Vec<Group>,
@@ -324,7 +321,6 @@ impl State {
         };
         let mut state = Self {
             audio: audio::Audio::default(),
-            sessions: sessions::Sessions::default(),
             downloads: downloads::Downloads::default(),
             import: imports::Import::default(),
             cloud: cloud::Cloud::default(),
@@ -367,6 +363,8 @@ impl State {
             autoplay: !fixture,
             autoplay_seen: HashSet::new(),
             shelf_groups: Vec::new(),
+            menu_group: None,
+            cleared: None,
             back_pages: Vec::new(),
             forward_pages: Vec::new(),
             search: None,
@@ -663,9 +661,6 @@ impl State {
     fn checkpoint(&mut self) -> crate::Result<()> {
         self.last_checkpoint = Instant::now();
         self.checkpoint_pending = false;
-        if self.sessions.following() {
-            return Ok(());
-        }
         let Some(path) = self.session_path() else {
             return Ok(());
         };
@@ -804,9 +799,6 @@ impl State {
     }
 
     fn command(&mut self, command: PlaybackCommand) {
-        if command == PlaybackCommand::Next && self.sessions.next() {
-            return;
-        }
         if command == PlaybackCommand::Next && !self.history_log.disabled {
             self.taste.observe(
                 self.list.current.as_ref(),
@@ -835,9 +827,6 @@ impl State {
     }
 
     fn toggle_play(&mut self) {
-        if self.sessions.toggle() {
-            return;
-        }
         if self.playback.as_ref().is_some_and(|p| {
             matches!(
                 p.snapshot().phase,
@@ -862,9 +851,6 @@ impl State {
 
     fn seek_to(&mut self, target: u64) {
         self.history_log.discontinuity();
-        if self.sessions.seek(target) {
-            return;
-        }
         self.checkpoint_pending = true;
         let target = self.duration().map_or(target, |d| target.min(d));
         if let Some(playback) = &self.playback {
@@ -1173,7 +1159,32 @@ impl State {
             .is_some_and(|p| p.0 == mode && p.1 == value);
         if latest {
             self.remote_pending = None;
-            if mode == "song-album" {
+            if mode == "discover" {
+                if ui.get_page() == 0
+                    && !self.downloads.offline
+                    && let Ok(bytes) = result
+                    && let Ok(report) = catalog::decode_collection_tracks(&bytes)
+                {
+                    for song in report.songs.into_iter().take(20) {
+                        let item = Item {
+                            entry: Entry::External(song.id),
+                            title: song.title,
+                            subtitle: song.artist,
+                            artwork: song.artwork,
+                            duration_ms: song.duration_ms,
+                        };
+                        self.taste.fresh.retain(|r| r.item.entry != item.entry);
+                        self.taste.fresh.insert(
+                            0,
+                            Record {
+                                item,
+                                album: song.album.unwrap_or_default(),
+                            },
+                        );
+                    }
+                    self.taste.fresh.truncate(48);
+                }
+            } else if mode == "song-album" {
                 match result
                     .and_then(|b| catalog::decode_collections(&b).map_err(|e| e.to_string()))
                 {
@@ -1311,6 +1322,166 @@ impl State {
         } else {
             format!("{} results found", self.results.len())
         };
+    }
+
+    fn save_selection(&mut self, ui: &Studio, title: &str, items: Vec<Item>) {
+        if self.playlists.len() >= MAX_PLAYLISTS
+            || items.is_empty()
+            || items.len() > MAX_PLAYLIST_TRACKS
+        {
+            self.notice(ui, "Check the playlist size or library limit");
+            return;
+        }
+        if items.iter().any(|i| !matches!(i.entry, Entry::External(_))) {
+            self.notice(
+                ui,
+                "Only catalogue songs can be saved. No playlist created.",
+            );
+            return;
+        }
+        let stem = title.chars().take(40).collect::<String>();
+        let mut name = stem.clone();
+        let mut number = 2;
+        while self
+            .playlists
+            .iter()
+            .any(|p| p.name.eq_ignore_ascii_case(&name))
+        {
+            name = format!("{stem} ({number})");
+            number += 1;
+        }
+        self.playlists.push(SavedList {
+            name: name.clone(),
+            description: String::new(),
+            cover: None,
+            items,
+        });
+        if self.save_library().is_err() {
+            self.playlists.pop();
+            self.notice(ui, "Could not save this playlist");
+            return;
+        }
+        self.cloud.changed();
+        self.notice(ui, &format!("Saved playlist · {name}"));
+    }
+
+    fn context_rows(&mut self, ui: &Studio, id: i32, kind: i32) -> Vec<ChoiceRow> {
+        let mut rows = Vec::new();
+        let mut add = |action, label: &str| {
+            rows.push(ChoiceRow {
+                action,
+                label: label.into(),
+            })
+        };
+        self.menu_group = None;
+        if kind >= 3 {
+            let groups = if kind == 3 {
+                &self.shelf_groups
+            } else {
+                &self.groups
+            };
+            if let Some(group) = groups.get(id as usize) {
+                add(20, "Open collection");
+                if group.remote.is_none() && !group.items.is_empty() {
+                    add(21, "Play");
+                    add(22, "Shuffle");
+                    if !self.downloads.offline {
+                        add(24, "Add to queue");
+                    }
+                    add(
+                        23,
+                        if group.saved.is_some() {
+                            "Duplicate playlist"
+                        } else {
+                            "Save as playlist"
+                        },
+                    );
+                }
+                self.menu_group = Some(group.clone());
+            }
+        } else if let Some(item) = self.item(id) {
+            let page = ui.get_page();
+            let queued = kind == 1;
+            let playlist = kind == 0 && page == 7 && ui.get_playlist_detail();
+            add(0, "Play now");
+            if self
+                .list
+                .current
+                .as_ref()
+                .is_none_or(|i| i.entry != item.entry)
+            {
+                if !self.downloads.offline {
+                    add(1, "Play next");
+                }
+                if !self.list.contains(&item.entry) {
+                    add(2, "Add to queue");
+                }
+            }
+            add(3, "Add to playlist");
+            add(
+                4,
+                if self.likes.iter().any(|i| i.entry == item.entry) {
+                    "Unlike"
+                } else {
+                    "Like song"
+                },
+            );
+            if !item.subtitle.is_empty() {
+                add(12, "Search artist");
+            }
+            if let Entry::External(key) = &item.entry {
+                if !self.downloads.offline {
+                    add(10, "Open album");
+                }
+                add(
+                    11,
+                    if self.taste.hidden.contains(key) {
+                        "Restore recommendations"
+                    } else {
+                        "Not interested"
+                    },
+                );
+            }
+            let source = &self.list.upcoming;
+            let local = kind == 0
+                && (playlist || page == 4)
+                && self.sort_mode == 0
+                && self.library_filter.is_empty();
+            if queued || local {
+                let (pos, n) = if queued {
+                    (
+                        source.iter().position(|i| i.entry == item.entry),
+                        source.len(),
+                    )
+                } else {
+                    let items = self.library_items(page);
+                    (
+                        items.iter().position(|i| i.entry == item.entry),
+                        items.len(),
+                    )
+                };
+                if let Some(pos) = pos {
+                    if pos > 0 {
+                        add(5, "Move up");
+                        if pos > 1 {
+                            add(8, "Move to start");
+                        }
+                    }
+                    if pos + 1 < n {
+                        add(6, "Move down");
+                        if pos + 2 < n {
+                            add(9, "Move to end");
+                        }
+                    }
+                }
+            }
+            if queued {
+                add(7, "Remove from queue");
+            } else if playlist {
+                add(7, "Remove from playlist");
+            }
+        }
+        rows
     }
 
     fn register(&mut self, item: &Item) -> i32 {
@@ -1910,6 +2081,16 @@ impl State {
             },
             |item| self.row(item, 256),
         );
+        if page == 0
+            && self.taste.album_due.is_none()
+            && !self.fixture
+            && self.taste.fresh.is_empty()
+            && (!self.likes.is_empty()
+                || !self.playlists.is_empty()
+                || !self.taste.stats.is_empty())
+        {
+            self.taste.album_due = Some(Instant::now() + Duration::from_millis(1200));
+        }
         ui.set_history_enabled(!self.history_log.disabled);
         ui.set_discord_ready(presence::ready());
         ui.set_share_discord(self.presence.enabled);
@@ -1949,6 +2130,7 @@ impl State {
             |item| self.row(&item, 96),
         );
         ui.set_next_song(next);
+        ui.set_can_undo_queue(self.cleared.is_some() && self.list.upcoming.is_empty());
         ui.set_queue_count(self.list.upcoming.len() as i32);
         ui.set_autoplay(self.autoplay);
         ui.set_like_count(self.likes.len() as i32);
@@ -1972,16 +2154,7 @@ impl State {
         };
         let mut picks = Vec::<Item>::new();
         if page == 0 {
-            let featured = recommendations
-                .iter()
-                .filter(|g| g.remote.is_none())
-                .filter_map(|g| g.items.first());
-            let daily = recommendations.iter().flat_map(|g| g.items.iter()).take(48);
-            for i in featured
-                .chain(daily)
-                .chain(self.list.history.iter())
-                .chain(self.likes.iter())
-            {
+            for i in self.list.history.iter().chain(self.likes.iter()).take(128) {
                 if picks.len() == 6 {
                     break;
                 }
@@ -2121,22 +2294,7 @@ impl State {
             .map(|(i, g)| self.group_row(*i as i32, g))
             .collect();
         ui.set_shortcuts(ModelRc::new(VecModel::from(shortcut_rows)));
-        self.shelf_groups = if page == 0 {
-            let mut ids = HashSet::new();
-            recommendations
-                .into_iter()
-                .chain(
-                    (0..self.playlists.len())
-                        .rev()
-                        .filter_map(|i| self.local_summary(i)),
-                )
-                .chain(self.saved_collections.iter().map(Self::remote_group))
-                .filter(|g| g.remote.as_ref().is_none_or(|r| ids.insert(r.id.clone())))
-                .take(8)
-                .collect()
-        } else {
-            Vec::new()
-        };
+        self.shelf_groups = recommendations;
         let shelf = self.shelf_groups.clone();
         let shelf_rows: Vec<_> = shelf
             .iter()
@@ -2426,7 +2584,6 @@ impl State {
                 self.playback.take();
                 dirty = true;
                 if finished
-                    && !self.sessions.following()
                     && self.autoplay
                     && self.list.current.is_none()
                     && self.list.upcoming.is_empty()
@@ -2498,7 +2655,6 @@ impl State {
         }
         self.poll_cloud(ui);
         self.poll_import(ui);
-        self.poll_sessions(ui);
         if !self.downloads.offline {
             self.poll_albums(ui);
         }
@@ -2551,8 +2707,65 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
             });
         }};
     }
-    action!(on_session_action, |s, w, action| {
-        s.session_action(&w, action);
+    action!(on_prepare_actions, |s, w, id, kind| {
+        let rows = s.context_rows(&w, id, kind);
+        w.set_actions(ModelRc::new(VecModel::from(rows)));
+    });
+    action!(on_extra_action, |s, w, id, action| {
+        if action == 11
+            && let Some(item) = s.item(id)
+            && let Entry::External(key) = item.entry
+        {
+            let label = if s.taste.hidden.remove(&key) {
+                "Restored to recommendations"
+            } else if s.taste.hidden.len() < 2048 {
+                s.taste.hidden.insert(key);
+                "Hidden from recommendations · library unchanged"
+            } else {
+                "Hidden songs limit reached"
+            };
+            s.notice(&w, label);
+            s.save(&w);
+        } else if let Some(group) = s.menu_group.take() {
+            let group = if let Some(index) = group.saved {
+                let Some(g) = s.local_group(index).filter(|g| g.name == group.name) else {
+                    s.notice(&w, "Playlist changed. Open the menu again.");
+                    return;
+                };
+                g
+            } else {
+                group
+            };
+            match action {
+                20 => s.open_group(&w, group),
+                21 | 22 => s.play_items(&w, group.items, action == 22),
+                23 => s.save_selection(&w, &group.name, group.items),
+                24 => {
+                    let mut added = 0;
+                    let mut seen: HashSet<_> = s
+                        .list
+                        .upcoming
+                        .iter()
+                        .chain(&s.list.current)
+                        .map(|i| i.entry.clone())
+                        .collect();
+                    s.edit(false, |list| {
+                        for item in group.items {
+                            if list.upcoming.len() == crate::playlist::QUEUE_LIMIT {
+                                break;
+                            }
+                            if seen.insert(item.entry.clone()) {
+                                list.upcoming.push_back(item);
+                                added += 1;
+                            }
+                        }
+                        added > 0
+                    });
+                    s.notice(&w, &format!("{added} songs added to queue"));
+                }
+                _ => {}
+            }
+        }
     });
     action!(on_transfer, |s, w, action| {
         s.transfer(&w, action);
@@ -2568,8 +2781,8 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
             window.set_choosing_audio(true);
             let dialog = rfd::AsyncFileDialog::new()
                 .set_parent(&window.window().window_handle())
-                .set_title("Spotify playlists or YouTube Takeout")
-                .add_filter("Playlist exports", &["json", "csv"]);
+                .set_title("Playlist exports and song lists")
+                .add_filter("Playlist exports", &["json", "csv", "txt", "m3u", "m3u8"]);
             let target = weak.clone();
             let owner = state.clone();
             if slint::spawn_local(async move {
@@ -2752,11 +2965,36 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
         s.autoplay_seen.clear();
         s.save(&w);
     });
+    action!(on_queue_tools, |s, w, action| {
+        if action == 1 && !s.list.upcoming.is_empty() {
+            s.save_selection(&w, "Up next", s.list.upcoming.iter().cloned().collect());
+        } else if action == 2
+            && s.list.upcoming.is_empty()
+            && let Some((mut prior, autoplay)) = s.cleared.take()
+        {
+            if let Some(current) = &s.list.current {
+                prior.retain(|i| i.entry != current.entry);
+            }
+            s.edit(false, |list| {
+                list.upcoming = prior;
+                true
+            });
+            s.autoplay = autoplay;
+            s.save(&w);
+        }
+    });
     action!(on_clear_queue, |s, w| {
+        let mut cleared = None;
+        let autoplay = s.autoplay;
         s.edit(false, |list| {
-            list.upcoming.clear();
+            if !list.upcoming.is_empty() && list.upcoming.len() <= 256 {
+                cleared = Some((std::mem::take(&mut list.upcoming), autoplay));
+            } else {
+                list.upcoming.clear();
+            }
             true
         });
+        s.cleared = cleared;
         s.autoplay = false;
         s.save(&w);
     });
@@ -2834,10 +3072,6 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
             s.downloads.local(&mut item);
             if s.downloads.offline && !matches!(item.entry, Entry::File(_)) {
                 s.notice(&w, "This recording is not available offline");
-                return;
-            }
-            if s.sessions.queue(&item) {
-                s.notice(&w, "Requested a song for the session");
                 return;
             }
             let mut added = false;
@@ -2963,7 +3197,9 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
             && let Some(item) = s.item(id)
         {
             let p = &mut s.playlists[index];
-            p.items.retain(|i| i.entry != item.entry);
+            if let Some(pos) = p.items.iter().position(|i| i.entry == item.entry) {
+                p.items.remove(pos);
+            }
             if let Some(g) = &mut s.detail {
                 g.items = p.items.clone();
             }
@@ -3352,9 +3588,6 @@ pub fn snapshots(folder: OsString) -> crate::Result<()> {
             state.borrow_mut().poll_downloads(&window);
             save("Downloads.png")?;
             window.set_downloads_open(false);
-            window.set_sessions_open(true);
-            save("Sessions.png")?;
-            window.set_sessions_open(false);
             window.set_backup_open(true);
             save("Backup.png")?;
             window.set_backup_open(false);
@@ -3642,7 +3875,6 @@ pub fn feature_probe(path: OsString, with_import: bool) -> crate::Result<()> {
     ui.invoke_lyric_action(-1);
     ui.set_query("fixture".into());
     ui.invoke_search("fixture".into());
-    let room = std::thread::spawn(sessions::probe);
     let copy = std::thread::spawn(move || downloads::probe(tone));
     let worker = std::thread::spawn(move || {
         let mut doc = serde_json::json!({"volume":0.5,"autoplay":true});
@@ -3698,8 +3930,8 @@ pub fn feature_probe(path: OsString, with_import: bool) -> crate::Result<()> {
         drop(s);
         std::thread::sleep(Duration::from_millis(20));
     }
-    if room.join().ok().flatten().is_none() || copy.join().ok() != Some(true) {
-        return Err("Session or download verification failed".into());
+    if copy.join().ok() != Some(true) {
+        return Err("Download verification failed".into());
     }
     if (with_import && !saved)
         || !saw_first
@@ -3918,7 +4150,7 @@ pub fn smoke(path: OsString) -> crate::Result<()> {
     alternate.entry = Entry::External("abcDEF12345".into());
     assert!(same_pick(&original, &alternate));
     alternate.title.push_str(" (Live)");
-    assert!(!same_pick(&original, &alternate));
+    assert!(same_pick(&original, &alternate));
     for release in loaded.saved_collections.iter().filter(|r| r.album) {
         assert_eq!(State::remote_group(release).badge(), "RELEASE");
     }
@@ -3985,6 +4217,17 @@ pub fn smoke(path: OsString) -> crate::Result<()> {
     ui.invoke_delete_playlist();
     assert_eq!(state.borrow().playlists.len(), count);
     println!("playlist_import_review_and_save=PASS");
+    ui.invoke_navigate(4);
+    let song = ui.get_songs().row_data(0).unwrap();
+    ui.invoke_prepare_actions(song.id, 0);
+    let choices = ui.get_actions();
+    assert!(choices.iter().any(|r| r.action == 11));
+    assert!(!choices.iter().any(|r| r.action == 7));
+    ui.invoke_extra_action(song.id, 11);
+    assert!(!state.borrow().taste.allows(&state.borrow().likes[0]));
+    ui.invoke_extra_action(ui.get_songs().row_data(0).unwrap().id, 11);
+    assert!(state.borrow().taste.allows(&state.borrow().likes[0]));
+    ui.invoke_navigate(6);
     ui.invoke_transfer(0);
     ui.invoke_transfer(21);
     assert_eq!(ui.get_transfer_step(), 5);
@@ -4071,6 +4314,14 @@ pub fn smoke(path: OsString) -> crate::Result<()> {
     ));
     ui.invoke_clear_queue();
     assert_eq!(ui.get_songs().row_count(), 0);
+    assert!(ui.get_can_undo_queue());
+    ui.invoke_queue_tools(2);
+    assert_eq!(ui.get_songs().row_count(), 2);
+    assert!(matches!(
+        state.borrow().list.upcoming[0].entry,
+        Entry::File(_)
+    ));
+    ui.invoke_clear_queue();
     ui.invoke_navigate(11);
     ui.invoke_back();
     assert_eq!(ui.get_page(), 2);

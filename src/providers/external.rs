@@ -52,6 +52,7 @@ impl Drop for Permit<'_> {
     }
 }
 
+static DISCOVERY_FLIGHT: Gate = Gate::new();
 static SEARCH_FLIGHT: Gate = Gate::new();
 static SUGGEST_FLIGHT: Gate = Gate::new();
 const LIMIT: usize = 32 * 1024;
@@ -184,6 +185,8 @@ pub fn search_music(query: &str, fixture: bool) -> Result<super::catalog::Catalo
 }
 
 pub fn collection_request(mode: &str, value: &str, fixture: bool) -> Result<Vec<u8>> {
+    let background = mode == "discover";
+    let mode = if background { "song-search" } else { mode };
     if !matches!(
         mode,
         "albums"
@@ -217,6 +220,11 @@ pub fn collection_request(mode: &str, value: &str, fixture: bool) -> Result<Vec<
     } else {
         LIMIT
     };
+    if background {
+        return Ok(
+            execute_bounded(command, Duration::from_secs(8), &DISCOVERY_FLIGHT, limit)?.stdout,
+        );
+    }
     if mode == "suggestions" {
         return Ok(
             execute_bounded(command, Duration::from_secs(6), &SUGGEST_FLIGHT, limit)?.stdout,

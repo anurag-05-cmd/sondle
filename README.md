@@ -17,7 +17,7 @@ Use Search, local audio, or **Settings → Connections and imports**. Paste a Yo
 
 Paste a Spotify playlist link to load its name, then paste the selected songs together. You can also use **Paste songs** for one `Artist - Title` per line. Public MusicBrainz relationships identify some track and album links. Check the count and review missing tracks before saving. Spotify's public preview does not supply the whole list. Direct playlist retrieval requires an eligible connected account and a playlist you own. See [import coverage and provider limits](docs/IMPORTS.md) and [optional accounts](docs/ACCOUNTS.md).
 
-Home uses local history, likes, playlists, skips and completions. Sondle also supports timed lyrics, per-track offsets, a ten-band equaliser, private folder backups, LAN Sessions and optional Discord Rich Presence. Downloads are limited to eligible open recordings. See [storage and privacy](docs/SYNC.md).
+Home uses local history, likes, playlists, skips and completions. Sondle also supports timed lyrics, per-track offsets, a ten-band equaliser, private folder backups and optional Discord Rich Presence. Downloads are limited to eligible open recordings. See [storage and privacy](docs/SYNC.md).
 
 ## Building the desktop player
 

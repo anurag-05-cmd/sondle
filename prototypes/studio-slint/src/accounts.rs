@@ -19,6 +19,8 @@ pub(super) fn browser(url: &str) -> bool {
                     | "accounts.spotify.com"
                     | "accounts.google.com"
                     | "open.spotify.com"
+                    | "www.tunemymusic.com"
+                    | "soundiiz.com"
                     | "developer.spotify.com"
                     | "console.cloud.google.com"
             )
