@@ -21,6 +21,7 @@
       "uses": "./.github/workflows/studio-prototype.yml"
     },
     "package": {
+      "permissions": {"contents": "read", "actions": "read"},
       "needs": "studio",
       "runs-on": "windows-2025",
       "steps": [
@@ -67,7 +68,17 @@
           "run": "./ci/package.ps1\nif ($LASTEXITCODE) { exit $LASTEXITCODE }\nGet-Content dist/SHA256SUMS"
         },
         {
-          "run": "python -c \"import subprocess; subprocess.run(['./veloce.exe','studio-snapshots','native'],check=True,timeout=60)\"",
+          "name": "Compare original workspace rendering on the release branch",
+          "if": "github.ref == 'refs/heads/release/0.2.0'",
+          "env": {
+            "GH_TOKEN": "${{ github.token }}",
+            "SLINT_BACKEND": "winit-software",
+            "SLINT_SCALE_FACTOR": "1"
+          },
+          "run": "gh run download 49876754819 --name veloce.exe --dir original\nif ($LASTEXITCODE) { throw 'Original Windows artifact unavailable' }\nif ((Get-FileHash original/veloce.exe).Hash -ne '54dfd40d6e3d0fed99d8653c52611a5916bb310ddddc8f85c0011585d4edbddf') { throw 'Baseline hash mismatch' }\nRemove-Item Env:GH_TOKEN\npython -c \"import subprocess; print(subprocess.run(['./original/veloce.exe','studio-snapshots','original/native'],check=True,timeout=60,stdout=subprocess.PIPE,text=True).stdout)\"\n"
+        },
+        {
+          "run": "python -c \"import subprocess; print(subprocess.run(['./veloce.exe','studio-snapshots','native'],check=True,timeout=60,stdout=subprocess.PIPE,text=True).stdout)\"",
           "env": {
             "SLINT_BACKEND": "winit-software",
             "SLINT_SCALE_FACTOR": "1"

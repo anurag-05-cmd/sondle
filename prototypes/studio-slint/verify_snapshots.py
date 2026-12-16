@@ -48,12 +48,14 @@ def verify(name,width,height):
     start=rail+(main-content)//2
     for x,y,label in [(width-90,5,"header"),(4,72,"rail"),(4,height-124,"rail bottom"),(rail+4,72,"gutter"),(width-8,height-8,"inset")]:
         check(im,x,y,canvas,f"{name} {label}")
+    inset=max(16,(height-816)//2)
+    bottom=height-inset
     if deck:
         if not midnight:
-            check(im,width-22,72,(238,238,242) if light else DECK,"listening surface")
-        has(im,(width-398,27,width-90,69),ink,8,"module tabs")
-        has(im,(width-236,height-134,width-186,height-84),accent,350,"player transport")
-        has(im,(width-376,height-224,width-54,height-180),ink,10,"playing title")
+            check(im,width-22,inset+56,(238,238,242) if light else DECK,"listening surface")
+        has(im,(width-398,inset+11,width-90,inset+53),ink,8,"module tabs")
+        has(im,(width-236,bottom-118,width-186,bottom-68),accent,350,"player transport")
+        has(im,(width-376,bottom-240,width-54,bottom-208),ink,10,"playing title")
     else:
         orange(im,(width//2-25,height-93,width//2+25,height-43),350,"compact transport")
     orange(im,(17,14,47,44),100,"brand icon")

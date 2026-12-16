@@ -16,6 +16,9 @@ A local settings change is saved after a short pause and again on normal shutdow
 
 Use Ctrl+, for Settings, Ctrl+M for the mini player, Alt+Left and Alt+Right for history, Ctrl+K for search and Ctrl+J for the queue.
 The panel icon collapses the sidebar. Small windows collapse it automatically.
+Use Playing, Queue, Lyrics and Audio to change what appears above the controls. Drag
+the left edge to resize. Pin the player to keep it open while browsing. Close it to
+move the controls into an inset bar. Open the queue for history and queue tools.
 Choose the list icon on a collection page to change layouts. Use the mini player
 button beside the volume control to shrink the window, the pin to stay on top,
 and Escape to restore the full player.

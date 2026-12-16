@@ -20,8 +20,9 @@ for index, video in enumerate("POZs4Oi4gFY Fx3b85eDQvw 7ID-1jzek4Y khnokW3Mw24 q
 
 for w,h in ((1280,720),(1366,768),(1920,1080)):
     folder=Path(f"review-{w}")
-    subprocess.run(["target/release/veloce.exe","studio-snapshots",folder],check=True,timeout=75,
+    capture=subprocess.run(["target/release/veloce.exe","studio-snapshots",folder],check=True,timeout=75,stdout=subprocess.PIPE,text=True,
                    env={**os.environ,"SONDLE_CAPTURE_SIZE":str(w),"SLINT_SCALE_FACTOR":"1","SLINT_BACKEND":"winit-software"})
+    print(w,capture.stdout,flush=True)
     for source in folder.glob("*.png"):
         with Image.open(source) as frame:
             assert frame.size==(w,h),(source,frame.size)
