@@ -2,21 +2,31 @@ name: Studio native UI (manual or Windows build)
 
 on:
   workflow_call:
+    inputs:
+      fast:
+        type: boolean
+        default: false
+    outputs:
+      sha256:
+        value: ${{ jobs.live.outputs.sha256 }}
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
   group: studio-preview-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ inputs.fast == true }}
 jobs:
   live:
     name: Production Slint player and native UI regressions
     runs-on: windows-2025
     timeout-minutes: 35
+    outputs:
+      sha256: ${{ steps.hash.outputs.sha256 }}
     env:
       SLINT_BACKEND: winit-software
       SLINT_STYLE: fluent-dark
       SLINT_SCALE_FACTOR: '1'
+      FAST_BUILD: ${{ inputs.fast }}
       CARGO_INCREMENTAL: '0'
       # Compile host proc macros normally and link the Windows target's CRT statically.
       CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
@@ -32,24 +42,11 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Restore resolved Studio lockfile
-        if: hashFiles('prototypes/studio-slint/Cargo.lock') == ''
-        id: studio-lock
-        uses: actions/cache/restore@v5
-        with:
-          path: prototypes/studio-slint/Cargo.lock
-          key: studio-lock-v1-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'prototypes/studio-slint/Cargo.toml') }}
-      - name: Resolve dependencies once for this manifest
+      - name: Verify committed lockfile and desktop formatting
         working-directory: prototypes/studio-slint
-        shell: pwsh
         run: |
-          if (!(Test-Path Cargo.lock)) { cargo generate-lockfile; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
-      - name: Cache Studio lockfile before compiling
-        if: steps.studio-lock.outcome == 'success' && steps.studio-lock.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5
-        with:
-          path: prototypes/studio-slint/Cargo.lock
-          key: ${{ steps.studio-lock.outputs.cache-primary-key }}
+          if (!(Test-Path Cargo.lock)) { throw 'Missing committed desktop lockfile' }
+          cargo fmt --all -- --check
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: prototypes/studio-slint -> target
@@ -57,24 +54,56 @@ jobs:
           cache-all-crates: true
           cache-on-failure: false
           save-if: "true"
-      - name: Compile both native binaries in a single Cargo invocation
+      - name: Build desktop targets once
         working-directory: prototypes/studio-slint
         shell: pwsh
         run: |
-          cargo build --release --locked --bins --features live,catalog 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/studio-build.log"
+          $scope = if ($env:FAST_BUILD -eq 'true') { @('--bin','veloce') } else { @('--bins') }
+          cargo build --timings --release --locked @scope --features live,catalog 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/studio-build.log"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (Select-String -Quiet -Path "$env:RUNNER_TEMP/studio-build.log" -Pattern 'warning:.*deprecated|has been deprecated') {
             throw 'Replace deprecated UI or Rust APIs before publishing.'
           }
           # Keep the established artifact and UI probe paths.
           New-Item -ItemType Directory -Force target/release | Out-Null
-          foreach ($exe in @('veloce.exe','veloce-studio-preview.exe')) {
+          $targets = @('veloce.exe')
+          if ($env:FAST_BUILD -ne 'true') { $targets += 'veloce-studio-preview.exe' }
+          foreach ($exe in $targets) {
             Copy-Item "target/$env:CARGO_BUILD_TARGET/release/$exe" "target/release/$exe" -Force
           }
+      - name: Test real catalog worker, native callbacks, local audio and queue
+        shell: pwsh
+        run: |
+          $exe = Resolve-Path prototypes/studio-slint/target/release/veloce.exe
+          python -c "import wave,math,struct; w=wave.open('studio-fixture.wav','wb'); w.setparams((1,2,44100,0,'NONE','not compressed')); w.writeframes(b''.join(struct.pack('<h',int(8000*math.sin(2*math.pi*440*i/44100))) for i in range(44100*3))); w.close()"
+          & $exe songs-search-fixture fixture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $exe studio-smoke studio-fixture.wav
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item $exe veloce.exe
+          exit 0
+      - name: Focused development checks
+        if: inputs.fast == true
+        working-directory: prototypes/studio-slint
+        run: cargo test --release --locked --bin veloce --features live,catalog -- ranking:: imports::migration::
+      - name: Identify the tested desktop executable
+        id: hash
+        run: |
+          $digest = (Get-FileHash veloce.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "sha256=$digest" >> $env:GITHUB_OUTPUT
+          "Player SHA-256 $digest" >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: veloce.exe
+          path: veloce.exe
+          archive: false
+          if-no-files-found: error
       - name: Verify native preview actions
+        if: inputs.fast != true
         working-directory: prototypes/studio-slint
         run: ./target/release/veloce-studio-preview.exe --self-test
       - name: Capture native screenshots
+        if: inputs.fast != true
         working-directory: prototypes/studio-slint
         shell: pwsh
         run: |
@@ -97,26 +126,19 @@ jobs:
           python -c "from PIL import Image; im=Image.open('snapshots/zoom.ppm'); assert im.size==(1600,900); im.save('snapshots/zoom.png')"
           python -W error::DeprecationWarning verify_snapshots.py
       - name: Verify visible Windows minimize and restore
+        if: inputs.fast != true
         working-directory: prototypes/studio-slint
         run: python verify_restore.py
-      - name: Test real catalog worker, native callbacks, local audio and queue
-        shell: pwsh
-        run: |
-          $exe = Resolve-Path prototypes/studio-slint/target/release/veloce.exe
-          python -c "import wave,math,struct; w=wave.open('studio-fixture.wav','wb'); w.setparams((1,2,44100,0,'NONE','not compressed')); w.writeframes(b''.join(struct.pack('<h',int(8000*math.sin(2*math.pi*440*i/44100))) for i in range(44100*3))); w.close()"
-          & $exe songs-search-fixture fixture
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $exe studio-smoke studio-fixture.wav
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Copy-Item $exe veloce.exe
-          exit 0
       - name: Test production playlist row drag and persistent order
+        if: inputs.fast != true
         working-directory: prototypes/studio-slint
         run: python verify_live_drag.py
       - name: Verify native keyboard shortcuts and text focus
+        if: inputs.fast != true
         working-directory: prototypes/studio-slint
         run: python verify_keyboard.py
       - name: Check physical-output track transition if endpoint exists
+        if: inputs.fast != true
         shell: pwsh
         run: |
           $exe = Resolve-Path prototypes/studio-slint/target/release/veloce.exe
@@ -127,24 +149,13 @@ jobs:
           } else { Write-Warning 'No usable hardware output endpoint; physical playback remains unverified.' }
           exit 0
       - uses: actions/upload-artifact@v7.0.2
-        with:
-          name: veloce.exe
-          path: veloce.exe
-          archive: false
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v7.0.2
+        if: inputs.fast != true
         with:
           name: studio-native-preview
           path: |
             prototypes/studio-slint/target/release/veloce-studio-preview.exe
             prototypes/studio-slint/snapshots/*.png
           if-no-files-found: error
-      - uses: actions/upload-artifact@v7.0.2
-        if: always()
-        with:
-          name: studio-live-lockfile
-          path: prototypes/studio-slint/Cargo.lock
-          if-no-files-found: ignore
       - uses: actions/upload-artifact@v7.0.2
         if: failure()
         with:
@@ -153,11 +164,16 @@ jobs:
           if-no-files-found: ignore
 
       - name: Check desktop formatting and Rust tests
+        if: inputs.fast != true
         working-directory: prototypes/studio-slint
         run: |
-          cargo fmt --all -- --check
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --release --locked --bins --features live,catalog
       - name: Lint desktop release targets
+        if: inputs.fast != true
         working-directory: prototypes/studio-slint
         run: cargo clippy --release --locked --all-targets --features live,catalog -- -D warnings
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: cargo-timings
+          path: prototypes/studio-slint/target/cargo-timings/*.html
+          if-no-files-found: warn
