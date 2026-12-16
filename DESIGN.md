@@ -80,6 +80,9 @@ and [Manrope’s OFL](https://github.com/google/fonts/blob/main/ofl/manrope/OFL.
   inside an 88 px inset bar, capped at 1120 px. Now Playing can use the whole page.
 - Give artwork the colour budget. No text on unpredictable artwork. Keep gradients
   optional and confined to progress, with static neutral surfaces behind content.
+  Use neutral disabled controls. Catalogue rows without artwork may use a play glyph.
+  On first launch show direct actions and recordings from the existing catalogue.
+  Hold the full player closed until a song is selected or a module is requested.
   Feedback lasts 100 ms. Navigation and tab movement use 180 ms ease-out.
   Respect reduced motion and render on changes. No continuous visual effects.
 

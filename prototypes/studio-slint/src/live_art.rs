@@ -182,7 +182,7 @@ pub(super) fn decode(data: Vec<u8>, edge: u32) -> Option<Vec<u8>> {
     };
     // Only visit the corners. Multiply the source alpha so transparent PNG
     // and WebP pixels stay transparent under the software renderer.
-    let radius = (edge as f32 * 0.085).max(2.0);
+    let radius = (edge as f32 * 0.055).clamp(2.0, 8.0);
     let corner = (radius.ceil() as u32).min(edge / 2);
     for y in 0..corner {
         for x in 0..corner {

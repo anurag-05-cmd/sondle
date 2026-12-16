@@ -2496,6 +2496,17 @@ impl State {
                 }
             }
         }
+        // A new listener can play the embedded catalogue directly. Reuse
+        // the existing group and registry without adding a discovery request.
+        let starter = if picks.is_empty() && !self.downloads.offline && recommendations.len() == 1 {
+            self.rows(
+                recommendations[0].items.iter().take(4).cloned().collect(),
+                96,
+            )
+        } else {
+            ModelRc::default()
+        };
+        ui.set_starter(starter);
         ui.set_picks(self.rows(picks, 192));
         // Reuse the discovery pool. Album details are resolved only on selection.
         let mut albums = Vec::new();

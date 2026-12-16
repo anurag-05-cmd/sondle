@@ -122,7 +122,7 @@ component Tile inherits Rectangle {
         x: root.inset; y: root.as-list ? parent.height/2 - 21px * Theme.ui-scale : root.edge + 5px * Theme.ui-scale;
         width: parent.width - self.x; height: 23px * Theme.ui-scale; text: root.title;
         horizontal-alignment: root.spine == "ARTIST" && !root.as-list ? center : left;
-        font-size: 14px * Theme.ui-scale; font-weight: 620;
+        font-size: 14px * Theme.ui-scale; font-weight: 600;
     }
     Label {
         x: root.inset; y: root.as-list ? parent.height/2 + 1px * Theme.ui-scale : root.edge + 27px * Theme.ui-scale;
@@ -303,6 +303,8 @@ export component Studio inherits Window {
     out property <bool> seeking: seek-range.dragging;
     in property <[Track]> songs;
     in property <[Track]> picks;
+    in property <[Track]> starter;
+    property <bool> sampling: root.picks.length == 0 && root.starter.length > 0 && root.shelf.length == 1;
     in property <[Track]> drawer-songs;
     in property <[Collection]> collections;
     in property <string> heading: "Discover";
@@ -548,10 +550,10 @@ export component Studio inherits Window {
     property <int> recent-cols: clamp(floor((content-w + 18px * Theme.ui-scale)/(165px * Theme.ui-scale)), 2, 6);
     property <length> gap: 18px * Theme.ui-scale;
     property <length> recent-w: (content-w - (recent-cols - 1)*gap)/recent-cols;
-    property <length> crate-y: picks.length == 0 ? 230px * Theme.ui-scale : 185px * Theme.ui-scale + recent-w;
+    property <length> crate-y: picks.length == 0 ? (root.hero.id < 0 ? 142px : 218px) * Theme.ui-scale : 185px * Theme.ui-scale + recent-w;
     property <bool> split: content-w > 620px * Theme.ui-scale && shelf.length > 0 && album-picks.length > 0;
     property <length> mix-w: split ? content-w * 0.53 : content-w;
-    property <length> mix-h: shelf.length == 0 ? 0px : 46px * Theme.ui-scale + shelf.length * (Theme.pitch + 12px * Theme.ui-scale);
+    property <length> mix-h: sampling ? (48px + root.starter.length * 56px) * Theme.ui-scale : shelf.length == 0 ? 0px : 46px * Theme.ui-scale + shelf.length * (Theme.pitch + 12px * Theme.ui-scale);
     property <length> album-h: album-picks.length == 0 ? 0px : 46px * Theme.ui-scale + album-picks.length * (Theme.pitch + 12px * Theme.ui-scale);
     property <length> artist-y: crate-y + (split ? max(mix-h,album-h) : mix-h + album-h) + gap;
     property <length> home-height: artist-y + (artist-picks.length == 0 ? 42px * Theme.ui-scale : recent-w + 140px * Theme.ui-scale);
@@ -695,7 +697,7 @@ export component Studio inherits Window {
             Label { x: 0px; y: 0px; width: parent.width; height: parent.height; horizontal-alignment: center; text: "\{root.ui-zoom}%"; color: Theme.muted; font-size: (12px * Theme.ui-scale); }
             zoom-hit := TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; mouse-cursor: pointer; clicked => { root.dismiss-search(); root.cycle-zoom(); } }
         }
-        IconButton { label: "Listening workspace"; x: parent.width - (53px * Theme.ui-scale); y: (12px * Theme.ui-scale); glyph: @image-url("assets/expand.svg"); active: root.show-deck; clicked => { if root.show-deck { root.close-deck(); } else { root.switch-deck(0); } } }
+        IconButton { label: root.show-deck ? "Collapse player" : "Listening workspace"; x: parent.width - (53px * Theme.ui-scale); y: (12px * Theme.ui-scale); glyph: @image-url("assets/expand.svg"); active: root.show-deck; clicked => { if root.show-deck { root.close-deck(); } else { root.switch-deck(0); } } }
     }
     Rectangle { x: 0px; y: (58px * Theme.ui-scale); width: root.rail-w; height: root.body-h; background: Theme.bg;
         if root.live: Nav {
@@ -745,20 +747,24 @@ export component Studio inherits Window {
                 text: "Home"; font-weight: 600; font-size: Theme.title-size;
             }
             if root.home && root.picks.length == 0: Rectangle {
-                x: 0px; y: 63px * Theme.ui-scale; width: parent.width; height: 145px * Theme.ui-scale;
-                background: Theme.wash; border-radius: 14px * Theme.ui-scale;
-                Cover { x: parent.width - 129px * Theme.ui-scale; y: 16px * Theme.ui-scale; width: 113px * Theme.ui-scale; height: self.width; art: root.hero.art; photo: root.hero.cover; has-photo: root.hero.has-cover; }
-                Label { x: 20px * Theme.ui-scale; y: 17px * Theme.ui-scale; width: parent.width - 164px * Theme.ui-scale; height: 36px * Theme.ui-scale; text: root.hero.title; font-size: 24px * Theme.ui-scale; font-weight: 600; }
-                Label { x: 20px * Theme.ui-scale; y: 54px * Theme.ui-scale; width: parent.width - 164px * Theme.ui-scale; height: 21px * Theme.ui-scale; text: root.hero.artist; color: Theme.muted; }
-                Primary { x: 20px * Theme.ui-scale; y: 88px * Theme.ui-scale; width: 146px * Theme.ui-scale;
+                x: 0px; y: 63px * Theme.ui-scale; width: parent.width; height: 142px * Theme.ui-scale;
+                if root.hero.id >= 0: Rectangle {
+                    x: 0px; y: 0px; width: parent.width; height: 126px * Theme.ui-scale;
+                    if root.hero.has-cover: Cover { x: 0px; y: 6px * Theme.ui-scale; width: 108px * Theme.ui-scale; height: self.width; photo: root.hero.cover; has-photo: true; }
+                    Label { x: root.hero.has-cover ? 128px * Theme.ui-scale : 0px; y: 12px * Theme.ui-scale; width: parent.width - self.x; height: 36px * Theme.ui-scale; text: root.hero.title; font-size: 24px * Theme.ui-scale; font-weight: 600; }
+                    Label { x: root.hero.has-cover ? 128px * Theme.ui-scale : 0px; y: 48px * Theme.ui-scale; width: parent.width - self.x; height: 21px * Theme.ui-scale; text: root.hero.artist; color: Theme.muted; }
+                }
+                Primary { x: root.hero.id >= 0 && root.hero.has-cover ? 128px * Theme.ui-scale : 0px; y: root.hero.id < 0 ? 0px : 80px * Theme.ui-scale; width: 146px * Theme.ui-scale;
                     glyph: root.hero.id < 0 ? @image-url("assets/search.svg") : @image-url("assets/play.svg");
                     label: root.hero.id < 0 ? "Find music" : root.current.id == root.hero.id ? "Now playing" : "Play";
                     clicked => { if root.hero.id < 0 { root.navigate(1); input.focus(); } else if root.current.id == root.hero.id { root.navigate(11); } else { root.select-track(root.hero.id); } }
                 }
+                if root.live && root.hero.id < 0: Nav { x: 160px * Theme.ui-scale; y: 1px * Theme.ui-scale; width: 160px * Theme.ui-scale; label: "Import playlist"; glyph: @image-url("assets/playlist.svg"); clicked => { root.transfer(0); } }
+                if root.live && root.hero.id < 0: Nav { x: 326px * Theme.ui-scale; y: 1px * Theme.ui-scale; width: 148px * Theme.ui-scale; label: "Open file…"; glyph: @image-url("assets/folder.svg"); clicked => { root.dismiss-search(); root.navigate(8); root.browse-audio(); } }
             }
             if root.home && root.picks.length > 0: Label {
                 x: 0px; y: 57px * Theme.ui-scale; width: parent.width - 130px * Theme.ui-scale; height: 32px * Theme.ui-scale;
-                text: "Back in rotation"; font-size: 20px * Theme.ui-scale; font-weight: 650;
+                text: "Back in rotation"; font-size: 20px * Theme.ui-scale; font-weight: 600;
             }
             if root.home && root.picks.length > 0: Nav {
                 x: parent.width - 125px * Theme.ui-scale; y: 54px * Theme.ui-scale; width: 125px * Theme.ui-scale;
@@ -772,13 +778,23 @@ export component Studio inherits Window {
             }
             if root.home && root.shelf.length > 0: Label {
                 x: 0px; y: root.crate-y; width: root.mix-w - 46px * Theme.ui-scale; height: 32px * Theme.ui-scale;
-                text: root.live ? "Made for you" : "Playlists"; font-weight: 650; font-size: 20px * Theme.ui-scale;
+                text: root.sampling ? root.shelf[0].title : root.live ? "Made for you" : "Playlists"; font-weight: 600; font-size: 20px * Theme.ui-scale;
             }
-            if root.home && root.live && root.shelf.length > 0: IconButton {
+            if root.home && root.live && !root.sampling && root.shelf.length > 0: IconButton {
                 x: root.mix-w - 40px * Theme.ui-scale; y: root.crate-y;
                 label: "Refresh mixes"; glyph: @image-url("assets/shuffle.svg"); clicked => { root.refresh-mixes(); }
             }
-            for c[i] in (root.home ? root.shelf : []): Tile {
+            if root.home && root.sampling: Nav {
+                x: min(root.mix-w, 740px * Theme.ui-scale) - 130px * Theme.ui-scale; y: root.crate-y; width: 130px * Theme.ui-scale;
+                label: "View all"; glyph: @image-url("assets/forward.svg"); clicked => { root.open-shelf(root.shelf[0].id); }
+            }
+            for song[i] in (root.home && root.sampling ? root.starter : []): Nav {
+                x: 0px; y: root.crate-y + (45px + i*56px) * Theme.ui-scale;
+                width: min(root.mix-w,740px * Theme.ui-scale); height: 52px * Theme.ui-scale;
+                label: song.title + (song.artist == "" ? "" : "    ·    " + song.artist); glyph: @image-url("assets/play.svg");
+                clicked => { root.dismiss-search(); root.select-track(song.id); }
+            }
+            for c[i] in (root.home && !root.sampling ? root.shelf : []): Tile {
                 as-list: true; x: 0px; y: root.crate-y + 40px * Theme.ui-scale + i*(Theme.pitch + 12px * Theme.ui-scale);
                 width: root.mix-w; title: c.title; subtitle: c.subtitle; art: c.art; photo: c.cover; has-photo: c.has-cover;
                 spine: c.badge; side-click(event) => { root.side-button(event); } context-at(px,py) => { root.tile-menu(c,3,px,py); }
@@ -791,7 +807,7 @@ export component Studio inherits Window {
                 x: root.split ? root.mix-w + 2*root.gap : 0px; y: root.crate-y + (root.split ? 0px : root.mix-h);
                 width: parent.width - self.x; height: root.album-h;
                 Label { x: 0px; y: 0px; width: parent.width; height: 32px * Theme.ui-scale;
-                    text: "Discover albums"; font-weight: 650; font-size: 20px * Theme.ui-scale; }
+                    text: "Discover albums"; font-weight: 600; font-size: 20px * Theme.ui-scale; }
                 for a[i] in root.album-picks: Tile {
                     as-list: true; x: 0px; y: 40px * Theme.ui-scale + i*(Theme.pitch + 12px * Theme.ui-scale);
                     width: parent.width; title: a.album; subtitle: a.artist; art: a.art; photo: a.cover; has-photo: a.has-cover; spine: "ALBUM";
@@ -801,7 +817,7 @@ export component Studio inherits Window {
             }
             if root.home && root.artist-picks.length > 0: Label {
                 x: 0px; y: root.artist-y; width: parent.width; height: 32px * Theme.ui-scale;
-                text: "Explore artists"; font-weight: 650; font-size: 20px * Theme.ui-scale;
+                text: "Explore artists"; font-weight: 600; font-size: 20px * Theme.ui-scale;
             }
             for a[i] in (root.home ? root.artist-picks : []): Tile {
                 visible: i < root.recent-cols; x: i*(root.recent-w+root.gap); y: root.artist-y + 48px * Theme.ui-scale;
@@ -902,7 +918,7 @@ export component Studio inherits Window {
                 tab-hit := TouchArea { mouse-cursor: pointer; clicked => { root.dismiss-search(); root.search-kind(tab.tab); } }
             }
             if root.live && root.page == 1 && root.top-result.id >= 0: Rectangle { x: 0px; y: (125px * Theme.ui-scale); width: parent.width; height: (84px * Theme.ui-scale); background: Theme.panel; border-radius: (10px * Theme.ui-scale); border-color: Theme.line; border-width: (1px * Theme.ui-scale);
-                Kicker { x: (12px * Theme.ui-scale); y: (6px * Theme.ui-scale); width: (160px * Theme.ui-scale); height: (15px * Theme.ui-scale); text: "TOP RESULT"; color: Theme.accent; }
+                Kicker { x: (12px * Theme.ui-scale); y: (6px * Theme.ui-scale); width: (160px * Theme.ui-scale); height: (15px * Theme.ui-scale); text: "Top result"; color: Theme.accent; }
                 RewindCard { x: (8px * Theme.ui-scale); y: (24px * Theme.ui-scale); width: parent.width - (16px * Theme.ui-scale); song: root.top-result; side-click(event) => { root.side-button(event); } context-at(px,py) => {root.context(root.top-result,0,px,py);} clicked => { root.dismiss-search(); root.select-track(root.top-result.id); } }
             }
             if root.live && root.page == 1 && root.can-expand-search: Nav { x: 0px; y: root.song-y+max((78px * Theme.ui-scale),root.songs.length*Theme.pitch)+(4px * Theme.ui-scale); width: (160px * Theme.ui-scale); height: (34px * Theme.ui-scale); label: "More results"; glyph: @image-url("assets/down.svg"); clicked => { root.expand-search(); } }
@@ -1466,7 +1482,7 @@ export component Studio inherits Window {
         TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; clicked => { root.confirm-clear = false; } }
         Rectangle { x: (parent.width - (360px * Theme.ui-scale))/2; y: (parent.height - (160px * Theme.ui-scale))/2; width: (360px * Theme.ui-scale); height: (160px * Theme.ui-scale); border-radius: (10px * Theme.ui-scale); background: Theme.panel; border-width: (1px * Theme.ui-scale); border-color: Theme.line;
             TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; }
-            Label { x: (20px * Theme.ui-scale); y: (16px * Theme.ui-scale); width: (320px * Theme.ui-scale); height: (34px * Theme.ui-scale); text: "Clear queue?"; font-size: Theme.section-size; font-weight: 650; }
+            Label { x: (20px * Theme.ui-scale); y: (16px * Theme.ui-scale); width: (320px * Theme.ui-scale); height: (34px * Theme.ui-scale); text: "Clear queue?"; font-size: Theme.section-size; font-weight: 600; }
             Label { x: (20px * Theme.ui-scale); y: (56px * Theme.ui-scale); width: (320px * Theme.ui-scale); height: (24px * Theme.ui-scale); text: "The current song will keep playing."; color: Theme.muted; }
             Nav { x: (20px * Theme.ui-scale); y: (101px * Theme.ui-scale); width: (130px * Theme.ui-scale); label: "Cancel"; glyph: @image-url("assets/close.svg"); clicked => { root.confirm-clear = false; } }
             Primary { x: (180px * Theme.ui-scale); y: (100px * Theme.ui-scale); width: (150px * Theme.ui-scale); glyph: @image-url("assets/trash.svg"); label: "Clear queue"; clicked => { root.confirm-clear = false; root.clear-queue(); } }
@@ -1572,7 +1588,7 @@ export component Studio inherits Window {
         x: 0px; y: 0px; width: parent.width; height: parent.height; background: Theme.wash;
         property <length> mid: self.height/2;
         Cover { x: 12px; y: parent.mid - 39px; width: 78px; height: self.width; art: root.current.art; photo: root.current.cover; has-photo: root.current.has-cover; }
-        Label { x: 104px; y: parent.mid - 50px; width: parent.width - 184px; height: 23px; text: root.current.title; font-weight: 650; font-size: 15px; }
+        Label { x: 104px; y: parent.mid - 50px; width: parent.width - 184px; height: 23px; text: root.current.title; font-weight: 600; font-size: 15px; }
         Label { x: 104px; y: parent.mid - 27px; width: parent.width - 184px; height: 20px; text: root.current.artist; color: Theme.muted; font-size: 12px; }
         IconButton { x: parent.width - 75px; y: parent.mid - 50px; width: 30px; height: 30px; glyph-size: 17px; glyph: @image-url("assets/pin.svg"); active: root.pinned; label: root.pinned ? "Unpin player" : "Keep on top"; clicked => { root.pinned = !root.pinned; } }
         IconButton { x: parent.width - 39px; y: parent.mid - 50px; width: 30px; height: 30px; glyph-size: 18px; glyph: @image-url("assets/expand.svg"); label: "Full player"; clicked => { root.resize-player(false); } }

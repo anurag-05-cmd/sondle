@@ -56,6 +56,7 @@ pub(super) fn capture(ui: &Studio, save: &impl Fn(&str) -> crate::Result<()>) ->
             ids.iter().map(|&i| songs[i].clone()).collect::<Vec<_>>(),
         ))
     };
+    ui.set_starter(ModelRc::default());
     ui.set_current(songs[0].clone());
     ui.set_playing(true);
     ui.set_status("Playing".into());

@@ -74,7 +74,7 @@
             "SLINT_BACKEND": "winit-software",
             "SLINT_SCALE_FACTOR": "1"
           },
-          "run": "gh run download 49876754819 --name veloce.exe --dir original\nif ($LASTEXITCODE) { throw 'Original Windows artifact unavailable' }\nif ((Get-FileHash original/veloce.exe).Hash -ne '54dfd40d6e3d0fed99d8653c52611a5916bb310ddddc8f85c0011585d4edbddf') { throw 'Baseline hash mismatch' }\nRemove-Item Env:GH_TOKEN\npython -c \"import subprocess; print(subprocess.run(['./original/veloce.exe','studio-snapshots','original/native'],check=True,timeout=60,stdout=subprocess.PIPE,text=True).stdout)\"\n"
+          "run": "gh run download 49876754819 --name Sondle-Windows --dir original\nif ($LASTEXITCODE) { throw 'Original Windows artifact unavailable' }\nRemove-Item Env:GH_TOKEN\nif ((Get-FileHash original/dist/Sondle-Portable-x64.zip).Hash -ne '231a78fe42a8b0e23be8b4fbd10a9922c96d99cf8915a864eb33d3d4369c5c8c') { throw 'Baseline archive hash mismatch' }\nExpand-Archive -LiteralPath original/dist/Sondle-Portable-x64.zip -DestinationPath original/app\nif ((Get-FileHash original/app/sondle.exe).Hash -ne '54dfd40d6e3d0fed99d8653c52611a5916bb310ddddc8f85c0011585d4edbddf') { throw 'Baseline hash mismatch' }\npython -c \"import subprocess; print(subprocess.run(['./original/app/sondle.exe','studio-snapshots','original-render'],check=True,timeout=60,stdout=subprocess.PIPE,text=True).stdout)\"\n"
         },
         {
           "run": "python -c \"import subprocess; print(subprocess.run(['./veloce.exe','studio-snapshots','native'],check=True,timeout=60,stdout=subprocess.PIPE,text=True).stdout)\"",

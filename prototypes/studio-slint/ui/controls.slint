@@ -44,7 +44,7 @@ export component IconButton inherits Rectangle {
     callback clicked();
     width: (34px * Theme.ui-scale); height: (34px * Theme.ui-scale); border-radius: primary ? self.height / 2 : (9px * Theme.ui-scale);
     opacity: available ? 1 : 0.4;
-    background: primary ? Theme.action
+    background: primary && !available ? Theme.muted : primary ? Theme.action
         : hit.pressed ? Theme.selection : hit.has-hover ? Theme.hover : transparent;
     Image { source: root.heart && root.active ? @image-url("assets/heart-filled.svg") : root.glyph; colorize: root.primary ? Theme.on-accent : root.heart && root.active ? Theme.red : root.active ? Theme.accent : root.available ? Theme.muted : Theme.dim; width: root.glyph-size * (hit.pressed ? 0.94 : hit.has-hover ? 1.04 : 1); animate width, colorize { duration: Theme.fast; easing: ease-out; } height: self.width; x: (parent.width - self.width)/2; y: (parent.height - self.height)/2; }
     hit := TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; enabled: root.available; mouse-cursor: pointer; clicked => { if root.available { root.clicked(); } } }
@@ -84,7 +84,7 @@ export component Primary inherits Rectangle {
     callback clicked();
     height: (40px * Theme.ui-scale); width: (100px * Theme.ui-scale); border-radius: (8px * Theme.ui-scale);
     in property <bool> secondary;
-    background: secondary ? (hit.has-hover ? Theme.hover : Theme.panel) : Theme.action;
+    background: secondary ? (hit.has-hover ? Theme.hover : Theme.panel) : !available ? Theme.muted : Theme.action;
     opacity: !available ? 0.38 : hit.pressed ? 0.74 : hit.has-hover ? 0.90 : 1;
     animate opacity { duration: Theme.fast; }
     Image { source: root.glyph; colorize: root.secondary ? Theme.text : Theme.on-accent; x: (12px * Theme.ui-scale); y: (parent.height - self.height)/2; width: (18px * Theme.ui-scale); height: (18px * Theme.ui-scale); }
