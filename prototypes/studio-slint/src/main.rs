@@ -145,7 +145,9 @@ impl State {
             id: -1,
             ..Default::default()
         });
-        ui.set_picks(self.rows([0, 1, 2, 3]));
+        ui.set_picks(self.rows([0, 1, 2, 3, 4, 5]));
+        ui.set_album_picks(self.rows([2, 1, 3]));
+        ui.set_artist_picks(self.rows([0, 1, 2, 3]));
         ui.set_drawer_songs(self.rows(if ui.get_history_tab() {
             self.history.clone()
         } else {
@@ -545,6 +547,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if args.get(6).is_some_and(|arg| arg == "empty-live") {
             ui.set_live(true);
             ui.set_picks(ModelRc::new(VecModel::<Track>::default()));
+            ui.set_album_picks(ModelRc::default());
+            ui.set_artist_picks(ModelRc::default());
             ui.set_songs(ModelRc::new(VecModel::<Track>::default()));
             ui.set_collections(ModelRc::new(VecModel::<Collection>::default()));
             ui.set_shelf(ModelRc::new(VecModel::<Collection>::default()));
@@ -553,6 +557,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if args.get(6).is_some_and(|arg| arg == "zoom-live") {
             ui.set_live(true);
             ui.set_ui_zoom(120);
+        }
+        match args.get(6).map(String::as_str) {
+            Some("light") => {
+                ui.set_theme_mode(1);
+                ui.set_drawer(false);
+            }
+            Some("appearance") => {
+                ui.set_live(true);
+                ui.set_appearance_open(true);
+            }
+            Some("mini") => {
+                ui.set_mini(true);
+            }
+            Some("midnight") => {
+                ui.set_preset(1);
+                ui.set_accent_id(1);
+                ui.set_gradient(4);
+                ui.set_collapsed(true);
+                ui.set_list_view(true);
+                ui.set_motion(false);
+            }
+            _ => {}
         }
         if width < 1120.0 {
             ui.set_drawer(false);

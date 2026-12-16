@@ -1,0 +1,45 @@
+import { Palette } from "std-widgets.slint";
+
+// Surfaces and ink are separate from the saturated control fills. In particular
+// orange on paper needs darker ink than orange on graphite.
+export global Theme {
+    in-out property <int> ui-zoom: 100;
+    in-out property <int> mode;
+    in-out property <int> preset;
+    in-out property <int> accent-id;
+    in-out property <int> gradient;
+    in-out property <int> typeface;
+    in-out property <int> density: 1;
+    in-out property <bool> gradients: true;
+    in-out property <bool> dynamic-art: true;
+    in-out property <bool> motion: true;
+    in-out property <bool> system-motion: true;
+    in-out property <bool> collapsed;
+    in-out property <bool> list-view;
+    in-out property <int> lyric-size: 1;
+    in-out property <color> artwork: #ff782f;
+    out property <bool> light: mode == 1 || (mode == 2 && Palette.color-scheme == ColorScheme.light);
+    out property <float> ui-scale: ui-zoom / 100.0;
+    out property <duration> fast: motion && system-motion ? 100ms : 0ms;
+    out property <duration> glide: motion && system-motion ? 180ms : 0ms;
+    out property <length> pitch: (density == 0 ? 56px : density == 2 ? 74px : 65px) * ui-scale;
+    out property <string> family: typeface == 1 ? "Inter" : typeface == 2 ? "Manrope" : typeface == 3 ? "DM Sans" : typeface == 4 ? "Segoe UI" : typeface == 5 ? "Calibri" : "Segoe UI Variable";
+    out property <color> bg: light ? #f8f8fa : preset == 1 ? #0c1321 : preset == 2 ? #171220 : preset == 3 ? #0d1816 : preset == 4 ? #1b1216 : preset == 6 ? #000000 : #101011;
+    out property <color> rail: light ? #ffffff : preset == 6 ? #080808 : preset == 0 ? #161618 : bg.brighter(0.38);
+    out property <color> panel: light ? #eeeef2 : preset == 6 ? #151515 : preset == 0 ? #1d1d20 : bg.brighter(0.84);
+    out property <color> hover: light ? #e3e4e9 : panel.brighter(0.35);
+    out property <color> line: light ? #d9d9df : hover.brighter(0.24);
+    out property <color> text: light ? #171719 : #f7f7f8;
+    out property <color> muted: light ? #575761 : #bcbcc4;
+    out property <color> dim: light ? #666670 : #a0a0aa;
+    out property <color> fill: accent-id == 1 ? #63acff : accent-id == 2 ? #c5a0ff : accent-id == 3 ? #49dcab : accent-id == 4 ? #ff89a6 : accent-id == 5 ? (light ? #242428 : #f7f7f8) : accent-id == 6 ? #ffc459 : accent-id == 7 ? #52d5ec : #ff701f;
+    out property <color> accent: !light ? fill : accent-id == 1 ? #105ab0 : accent-id == 2 ? #7638ac : accent-id == 3 ? #00694e : accent-id == 4 ? #ab2452 : accent-id == 5 ? #242428 : accent-id == 6 ? #945000 : accent-id == 7 ? #006677 : #b73b00;
+    out property <color> end: !gradients || accent-id == 5 ? fill : gradient == 1 ? #ff7061 : gradient == 2 ? #68aaff : gradient == 3 ? #fa82c8 : gradient == 4 ? #46dcee : gradient == 5 ? #ffb693 : #ffa33d;
+    out property <brush> action: @linear-gradient(115deg, fill, end);
+    out property <color> on-accent: light && accent-id == 5 ? #ffffff : #17110f;
+    out property <color> selection: accent.with-alpha(light ? 0.1 : 0.15);
+    out property <color> active-text: accent;
+    out property <color> red: light ? #bb2147 : #ff627b;
+    out property <color> tint: dynamic-art && artwork != transparent ? artwork : accent;
+    out property <brush> wash: @linear-gradient(155deg, tint.with-alpha(light ? 0.15 : 0.24), tint.with-alpha(0.015));
+}

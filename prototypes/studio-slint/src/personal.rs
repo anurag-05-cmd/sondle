@@ -393,7 +393,7 @@ impl State {
         if let Some(z) = incoming
             .remove("prefs:zoom")
             .and_then(|v| v.as_i64())
-            .filter(|n| matches!(*n, 100 | 110 | 120 | 130 | 140))
+            .filter(|n| matches!(*n, 90 | 100 | 110 | 120 | 130 | 140 | 150))
         {
             self.ui_zoom = z as i32;
             ui.set_ui_zoom(self.ui_zoom);

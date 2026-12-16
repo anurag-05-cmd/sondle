@@ -1,0 +1,142 @@
+import { Theme } from "theme.slint";
+
+component Caption inherits Text {
+    color: Theme.text; font-weight: 550; font-size: 14px * Theme.ui-scale;
+    vertical-alignment: center; overflow: elide;
+}
+component Options inherits Rectangle {
+    in property <[string]> choices;
+    in property <int> selected;
+    callback choose(int);
+    height: 37px * Theme.ui-scale; background: Theme.bg; border-radius: 9px * Theme.ui-scale;
+    for name[i] in root.choices: Rectangle {
+        width: root.width / max(1,root.choices.length) - 4px; height: root.height - 4px;
+        x: (self.width + 4px)*i + 2px; y: 2px; border-radius: 7px * Theme.ui-scale;
+        background: root.selected == i ? Theme.selection : hit.has-hover ? Theme.hover : transparent;
+        animate background { duration: Theme.fast; }
+        accessible-role: button; accessible-label: name;
+        accessible-action-default => { root.choose(i); }
+        Caption { width: parent.width; height: parent.height; horizontal-alignment: center; text: name;
+            color: i == root.selected ? Theme.accent : Theme.muted; font-size: 12px * Theme.ui-scale; }
+        hit := TouchArea { mouse-cursor: pointer; clicked => { root.choose(i); } }
+    }
+}
+
+component Switch inherits Rectangle {
+    in property <string> title;
+    in property <bool> checked;
+    callback toggle();
+    height: 43px * Theme.ui-scale; border-radius: 8px * Theme.ui-scale;
+    background: hit.has-hover ? Theme.hover : transparent;
+    accessible-role: checkbox; accessible-label: title; accessible-checked: checked;
+    accessible-action-default => { root.toggle(); }
+    Caption { x: 6px; width: parent.width - 56px * Theme.ui-scale; height: parent.height; text: root.title; }
+    Rectangle {
+        x: parent.width - 46px * Theme.ui-scale; width: 39px * Theme.ui-scale; height: 22px * Theme.ui-scale;
+        border-radius: self.height/2; background: root.checked ? Theme.action : Theme.line;
+        Rectangle {
+            width: 16px * Theme.ui-scale; height: self.width; border-radius: self.width/2;
+            background: root.checked ? Theme.on-accent : Theme.muted;
+            x: (root.checked ? 20px : 3px) * Theme.ui-scale;
+            animate x, background { duration: Theme.glide; easing: ease-out; }
+        }
+    }
+    hit := TouchArea { mouse-cursor: pointer; clicked => { root.toggle(); } }
+}
+
+export component Appearance inherits Rectangle {
+    callback save();
+    callback dismiss();
+    background: #00000088;
+    TouchArea { clicked => { root.dismiss(); } }
+    Rectangle {
+        width: min(664px * Theme.ui-scale, root.width - 28px);
+        height: min(730px * Theme.ui-scale, root.height - 32px);
+        background: Theme.rail; border-radius: 16px * Theme.ui-scale; border-width: 1px; border-color: Theme.line;
+        TouchArea {}
+        Caption { x: 24px * Theme.ui-scale; y: 15px * Theme.ui-scale; height: 40px * Theme.ui-scale;
+            text: "Appearance"; font-weight: 700; font-size: 24px * Theme.ui-scale; }
+        Rectangle {
+            x: parent.width - 94px * Theme.ui-scale; y: 17px * Theme.ui-scale;
+            width: 70px * Theme.ui-scale; height: 34px * Theme.ui-scale;
+            background: Theme.action; border-radius: 17px * Theme.ui-scale;
+            accessible-role: button; accessible-label: "Done"; accessible-action-default => { root.dismiss(); }
+            Caption { text: "Done"; color: Theme.on-accent; }
+            TouchArea { mouse-cursor: pointer; clicked => { root.dismiss(); } }
+        }
+        Flickable {
+            x: 24px * Theme.ui-scale; y: 68px * Theme.ui-scale; width: parent.width - 2*self.x; height: parent.height - self.y - 16px * Theme.ui-scale;
+            content-width: self.width; content-height: 854px * Theme.ui-scale;
+            Options { x: 0px; y: 0px; width: parent.width; choices: ["Dark","Light","System"]; selected: Theme.mode;
+                choose(i) => { Theme.mode = i; root.save(); } }
+            for t[i] in [
+                {name:"Original",base:#101011,accent:#ff701f,g:0},
+                {name:"Midnight",base:#0c1321,accent:#63acff,g:4},
+                {name:"Amethyst",base:#171220,accent:#c5a0ff,g:3},
+                {name:"Emerald",base:#0d1816,accent:#49dcab,g:2},
+                {name:"Rose",base:#1b1216,accent:#ff89a6,g:5},
+                {name:"Mono",base:#151516,accent:#f7f7f8,g:0},
+                {name:"OLED",base:#000000,accent:#ff701f,g:1},
+                {name:"Daylight",base:#ffffff,accent:#db4800,g:0}
+            ]: Rectangle {
+                width: (parent.width - 30px * Theme.ui-scale)/4; height: 72px * Theme.ui-scale;
+                x: mod(i,4)*(self.width + 10px * Theme.ui-scale); y: (55px + floor(i/4.0)*83px) * Theme.ui-scale;
+                border-radius: 10px * Theme.ui-scale; border-width: Theme.preset == i ? 2px : 1px;
+                border-color: Theme.preset == i || hit.has-hover ? Theme.accent : Theme.line; background: t.base;
+                accessible-role: button; accessible-label: t.name;
+                function apply() {
+                    Theme.preset = i; Theme.accent-id = i >= 6 ? 0 : i; Theme.gradient = t.g;
+                    if i == 7 { Theme.mode = 1; } else if Theme.mode != 2 { Theme.mode = 0; }
+                    root.save();
+                }
+                accessible-action-default => { self.apply(); }
+                Rectangle { x: 14px * Theme.ui-scale; y: 15px * Theme.ui-scale; width: 19px * Theme.ui-scale; height: self.width; border-radius: self.width/2; background: t.accent; }
+                Rectangle { x: 40px * Theme.ui-scale; y: 21px * Theme.ui-scale; height: 6px * Theme.ui-scale; width: parent.width * 0.4; background: t.accent.with-alpha(0.42); border-radius: 3px; }
+                Caption { x: 14px * Theme.ui-scale; y: 39px * Theme.ui-scale; height: 24px * Theme.ui-scale; text: t.name; color: i == 7 ? #151516 : #ffffff; }
+                hit := TouchArea { mouse-cursor: pointer; clicked => { parent.apply(); } }
+            }
+            Caption { x: 0px; y: 224px * Theme.ui-scale; height: 34px * Theme.ui-scale; text: "Accent"; }
+            for a[i] in [{c:#ff701f,n:"Orange"},{c:#63acff,n:"Blue"},{c:#c5a0ff,n:"Lavender"},{c:#49dcab,n:"Mint"},{c:#ff89a6,n:"Rose"},{c:#949499,n:"Mono"},{c:#ffc459,n:"Gold"},{c:#52d5ec,n:"Cyan"}]: Rectangle {
+                x: (parent.width - (8-i)*44px * Theme.ui-scale); y: 224px * Theme.ui-scale;
+                width: 34px * Theme.ui-scale; height: self.width; border-radius: self.width/2;
+                border-width: 2px; border-color: i == Theme.accent-id || swatch.has-hover ? Theme.text : transparent;
+                accessible-role: button; accessible-label: a.n;
+                accessible-action-default => { Theme.accent-id = i; root.save(); }
+                Rectangle { width: parent.width - 9px; height: self.width; background: a.c; border-radius: self.width/2; }
+                swatch := TouchArea { mouse-cursor: pointer; clicked => { Theme.accent-id = i; root.save(); } }
+            }
+            Caption { x: 0px; y: 271px * Theme.ui-scale; height: 28px * Theme.ui-scale; text: "Gradient"; }
+            Options { x: 0px; y: 304px * Theme.ui-scale; width: parent.width; choices: ["Sunset","Solar","Aurora","Nebula","Ocean","Blossom"]; selected: Theme.gradient;
+                choose(i) => { Theme.gradient = i; Theme.gradients = true; root.save(); } }
+            Caption { x: 0px; y: 354px * Theme.ui-scale; height: 28px * Theme.ui-scale; text: "Font  ·  Uses installed fonts with system fallback"; }
+            Options { x: 0px; y: 387px * Theme.ui-scale; width: parent.width; choices: ["Segoe Var.","Inter","Manrope","DM Sans","Segoe UI","Calibri"]; selected: Theme.typeface;
+                choose(i) => { Theme.typeface = i; root.save(); } }
+            Caption { x: 0px; y: 441px * Theme.ui-scale; height: 37px * Theme.ui-scale; text: "Row density"; }
+            Options { x: parent.width * 0.35; y: 441px * Theme.ui-scale; width: parent.width * 0.65; choices: ["Compact","Default","Spacious"]; selected: Theme.density;
+                choose(i) => { Theme.density = i; root.save(); } }
+            Caption { x: 0px; y: 488px * Theme.ui-scale; height: 37px * Theme.ui-scale; text: "Lyrics"; }
+            Options { x: parent.width * 0.35; y: 488px * Theme.ui-scale; width: parent.width * 0.65; choices: ["Small","Default","Large"]; selected: Theme.lyric-size;
+                choose(i) => { Theme.lyric-size = i; root.save(); } }
+            Caption { x: 0px; y: 535px * Theme.ui-scale; height: 37px * Theme.ui-scale; text: "Scale"; }
+            Options { x: parent.width * 0.22; y: 535px * Theme.ui-scale; width: parent.width * 0.78; choices: ["90%","100%","110%","120%","130%","140%","150%"]; selected: (Theme.ui-zoom - 90)/10;
+                choose(i) => { Theme.ui-zoom = 90 + i*10; root.save(); } }
+            Switch { x: 0px; y: 591px * Theme.ui-scale; width: parent.width; title: "Gradient accents"; checked: Theme.gradients; toggle => { Theme.gradients = !Theme.gradients; root.save(); } }
+            Switch { x: 0px; y: 635px * Theme.ui-scale; width: parent.width; title: "Use artwork colours"; checked: Theme.dynamic-art; toggle => { Theme.dynamic-art = !Theme.dynamic-art; root.save(); } }
+            Switch { x: 0px; y: 679px * Theme.ui-scale; width: parent.width; title: Theme.system-motion ? "Animations" : "Animations  ·  Disabled by Windows"; checked: Theme.motion && Theme.system-motion;
+                toggle => { if Theme.system-motion { Theme.motion = !Theme.motion; root.save(); } } }
+            Switch { x: 0px; y: 723px * Theme.ui-scale; width: parent.width; title: "Compact sidebar"; checked: Theme.collapsed; toggle => { Theme.collapsed = !Theme.collapsed; root.save(); } }
+            Rectangle {
+                x: 0px; y: 789px * Theme.ui-scale; width: parent.width; height: 42px * Theme.ui-scale;
+                background: reset.has-hover ? Theme.hover : Theme.panel; border-radius: 9px * Theme.ui-scale;
+                Caption { text: "Reset appearance"; color: Theme.accent; }
+                function defaults() {
+                    Theme.preset = 0; Theme.mode = 0; Theme.accent-id = 0; Theme.gradient = 0; Theme.typeface = 0;
+                    Theme.ui-zoom = 100; Theme.density = 1; Theme.lyric-size = 1; Theme.gradients = true; Theme.dynamic-art = true;
+                    Theme.motion = true; Theme.collapsed = false; Theme.list-view = false; root.save();
+                }
+                accessible-role: button; accessible-label: "Reset appearance"; accessible-action-default => { self.defaults(); }
+                reset := TouchArea { mouse-cursor: pointer; clicked => { parent.defaults(); } }
+            }
+        }
+    }
+}

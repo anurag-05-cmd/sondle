@@ -1,0 +1,99 @@
+import { Theme } from "theme.slint";
+
+export component Label inherits Text {
+    color: Theme.text; font-size: (14px * Theme.ui-scale); overflow: elide; vertical-alignment: center;
+}
+export component Cover inherits Rectangle {
+    in property <int> art;
+    in property <image> photo;
+    in property <bool> has-photo;
+    border-radius: (12px * Theme.ui-scale); clip: true; background: transparent;
+    Image { x: 0px; y: 0px; width: parent.width; height: parent.height; source: root.has-photo ? root.photo : root.art < 0 ? @image-url("assets/empty-cover.svg") : root.art == 0 ? @image-url("assets/cover0.svg") : root.art == 1 ? @image-url("assets/cover1.svg") : root.art == 2 ? @image-url("assets/cover2.svg") : root.art == 3 ? @image-url("assets/cover3.svg") : root.art == 4 ? @image-url("assets/cover4.svg") : root.art == 5 ? @image-url("assets/cover5.svg") : root.art == 6 ? @image-url("assets/cover6.svg") : root.art == 7 ? @image-url("assets/cover7.svg") : @image-url("assets/cover0.svg"); image-fit: cover; }
+}
+export component IconButton inherits Rectangle {
+    in property <string> label;
+    accessible-enabled: root.available;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { if root.available { root.clicked(); } }
+    in property <image> glyph;
+    in property <bool> active: false;
+    in property <bool> primary: false;
+    in property <bool> heart: false;
+    in property <bool> available: true;
+    in property <length> glyph-size: root.primary ? (23px * Theme.ui-scale) : (20px * Theme.ui-scale);
+    callback clicked();
+    width: (34px * Theme.ui-scale); height: (34px * Theme.ui-scale); border-radius: primary ? self.height / 2 : (9px * Theme.ui-scale);
+    opacity: available ? 1 : 0.4;
+    background: primary ? Theme.action
+        : hit.pressed ? Theme.selection : hit.has-hover ? Theme.hover : transparent;
+    Image { source: root.heart && root.active ? @image-url("assets/heart-filled.svg") : root.glyph; colorize: root.primary ? Theme.on-accent : root.heart && root.active ? Theme.red : root.active ? Theme.accent : root.available ? Theme.muted : Theme.dim; width: root.glyph-size * (hit.pressed ? 0.87 : hit.has-hover ? 1.08 : 1); animate width, colorize { duration: Theme.fast; easing: ease-out; } height: self.width; x: (parent.width - self.width)/2; y: (parent.height - self.height)/2; }
+    hit := TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; enabled: root.available; mouse-cursor: pointer; clicked => { if root.available { root.clicked(); } } }
+}
+export component Nav inherits Rectangle {
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    in property <string> label;
+    in property <image> glyph;
+    in property <bool> active;
+    in property <bool> compact;
+    callback clicked();
+    height: (37px * Theme.ui-scale); border-radius: (8px * Theme.ui-scale);
+    background: active ? Theme.selection : hit.pressed ? Theme.line : hit.has-hover ? Theme.hover : transparent;
+    animate background { duration: Theme.fast; }
+    if root.active: Rectangle { x: 0px; y: (8px * Theme.ui-scale); width: (2px * Theme.ui-scale); height: parent.height - (16px * Theme.ui-scale); border-radius: (2px * Theme.ui-scale); background: Theme.accent; }
+    Image { source: root.glyph; width: (18px * Theme.ui-scale); height: (18px * Theme.ui-scale); x: root.compact ? (parent.width - self.width)/2 : (11px * Theme.ui-scale); y: (parent.height - self.height)/2; colorize: root.active ? Theme.active-text : Theme.muted; }
+    if !root.compact: Label { y: 0px; x: (39px * Theme.ui-scale); width: parent.width - (45px * Theme.ui-scale); height: parent.height; font-size: (13px * Theme.ui-scale); text: root.label; color: root.active ? Theme.active-text : Theme.muted; font-weight: root.active ? 600 : 500; }
+    hit := TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+export component Primary inherits Rectangle {
+    accessible-role: button;
+    accessible-label: root.label;
+    in property <bool> available: true;
+    accessible-enabled: root.available;
+    accessible-action-default => { if root.available { root.clicked(); } }
+    in property <string> label;
+    in property <image> glyph: @image-url("assets/play.svg");
+    callback clicked();
+    height: (40px * Theme.ui-scale); width: (100px * Theme.ui-scale); border-radius: (8px * Theme.ui-scale);
+    background: Theme.action;
+    opacity: !available ? 0.38 : hit.pressed ? 0.74 : hit.has-hover ? 0.90 : 1;
+    animate opacity { duration: Theme.fast; }
+    Image { source: root.glyph; colorize: Theme.on-accent; x: (12px * Theme.ui-scale); y: (parent.height - self.height)/2; width: (18px * Theme.ui-scale); height: (18px * Theme.ui-scale); }
+    Label { y: 0px; x: (36px * Theme.ui-scale); width: parent.width - (40px * Theme.ui-scale); height: parent.height; color: Theme.on-accent; font-size: (13px * Theme.ui-scale); font-weight: 650; text: root.label; }
+    hit := TouchArea { enabled: root.available; x: 0px; y: 0px; width: parent.width; height: parent.height; mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+export component Range inherits Rectangle {
+    accessible-role: slider;
+    accessible-label: root.commit-only ? "Playback position" : "Volume";
+    accessible-value: "\{round(root.value * 100)}";
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 100;
+    accessible-value-step: 5;
+    accessible-action-increment => { if root.available { root.value = min(1.0, root.value + 0.05); root.changed(root.value); } }
+    accessible-action-decrement => { if root.available { root.value = max(0.0, root.value - 0.05); root.changed(root.value); } }
+    in-out property <float> value: 0.0;
+    out property <bool> dragging: hit.pressed;
+    in property <bool> commit-only: false;
+    in property <bool> available: true;
+    in property <int> duration-seconds;
+    accessible-enabled: available;
+    if root.commit-only && root.available && hit.has-hover && root.duration-seconds > 0: Rectangle {
+        property <int> stamp: round(root.duration-seconds*clamp((hit.mouse-x - 6px * Theme.ui-scale)/(hit.width - 12px * Theme.ui-scale),0,1));
+        x: clamp(hit.mouse-x - self.width/2, 10px, parent.width - self.width - 10px); y: -25px * Theme.ui-scale;
+        width: 66px * Theme.ui-scale; height: 28px * Theme.ui-scale; background: Theme.hover; border-radius: 7px * Theme.ui-scale;
+        Label { text: "\{floor(parent.stamp/60.0)}:\{mod(parent.stamp,60) < 10 ? "0" : ""}\{mod(parent.stamp,60)}"; font-size: 13px * Theme.ui-scale; }
+    }
+    callback changed(float);
+    height: (22px * Theme.ui-scale);
+    Rectangle { x: (6px * Theme.ui-scale); width: parent.width - (12px * Theme.ui-scale); height: (hit.has-hover || hit.pressed ? 7px : 4px) * Theme.ui-scale; animate height { duration: Theme.fast; } y: (parent.height - self.height)/2; border-radius: (3px * Theme.ui-scale); background: Theme.line;
+        Rectangle { x: 0px; y: 0px; width: parent.width * clamp(root.value,0,1); height: parent.height; border-radius: (3px * Theme.ui-scale); background: Theme.action; }
+    }
+    Rectangle { x: (parent.width - (12px * Theme.ui-scale))*clamp(root.value,0,1); y: (parent.height - self.height)/2; width: 12px * Theme.ui-scale; height: self.width; border-radius: self.width/2; background: Theme.text; opacity: hit.has-hover || hit.pressed || !root.commit-only ? 1 : 0; animate opacity { duration: Theme.fast; } }
+    hit := TouchArea { enabled: root.available; x: 0px; y: 0px; width: parent.width; height: parent.height;
+        mouse-cursor: pointer;
+        clicked => { root.value = clamp((self.mouse-x - (6px * Theme.ui-scale))/(self.width - (12px * Theme.ui-scale)),0,1); root.changed(root.value); }
+        moved => { if self.pressed { root.value = clamp((self.mouse-x - (6px * Theme.ui-scale))/(self.width - (12px * Theme.ui-scale)),0,1); if !root.commit-only { root.changed(root.value); } } }
+    }
+}

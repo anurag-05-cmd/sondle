@@ -1,17 +1,12 @@
-# Sondle 0.1.3 for Windows x64
+# Sondle 0.2.0 for Windows x64
 
 ## Changelog
 
-- Search starts with local matches, reuses connections for songs and suggestions, and drops outdated requests. All combines tracks and music uploads. Open Music Videos, Albums, Artists or Playlists for dedicated searches. Podcasts opens shows and a first page of episodes with local resume support.
-- Seeking keeps verified ranges in memory for the active recording, reuses the existing decoder, and skips obsolete work during rapid jumps. The player now distinguishes seeking from opening audio.
-
-- Home now tries several recordings from your library to find unfamiliar songs and related artists. Refresh mixes rotates the selection. Right-click a song and choose Not interested to hide it from mixes.
-- Smart Radio opens a related track list for a song. Smart Shuffle on a local playlist or mix adds discoveries to the play queue while leaving the original intact. It needs Home recommendations.
-- Ctrl-click to toggle rows and Shift-click to select a range on the current page. Play, queue or save the selection together. Undo the last small queue edit. Back and forward remember playlist filtering, sorting and pagination.
-- Imports now support YouTube links and local files only. Existing playlists are retained. Google library sign-in is held pending policy review. Cloudflare D1 remains a private pilot. Folder backup works without either connection.
+- New orange Sondle icon, dark and light appearances, system mode and eight colour presets. Open Settings → Appearance to adjust accents, gradients, installed fonts, row density, lyrics, animations and scale.
+- Home brings recent and saved recordings together with mixes, album suggestions and artist searches. Sparse libraries keep a quick way to start listening.
+- Switch between collection grids and lists, collapse the sidebar, and use Alt+Left or Alt+Right to return to a view.
+- Follow the full-width timeline, preview a timestamp before seeking or switch to a compact player. Use Escape to return to the full window.
 
 ## Technical details
 
-The native Slint player requests up to four serial discovery pages per refresh and keeps up to 96 candidates in memory. Seed IDs and artist queries go to YouTube. Mix generation uses local listening, skips and saves. Coverage depends on provider availability. Queue undo retains one snapshot of at most 256 upcoming items.
-
-Setup and portable downloads use the existing profile. The in-app update is Ed25519 signed. The installer has no Windows Authenticode signature.
+Sondle still uses native Rust, Slint software rendering and the same playback engine. The mini player uses the existing window. Artwork tints use a bounded sample from decoded thumbnails. Appearance settings stay on the device. Optional fonts use system fallback when missing. Existing libraries and session data remain in place.

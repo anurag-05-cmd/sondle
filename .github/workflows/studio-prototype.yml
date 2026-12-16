@@ -117,7 +117,7 @@ jobs:
             & ./target/release/veloce-studio-preview.exe --snapshot "snapshots/$($spec[0]).ppm" $spec[1] 1240 780 empty-live
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          foreach ($spec in @(@("detail",7,1240,780,"detail-live"),@("focus",11,1240,780,"liked-live"),@("wide",0,1920,900,"normal"),@("liked",4,1240,780,"liked-live"))) {
+          foreach ($spec in @(@("detail",7,1240,780,"detail-live"),@("focus",11,1240,780,"liked-live"),@("wide",0,1920,900,"normal"),@("liked",4,1240,780,"liked-live"),@("light",0,1360,820,"light"),@("appearance",0,1240,780,"appearance"),@("midnight",5,1240,780,"midnight"),@("mini",0,432,130,"mini"))) {
             & ./target/release/veloce-studio-preview.exe --snapshot "snapshots/$($spec[0]).ppm" $spec[1] $spec[2] $spec[3] $spec[4]
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }

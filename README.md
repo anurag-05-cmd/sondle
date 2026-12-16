@@ -1,4 +1,4 @@
-# Sondle
+# <img src="prototypes/studio-slint/ui/assets/sondle.svg" width="32" alt=""> Sondle
 
 A native Rust and Slint music player for Windows 10 and 11 x64.
 

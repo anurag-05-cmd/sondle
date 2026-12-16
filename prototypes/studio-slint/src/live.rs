@@ -3,6 +3,9 @@
 mod podcasts {
     include!("podcasts.rs");
 }
+mod appearance {
+    include!("appearance.rs");
+}
 mod history {
     include!("history.rs");
 }
@@ -249,7 +252,13 @@ fn read_items(v: &serde_json::Value, cap: usize) -> Vec<Item> {
         .collect()
 }
 
-type Visit = (i32, Option<Group>, usize, i32, String);
+struct ViewContext {
+    scroll: f32,
+    query: SharedString,
+    category: i32,
+    show: Option<String>,
+}
+type Visit = (i32, Option<Group>, usize, i32, String, ViewContext);
 
 #[derive(Default)]
 struct Marks {
@@ -296,6 +305,8 @@ struct State {
     checkpoint_pending: bool,
     volume: f32,
     ui_zoom: i32,
+    appearance: appearance::Appearance,
+    appearance_due: Option<Instant>,
     results: Vec<Record>,
     local_hits: Vec<Item>,
     local_status: String,
@@ -375,7 +386,9 @@ impl State {
             checkpoint_digest: None,
             checkpoint_pending: false,
             volume: 0.8,
-            ui_zoom: if fixture { 100 } else { 120 },
+            ui_zoom: 100,
+            appearance: Default::default(),
+            appearance_due: None,
             results: Vec::new(),
             local_hits: Vec::new(),
             local_status: String::new(),
@@ -512,9 +525,10 @@ impl State {
         self.volume = v["volume"]
             .as_f64()
             .map_or(0.8, |n| n.clamp(0.0, 1.0) as f32);
+        self.appearance = serde_json::from_value(v["appearance"].clone()).unwrap_or_default();
         if let Some(zoom) = v["ui_zoom"]
             .as_i64()
-            .filter(|z| matches!(*z, 100 | 110 | 120 | 130 | 140))
+            .filter(|z| matches!(*z, 90 | 100 | 110 | 120 | 130 | 140 | 150))
         {
             self.ui_zoom = zoom as i32;
         }
@@ -586,6 +600,7 @@ impl State {
             "volume": self.volume,
             "audio":self.audio.document(),
             "ui_zoom": self.ui_zoom,
+            "appearance": self.appearance,
             "autoplay": self.autoplay,
             "update_mode":self.updates.mode,"preview_channel":self.updates.preview,
             "history_disabled":self.history_log.disabled,"discord":self.presence.enabled,
@@ -1757,6 +1772,7 @@ impl State {
         let album = self
             .known
             .iter()
+            .chain(&self.taste.fresh)
             .find(|r| r.item.entry == item.entry)
             .map_or("", |r| r.album.as_str());
         Track {
@@ -2044,6 +2060,14 @@ impl State {
         ui.invoke_scroll_to_top();
     }
 
+    fn view_context(&self, ui: &Studio) -> ViewContext {
+        ViewContext {
+            scroll: ui.get_scroll_offset(),
+            query: ui.get_query(),
+            category: self.search_mode,
+            show: self.show_id.clone(),
+        }
+    }
     fn remember_page(&mut self, ui: &Studio) {
         let detail = self.detail.as_ref().map(Group::summary);
         self.back_pages.push((
@@ -2052,6 +2076,7 @@ impl State {
             self.library_page,
             self.sort_mode,
             self.library_filter.clone(),
+            self.view_context(ui),
         ));
         if self.back_pages.len() > 24 {
             self.back_pages.remove(0);
@@ -2068,13 +2093,14 @@ impl State {
             self.library_page,
             self.sort_mode,
             self.library_filter.clone(),
+            self.view_context(ui),
         );
         let target = if forward {
             self.forward_pages.pop()
         } else {
             self.back_pages.pop()
         };
-        if let Some((mut page, mut detail, offset, sort, filter)) = target {
+        if let Some((mut page, mut detail, offset, sort, filter, context)) = target {
             if let Some(g) = &detail
                 && g.saved.is_some()
             {
@@ -2123,8 +2149,20 @@ impl State {
                     }
                 }
             }
+            let refresh = matches!(page, 1 | 9 | 10 | 12 | 13)
+                && (ui.get_query() != context.query
+                    || self.search_mode != context.category
+                    || self.show_id != context.show);
+            self.cancel_query();
+            ui.set_query(context.query.clone());
+            self.search_mode = context.category;
+            self.show_id = context.show;
             ui.set_page(page);
-            ui.invoke_scroll_to_top();
+            if refresh {
+                self.search(ui, context.query.to_string());
+            }
+            self.render(ui);
+            ui.invoke_restore_scroll(context.scroll);
         }
     }
 
@@ -2458,7 +2496,34 @@ impl State {
                 }
             }
         }
-        ui.set_picks(self.rows(picks, 96));
+        ui.set_picks(self.rows(picks, 192));
+        // Reuse the discovery pool. Album details are resolved only on selection.
+        let mut albums = Vec::new();
+        let mut artists = Vec::new();
+        if page == 0 && !self.downloads.offline {
+            let mut titles = std::collections::HashSet::new();
+            let mut names = std::collections::HashSet::new();
+            for record in self.taste.fresh.iter().chain(&self.known).take(96) {
+                let item = &record.item;
+                if !self.taste.music(item) || !matches!(item.entry, Entry::External(_)) {
+                    continue;
+                }
+                if albums.len() < 4
+                    && !record.album.is_empty()
+                    && titles.insert((&record.album, &item.subtitle))
+                {
+                    albums.push(item.clone());
+                }
+                if artists.len() < 6 && !item.subtitle.is_empty() && names.insert(&item.subtitle) {
+                    artists.push(item.clone());
+                }
+                if albums.len() == 4 && artists.len() == 6 {
+                    break;
+                }
+            }
+        }
+        ui.set_album_picks(self.rows(albums, 96));
+        ui.set_artist_picks(self.rows(artists, 128));
         let items = match page {
             13 => self
                 .local_hits
@@ -2636,6 +2701,16 @@ impl State {
                 ..Default::default()
             }
         };
+        if matches!(page, 7 | 11) && ui.get_dynamic_art() {
+            let art = if page == 7 {
+                detail_art.cover.clone()
+            } else {
+                ui.get_current().cover
+            };
+            ui.set_artwork_tone(appearance::tone(&art));
+        } else if page == 4 {
+            ui.set_artwork_tone(slint::Color::default());
+        }
         ui.set_detail_art(detail_art);
         ui.set_detail_description(
             detail
@@ -2845,6 +2920,15 @@ impl State {
     }
 
     fn poll(&mut self, ui: &Studio) {
+        if self
+            .appearance_due
+            .is_some_and(|deadline| Instant::now() >= deadline)
+        {
+            self.appearance_due = None;
+            if self.save_library().is_err() {
+                self.notice(ui, "Appearance could not be saved on this device.");
+            }
+        }
         self.poll_audio(ui);
         let mut dirty = false;
         if let Some(playback) = &self.playback {
@@ -3347,6 +3431,14 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
         s.show_suggestions(&w, w.get_query().as_str());
         s.save(&w);
     });
+    action!(on_discover_artist, |s, w, artist| {
+        s.remember_page(&w);
+        w.set_query(artist.clone());
+        w.set_page(12);
+        s.search_mode = 3;
+        s.show_id = None;
+        s.search(&w, artist.to_string());
+    });
     action!(on_open_track_album, |s, w, id| {
         if let Some(item) = s.item(id)
             && let Entry::External(id) = item.entry
@@ -3355,12 +3447,20 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
             s.notice(&w, "Looking up album…");
         }
     });
-    action!(on_back, |s, w| {
-        s.restore_page(&w, false);
-    });
-    action!(on_forward, |s, w| {
-        s.restore_page(&w, true);
-    });
+    for forward in [false, true] {
+        let weak = ui.as_weak();
+        let state = state.clone();
+        let restore = move || {
+            if let Some(w) = weak.upgrade() {
+                state.borrow_mut().restore_page(&w, forward);
+            }
+        };
+        if forward {
+            ui.on_forward(restore);
+        } else {
+            ui.on_back(restore);
+        }
+    }
     action!(on_open_shortcut, |s, w, id| {
         if let Some(g) = usize::try_from(id).ok().and_then(|i| s.local_group(i)) {
             s.open_group(&w, g);
@@ -3450,12 +3550,29 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
         let items = s.library_view(7);
         s.play_items(&w, items, true);
     });
+    // Appearance is device-local. Avoid rebuilding the catalogue or scheduling a
+    // cloud sync on each click. The normal shutdown save also flushes pending edits.
+    {
+        let weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_save_appearance(move || {
+            if let Some(w) = weak.upgrade() {
+                let mut s = state.borrow_mut();
+                s.appearance = appearance::Appearance::read(&w);
+                s.ui_zoom = w.get_ui_zoom();
+                s.appearance_due = Some(Instant::now() + Duration::from_millis(600));
+            }
+        });
+    }
     action!(on_cycle_zoom, |s, w| {
         s.ui_zoom = match s.ui_zoom {
+            90 => 100,
             100 => 110,
             110 => 120,
             120 => 130,
             130 => 140,
+            140 => 150,
+            150 => 90,
             _ => 100,
         };
         w.set_ui_zoom(s.ui_zoom);
@@ -3886,6 +4003,9 @@ fn setup(entries: Vec<Entry>, fixture: bool) -> crate::Result<(Studio, Rc<RefCel
     ui.set_volume(state.borrow().volume);
     state.borrow().refresh_backup(&ui);
     ui.set_ui_zoom(state.borrow().ui_zoom);
+    state.borrow().appearance.apply(&ui);
+    appearance::bind_window(&ui);
+    ui.set_drawer(false);
     if state.borrow().library_blocked || state.borrow().session_blocked {
         state.borrow_mut().notice(
             &ui,
@@ -4581,6 +4701,9 @@ pub fn smoke(path: OsString) -> crate::Result<()> {
         s.taste.hits = s.likes.clone();
         s.library_path = Some(temp.clone());
         s.ui_zoom = 120;
+        ui.set_preset(3);
+        ui.set_gradients(false);
+        s.appearance = appearance::Appearance::read(&ui);
         s.save_library()?;
         s.save_library()?; // verify replacement, not just initial creation
         s.library_path = None;
@@ -4607,6 +4730,8 @@ pub fn smoke(path: OsString) -> crate::Result<()> {
     assert_eq!(loaded.playlists[0].items.len(), 1);
     assert_eq!(loaded.recent_searches[0], "fixture");
     assert_eq!(loaded.ui_zoom, 120);
+    assert_eq!(loaded.appearance, appearance::Appearance::read(&ui));
+    appearance::Appearance::default().apply(&ui);
     assert!(
         loaded
             .saved_collections
