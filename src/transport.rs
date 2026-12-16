@@ -1,6 +1,7 @@
 //! Strict resumable HTTP transport for explicitly authorized range sources.
 //! A complete block is validated before any bytes enter the decoder. No URL
 //! rewriting, authorization refresh, disk staging, or retry of denied requests.
+use crate::providers::ProviderError;
 use reqwest::header::{
     ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, ETAG, IF_RANGE,
     LAST_MODIFIED, RANGE,
@@ -130,9 +131,13 @@ pub struct Metrics {
     pub peak_block_bytes: usize,
 }
 
-type Renewal = Box<dyn Fn(&Cancellation) -> io::Result<(reqwest::Url, u64)> + Send + Sync>;
+// Clones of one signed ticket share a revocation signal. Never invalidate a newer ticket by ID.
+pub type TicketDenial = Arc<OnceLock<ProviderError>>;
+type Renewal =
+    Box<dyn Fn(&Cancellation) -> io::Result<(reqwest::Url, u64, TicketDenial)> + Send + Sync>;
 pub struct ResumableReader {
     renewal: Option<(u64, Renewal)>,
+    denial: TicketDenial,
     runtime: tokio::runtime::Runtime,
     client: reqwest::Client,
     url: reqwest::Url,
@@ -202,7 +207,7 @@ fn strong_etag(value: &reqwest::header::HeaderValue) -> bool {
 
 impl ResumableReader {
     pub fn open(url: &str, cancel: Cancellation) -> io::Result<Self> {
-        Self::open_with_headers(url, cancel, Default::default(), None)
+        Self::open_with_headers(url, cancel, Default::default(), None, Default::default())
     }
 
     pub(crate) fn open_with_headers(
@@ -210,6 +215,7 @@ impl ResumableReader {
         cancel: Cancellation,
         headers: reqwest::header::HeaderMap,
         expected: Option<(u64, String)>,
+        denial: TicketDenial,
     ) -> io::Result<Self> {
         cancel.check()?;
         let url = reqwest::Url::parse(url).map_err(|_| protocol("invalid media URL"))?;
@@ -242,6 +248,7 @@ impl ResumableReader {
             .build()?;
         let mut reader = Self {
             renewal: None,
+            denial,
             runtime,
             client,
             url,
@@ -271,11 +278,12 @@ impl ResumableReader {
     }
 
     pub fn signed_range_fresh(&self) -> bool {
-        self.renewal.as_ref().is_some_and(|(expiry, _)| {
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .is_ok_and(|now| *expiry > now.as_secs().saturating_add(30))
-        })
+        self.denial.get().is_none()
+            && self.renewal.as_ref().is_some_and(|(expiry, _)| {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .is_ok_and(|now| *expiry > now.as_secs().saturating_add(30))
+            })
     }
 
     pub fn metrics(&self) -> Metrics {
@@ -289,9 +297,30 @@ impl ResumableReader {
         expiry: u64,
         renew: impl Fn(&Cancellation) -> io::Result<(reqwest::Url, u64)> + Send + Sync + 'static,
     ) {
+        self.renew_ticket(expiry, move |cancel| {
+            let (url, until) = renew(cancel)?;
+            Ok((url, until, Default::default()))
+        });
+    }
+
+    pub fn denial(&self) -> Option<ProviderError> {
+        self.denial.get().copied()
+    }
+
+    pub fn renew_ticket(
+        &mut self,
+        expiry: u64,
+        renew: impl Fn(&Cancellation) -> io::Result<(reqwest::Url, u64, TicketDenial)>
+        + Send
+        + Sync
+        + 'static,
+    ) {
         self.renewal = Some((expiry, Box::new(renew)));
     }
     fn fetch(&mut self) -> io::Result<()> {
+        if let Some(reason) = self.denial() {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, reason));
+        }
         if let Some((expiry, renew)) = &mut self.renewal {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -299,7 +328,8 @@ impl ResumableReader {
                 .as_secs();
             if *expiry <= now.saturating_add(30) {
                 self.cancel.check()?;
-                let (next, until) = renew(&self.cancel)?;
+                let (next, until, denial) = renew(&self.cancel)?;
+                self.denial = denial;
                 if until <= now.saturating_add(30)
                     || next.scheme() != "https"
                     || !next.username().is_empty()
@@ -314,6 +344,9 @@ impl ResumableReader {
         }
         for attempt in 0..=RETRIES_PER_BLOCK {
             self.cancel.check()?;
+            if let Some(reason) = self.denial() {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, reason));
+            }
             self.metrics.requests += 1;
             let cancel = self.cancel.clone();
             let started = std::time::Instant::now();
@@ -351,7 +384,15 @@ impl ResumableReader {
                         Ok(())
                     }))?;
                 }
-                Err(error) => return Err(error),
+                Err(error) => {
+                    if let Some(reason) = error
+                        .get_ref()
+                        .and_then(|e| e.downcast_ref::<ProviderError>())
+                    {
+                        let _ = self.denial.set(*reason);
+                    }
+                    return Err(error);
+                }
             }
         }
         unreachable!()
@@ -369,11 +410,14 @@ async fn fetch_block(
 ) -> io::Result<()> {
     bytes.clear();
     // Start pinned native audio with one second of typical AAC. Keep the
-    // ordinary block for later reads, seeks and unpinned range clients.
+    // ordinary block for unpinned clients and after network trouble.
     let block = if commons(url) {
         COMMONS_BLOCK
     } else if identity.is_none() && expected_version.is_some() && start == 0 {
         16 * 1024
+    } else if expected_version.is_some() && start > 0 && metrics.retries == 0 {
+        // Fewer round trips during playback, with a small prefix for lookahead.
+        256 * 1024
     } else {
         BLOCK
     };
@@ -401,7 +445,11 @@ async fn fetch_block(
         401 | 403 => {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "media authorization denied",
+                if response.status().as_u16() == 401 {
+                    ProviderError::HttpUnauthorized
+                } else {
+                    ProviderError::MediaForbidden
+                },
             ));
         }
         429 => {
@@ -616,6 +664,48 @@ mod tests {
     }
 
     #[test]
+    fn pinned_audio_uses_small_prefix_then_bounded_larger_ranges() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/audio", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            for (start, end) in [(0, 16383), (16384, 278527), (278528, 299999)] {
+                let (mut s, _) = listener.accept().unwrap();
+                s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                let mut raw = Vec::new();
+                while !raw.ends_with(b"\r\n\r\n") {
+                    assert!(raw.len() < 8192);
+                    let mut byte = [0];
+                    s.read_exact(&mut byte).unwrap();
+                    raw.push(byte[0]);
+                }
+                assert!(
+                    String::from_utf8(raw)
+                        .unwrap()
+                        .to_ascii_lowercase()
+                        .contains(&format!("range: bytes={start}-{end}\r\n"))
+                );
+                let len = end - start + 1;
+                write!(s, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/300000\r\nContent-Length: {len}\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n").unwrap();
+                s.write_all(&vec![42; len]).unwrap();
+            }
+        });
+        let mut reader = ResumableReader::open_with_headers(
+            &url,
+            Default::default(),
+            Default::default(),
+            Some((300000, "test".into())),
+            Default::default(),
+        )
+        .unwrap();
+        let mut body = Vec::new();
+        reader.read_to_end(&mut body).unwrap();
+        assert_eq!(body, vec![42; 300000]);
+        assert_eq!(reader.metrics().requests, 3);
+        assert_eq!(reader.metrics().peak_block_bytes, 256 * 1024);
+        server.join().unwrap();
+    }
+
+    #[test]
     fn pinned_date_checks_every_range_and_preserves_ticket_agent() {
         const DATE: &str = "Thu, 06 Nov 2025 08:01:39 GMT";
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -660,6 +750,7 @@ mod tests {
             Default::default(),
             headers,
             Some((65540, DATE.into())),
+            Default::default(),
         )
         .unwrap();
         reader.seek(SeekFrom::End(-4)).unwrap();

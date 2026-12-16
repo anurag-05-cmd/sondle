@@ -1157,7 +1157,17 @@ impl Lookahead {
 // Keep the selection when the next online track would hit the same
 // service-wide failure. In particular, never turn a verification prompt
 // or rate limit into a burst of additional requests.
-fn stop_external_queue(error: &ProviderError) -> bool {
+fn stop_external_queue(
+    error: &ProviderError,
+    failures: u32,
+    current: &Entry,
+    next: Option<&Entry>,
+) -> bool {
+    if *error == ProviderError::MediaForbidden {
+        // A media URL can be refused even after a successful player lookup.
+        // Only advance once, never to the same recording or an implicit repeat.
+        return failures != 1 || next.is_none_or(|entry| entry == current);
+    }
     !matches!(
         error,
         ProviderError::Unplayable
@@ -1256,7 +1266,14 @@ fn run_gui_queue(
                             .as_ref()
                             .err()
                             .and_then(|error| error.downcast_ref::<ProviderError>())
-                            .is_some_and(stop_external_queue);
+                            .is_some_and(|e| {
+                                stop_external_queue(
+                                    e,
+                                    consecutive_failures,
+                                    &entry,
+                                    q.list.upcoming.front().map(|i| &i.entry),
+                                )
+                            });
                     if service_failure || consecutive_failures >= 3 || q.list.upcoming.is_empty() {
                         return failure.and_then(|_| Err("track ended without PCM".into()));
                     }
@@ -1430,7 +1447,10 @@ mod tests {
 
     #[test]
     fn provider_failure_preserves_selection_but_a_bad_item_can_advance() {
+        let current = Entry::External("AAAAAAAAAAA".into());
+        let next = Entry::External("BBBBBBBBBBB".into());
         for error in [
+            ProviderError::HttpUnauthorized,
             ProviderError::Network,
             ProviderError::RateLimited,
             ProviderError::ResolverMissing,
@@ -1438,9 +1458,19 @@ mod tests {
             ProviderError::BotVerificationRequired,
             ProviderError::LoginRequired,
         ] {
-            assert!(stop_external_queue(&error));
+            assert!(stop_external_queue(&error, 1, &current, Some(&next)));
         }
-        assert!(!stop_external_queue(&ProviderError::Unplayable));
+        assert!(!stop_external_queue(
+            &ProviderError::Unplayable,
+            1,
+            &current,
+            Some(&next)
+        ));
+        let denied = ProviderError::MediaForbidden;
+        assert!(!stop_external_queue(&denied, 1, &current, Some(&next)));
+        assert!(stop_external_queue(&denied, 2, &current, Some(&next)));
+        assert!(stop_external_queue(&denied, 1, &current, Some(&current)));
+        assert!(stop_external_queue(&denied, 1, &current, None));
     }
 
     #[test]

@@ -19,6 +19,8 @@ pub enum ProviderError {
     TransientNetwork,
     HttpUnauthorized,
     HttpForbidden,
+    /// A single media range was refused, distinct from a player API denial.
+    MediaForbidden,
     LoginRequired,
     BotVerificationRequired,
     AgeVerificationRequired,

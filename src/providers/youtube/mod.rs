@@ -19,6 +19,7 @@ pub struct Recording {
     pub song: super::catalog::Song,
     pub ticket: StreamTicket,
     version: Option<resolver::AudioVersion>,
+    pub denial: crate::transport::TicketDenial,
     // Selected by Studio's existing trusted-host, language and ID checks.
     pub captions: std::sync::Arc<serde_json::Value>,
 }
@@ -43,6 +44,7 @@ impl Recording {
             stop,
             self.ticket.headers.clone(),
             expected,
+            self.denial.clone(),
         )
     }
 }
@@ -52,7 +54,8 @@ struct Cached {
 }
 impl Cached {
     fn fresh(&self) -> bool {
-        self.created.elapsed() < Duration::from_secs(15 * 60)
+        self.recording.denial.get().is_none()
+            && self.created.elapsed() < Duration::from_secs(15 * 60)
             && self.recording.ticket.ensure_fresh().is_ok()
     }
 }
@@ -119,6 +122,7 @@ fn parse_recording(id: &str, value: &serde_json::Value) -> Result<Recording> {
         }
     }
     Ok(Recording {
+        denial: Default::default(),
         ticket,
         version,
         captions: std::sync::Arc::new(

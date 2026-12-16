@@ -7,11 +7,11 @@ use std::sync::OnceLock;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-const BUDGET: usize = 4 * 1024 * 1024;
+const BUDGET: usize = 3 * 1024 * 1024;
 const MAX_RESPONSE: usize = 512 * 1024;
 const MAX_EDGE: u32 = 256;
 const MAX_WANTED: usize = 96;
-const MAX_PENDING: usize = 3;
+const MAX_PENDING: usize = 2;
 const MAX_CACHED: usize = 128;
 const RETRY_DELAY: Duration = Duration::from_secs(30);
 type Key = (String, u32);
@@ -174,7 +174,12 @@ fn decode(data: Vec<u8>, edge: u32) -> Option<Vec<u8>> {
     limits.max_image_height = Some(1024);
     limits.max_alloc = Some(8 * 1024 * 1024);
     reader.limits(limits);
-    let mut pixels = thumbnail(reader.decode().ok()?, edge)?;
+    // Multiple downloads can overlap, but keep only one full-size decode in flight.
+    static DECODE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let mut pixels = {
+        let _guard = DECODE.lock().ok()?;
+        thumbnail(reader.decode().ok()?, edge)?
+    };
     // Only visit the corners. Multiply the source alpha so transparent PNG
     // and WebP pixels stay transparent under the software renderer.
     let radius = (edge as f32 * 0.085).max(2.0);

@@ -129,7 +129,10 @@ impl Completion {
                     if duration.is_some() {
                         match kind {
                             io::ErrorKind::PermissionDenied => {
-                                return Err(veloce::providers::ProviderError::HttpForbidden.into());
+                                return Err(reader
+                                    .denial()
+                                    .unwrap_or(veloce::providers::ProviderError::HttpForbidden)
+                                    .into());
                             }
                             io::ErrorKind::WouldBlock => {
                                 return Err(veloce::providers::ProviderError::RateLimited.into());
@@ -248,7 +251,11 @@ pub(crate) fn native_open(id: &str, stop: Cancellation) -> crate::Result<Prepare
     let mut source = record
         .open_audio(stop)
         .map_err(|error| match error.kind() {
-            io::ErrorKind::PermissionDenied => veloce::providers::ProviderError::HttpForbidden,
+            io::ErrorKind::PermissionDenied => record
+                .denial
+                .get()
+                .copied()
+                .unwrap_or(veloce::providers::ProviderError::HttpForbidden),
             io::ErrorKind::WouldBlock => veloce::providers::ProviderError::RateLimited,
             io::ErrorKind::TimedOut => veloce::providers::ProviderError::TransientNetwork,
             _ => veloce::providers::ProviderError::InvalidResponse,
@@ -256,7 +263,7 @@ pub(crate) fn native_open(id: &str, stop: Cancellation) -> crate::Result<Prepare
     let duration = record.song.duration_ms;
     if let Some(expiry) = record.ticket.expires_at {
         let id = id.to_owned();
-        source.renew_before_expiry(expiry, move |stop| {
+        source.renew_ticket(expiry, move |stop| {
             let item = recording(&id, stop.clone())
                 .map_err(|_| io::Error::other("ticket renewal failed"))?;
             if !record.same_audio(&item) {
@@ -269,6 +276,7 @@ pub(crate) fn native_open(id: &str, stop: Cancellation) -> crate::Result<Prepare
                 item.ticket
                     .expires_at
                     .ok_or_else(|| io::Error::other("missing expiration"))?,
+                item.denial,
             ))
         });
     }

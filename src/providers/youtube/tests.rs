@@ -269,6 +269,63 @@ fn fresh_hit_and_stale_ticket_rules() {
 }
 
 #[test]
+fn audio_denial_retires_only_the_refused_ticket_without_replaying() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    for (status, reason, blocks) in [
+        (401, ProviderError::HttpUnauthorized, 0),
+        (403, ProviderError::MediaForbidden, 0),
+        (403, ProviderError::MediaForbidden, 1),
+    ] {
+        let id = "AAAAAAAAAAA";
+        let mut provider = LeanProvider::new().unwrap();
+        provider.session.fixture_visitor();
+        let mut record = parse_recording(id, &metadata(id, "320")).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        record.ticket.url = format!("http://{}/audio", listener.local_addr().unwrap());
+        provider.remember(&record);
+        let clone = provider.cached(id).unwrap().clone();
+        let server = std::thread::spawn(move || {
+            for n in 0..=blocks {
+                let (mut s, _) = listener.accept().unwrap();
+                s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                let mut buf = [0; 2048];
+                assert!(s.read(&mut buf).unwrap() > 0);
+                if n == blocks {
+                    write!(
+                        s,
+                        "HTTP/1.1 {status} Denied\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    .unwrap();
+                } else {
+                    write!(s, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-65535/65537\r\nContent-Length: 65536\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n").unwrap();
+                    s.write_all(&vec![1; 65536]).unwrap();
+                }
+            }
+        });
+        let opened = record.open_audio(Default::default());
+        if blocks > 0 {
+            let mut reader = opened.unwrap();
+            let mut bytes = Vec::new();
+            assert!(reader.read_to_end(&mut bytes).is_err());
+            assert_eq!(bytes.len(), 65536);
+            assert_eq!(reader.denial(), Some(reason));
+            assert!(reader.read(&mut [0]).is_err());
+            assert_eq!(reader.metrics().requests, 2);
+            assert_eq!(reader.metrics().retries, 0);
+        } else {
+            assert!(opened.is_err());
+        }
+        server.join().unwrap();
+        assert_eq!(clone.denial.get(), Some(&reason));
+        assert!(provider.cached(id).is_none());
+        assert!(clone.open_audio(Default::default()).is_err());
+        provider.remember(&parse_recording(id, &metadata(id, "320")).unwrap());
+        assert!(provider.cached(id).is_some());
+    }
+}
+
+#[test]
 fn hundred_synthetic_recordings_bound_cache_and_keep_only_explicit_json3() {
     let mut provider = LeanProvider::new().unwrap();
     provider.session.fixture_visitor();
