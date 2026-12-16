@@ -1,0 +1,29 @@
+name: Check public music seeds with validated executable
+on:
+  push:
+    branches: [check/discovery-013]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  seeds:
+    runs-on: windows-2025
+    timeout-minutes: 4
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: veloce.exe
+          run-id: 49809223158
+          github-token: ${{ github.token }}
+      - name: Check anonymous discovery and station yield
+        run: |
+          if ((Get-FileHash veloce.exe).Hash -ne 'fd2adb232a4a659394f7a4715face9c7d6588f5f8250cd8e1ceeb2422bc6ef44') {throw 'Wrong EXE'}
+          foreach ($term in @('Arijit Singh','Coldplay','Daft Punk')) {
+            $search = ./veloce.exe collection-worker discover $term | ConvertFrom-Json
+            Write-Host "Discovery $term $($search.songs.Count) tracks $($search.error)"
+            if (!$search.songs.Count) {continue}
+            $seed = $search.songs[0].id
+            $radio = ./veloce.exe collection-worker radio $seed | ConvertFrom-Json
+            Write-Host "Radio for $term ($seed) returned $($radio.songs.Count) tracks $(@($radio.songs.artist | Sort-Object -Unique).Count) artists $($radio.error)"
+            if ($radio.songs.Count -gt 24 -or $radio.songs.id -contains $seed) {throw 'Invalid result set'}
+          }
