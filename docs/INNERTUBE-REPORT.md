@@ -1,5 +1,7 @@
 # Sondle engineering report · 15 December 2026
 
+> For the current experimental branch, see the [16 December startup investigation and measured results](INNERTUBE-PERFORMANCE.md).
+
 > Historical comparison at commit 0a7e72a. Later native-only builds removed the reference resolver, provider switch and comparison script. Check out 0a7e72a for the comparison instructions below.
 
 **Decision — retain yt-dlp in production.** Keep the native provider on [experimental/innertube](https://github.com/anurag-05-cmd/sondle/tree/experimental/innertube). Reliable resolution, playback and measurable latency gains on representative authorized recordings remain release gates.
