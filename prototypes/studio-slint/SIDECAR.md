@@ -14,7 +14,7 @@ through Windows. Missing fonts fall back through the native renderer. Switch off
 animations for immediate transitions. Windows animation preferences are read at startup.
 A local settings change is saved after a short pause and again on normal shutdown.
 
-Use Alt+Left and Alt+Right for history, Ctrl+K for search and Ctrl+J for the queue.
+Use Ctrl+, for Settings, Ctrl+M for the mini player, Alt+Left and Alt+Right for history, Ctrl+K for search and Ctrl+J for the queue.
 The panel icon collapses the sidebar. Small windows collapse it automatically.
 Choose the list icon on a collection page to change layouts. Use the mini player
 button beside the volume control to shrink the window, the pin to stay on top,

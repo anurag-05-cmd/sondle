@@ -140,14 +140,15 @@ impl State {
         ui.set_heading(heading.into());
         ui.set_description(desc.into());
         ui.set_list_title(list.into());
+        ui.set_song_total(ids.len() as i32);
         ui.set_songs(self.rows(ids));
         ui.set_top_result(Track {
             id: -1,
             ..Default::default()
         });
         ui.set_picks(self.rows([0, 1, 2, 3, 4, 5]));
-        ui.set_album_picks(self.rows([2, 1, 3]));
-        ui.set_artist_picks(self.rows([0, 1, 2, 3]));
+        ui.set_album_picks(self.rows([2, 4, 3]));
+        ui.set_artist_picks(self.rows([0, 1, 4, 3]));
         ui.set_drawer_songs(self.rows(if ui.get_history_tab() {
             self.history.clone()
         } else {

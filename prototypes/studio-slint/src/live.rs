@@ -4100,7 +4100,34 @@ pub fn snapshots(folder: OsString) -> crate::Result<()> {
                 )?;
                 Ok(())
             };
+            // Capture the software renderer, including readback but excluding
+            // PNG encoding. This is deliberately separate from input-to-paint.
+            let sample = |view: &str| -> crate::Result<()> {
+                let mut times = [0_u128; 9];
+                for (i, t) in times.iter_mut().enumerate() {
+                    window.set_position(i as f32 / 10.0);
+                    let start = Instant::now();
+                    let frame = window.window().take_snapshot()?;
+                    *t = start.elapsed().as_micros();
+                    std::hint::black_box(&frame);
+                }
+                times.sort_unstable();
+                println!(
+                    "software_snapshot view={view} n=9 median_us={} max_us={}",
+                    times[4], times[8]
+                );
+                window.set_position(0.0);
+                Ok(())
+            };
+            window.set_motion(false);
             save("Home.png")?;
+            sample("home")?;
+            window.set_theme_mode(1);
+            save("Daylight.png")?;
+            window.set_theme_mode(0);
+            window.set_appearance_open(true);
+            save("Appearance.png")?;
+            window.set_appearance_open(false);
             window.invoke_search_kind(4);
             save("Open-music.png")?;
             let songs = window.get_songs();
@@ -4111,6 +4138,7 @@ pub fn snapshots(folder: OsString) -> crate::Result<()> {
             window.invoke_navigate(2);
             window.set_notice("".into());
             save("Queue.png")?;
+            sample("queue")?;
             window.invoke_navigate(8);
             save("Open-audio.png")?;
             window.invoke_lyric_action(-1);
@@ -4139,6 +4167,7 @@ pub fn snapshots(folder: OsString) -> crate::Result<()> {
                 ..Default::default()
             });
             save("Lyrics.png")?;
+            sample("lyrics")?;
             window.invoke_lyric_action(-1);
             window.set_settings_open(true);
             save("Settings.png")?;
@@ -4209,6 +4238,8 @@ pub fn keyboard_probe(audio: OsString, report: OsString) -> crate::Result<()> {
                 "playing":w.get_playing(),"position":s.position_ms(),"volume":s.volume,
                 "shuffle":s.list.shuffle,"repeat":repeat_mode(s.list.repeat),
                 "liked":w.get_liked(),"query":w.get_query().as_str(),
+                "mini":w.get_mini(),"settings":w.get_settings_open(),
+                "width":w.window().size().width,"height":w.window().size().height,
                 "search_focused":w.get_search_focused(),"suggestions":w.get_suggestions_open(),
                 "playlist_form":w.get_playlist_form(),"playlist_name":w.get_playlist_name().as_str(),
                 "queue":s.list.upcoming.len(),"history":s.list.history.len()
