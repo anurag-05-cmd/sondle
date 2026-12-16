@@ -345,7 +345,15 @@ async fn fetch_block(
     metrics: &mut Metrics,
 ) -> io::Result<()> {
     bytes.clear();
-    let block = if commons(url) { COMMONS_BLOCK } else { BLOCK };
+    // Start pinned native audio with one second of typical AAC. Keep the
+    // ordinary block for later reads, seeks and unpinned range clients.
+    let block = if commons(url) {
+        COMMONS_BLOCK
+    } else if identity.is_none() && expected_version.is_some() && start == 0 {
+        16 * 1024
+    } else {
+        BLOCK
+    };
     let end = start
         .saturating_add(block - 1)
         .min(identity.as_ref().map_or(u64::MAX, |(total, _)| total - 1));
@@ -591,7 +599,7 @@ mod tests {
         let url = format!("http://{}/audio", listener.local_addr().unwrap());
         let server = thread::spawn(move || {
             for (start, end, date) in [
-                (0, 65535, DATE),
+                (0, 16383, DATE),
                 (65536, 65539, DATE),
                 (0, 65535, "Thu, 06 Nov 2025 08:01:40 GMT"),
             ] {
