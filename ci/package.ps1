@@ -1,4 +1,13 @@
 $ErrorActionPreference = 'Stop'
+# Verify the actual PE dependency table, including on runners with a VC runtime installed.
+$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+$vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+$dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+if (!$dumpbin) { throw 'Visual Studio dependency inspector missing' }
+$deps = & $dumpbin.FullName /nologo /dependents veloce.exe
+if ($LASTEXITCODE -or !($deps -match 'kernel32\.dll')) { throw 'Cannot read player dependencies' }
+if ($deps -match '(VCRUNTIME|MSVCP|CONCRT|VCOMP)[0-9].*\.dll') { throw 'Unexpected Visual C++ runtime dependency' }
+$deps
 python ci/bundle.py veloce.exe dist --compiler "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
 if ($LASTEXITCODE) { throw "Packaging failed" }
 # Disposable CI runner only. Never exercise an existing user's installation.

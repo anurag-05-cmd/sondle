@@ -1,107 +1,46 @@
-# Windows desktop verification
+# Windows builds and release verification
 
-Run commands from the repository root. Python 3.11 or newer is needed for the
-local packaging helper. The profiler uses the standard library. Neither program
-is a runtime dependency of the player.
-
-## Reproduce the memory measurements
+Use Python 3.11+, Node with SQLite support, stable Rust, Windows 10 or 11 x64 with the Windows SDK and MSVC build tools. The production project uses the checked-in Studio lockfile. Python and Node are build and validation tools only.
 
 ~~~powershell
-python -m unittest discover -s ci -p "test_profile*.py"
-python ci/profile_catalog.py .\yt-dlp.exe --ignore-config --version
-python ci/profile_catalog.py .\prototypes\studio-slint\target\release\veloce.exe gui
+cargo fmt --check
+cargo clippy --locked --features catalog --all-targets -- -D warnings
+cargo test --locked --features catalog --lib --bins --tests
+$env:CARGO_BUILD_TARGET = "x86_64-pc-windows-msvc"
+$env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = "-C target-feature=+crt-static"
+$manifest = "prototypes/studio-slint/Cargo.toml"
+cargo fmt --manifest-path $manifest --all -- --check
+cargo test --manifest-path $manifest --release --locked --bins --features live,catalog
+cargo clippy --manifest-path $manifest --release --locked --features live,catalog --all-targets -- -D warnings
+cargo build --manifest-path $manifest --release --locked --features live,catalog --bin veloce
+node --experimental-sqlite --test cloud/test.mjs
+node ci/test-sign.mjs
+python -m unittest discover -s ci -p test_promote_preview.py
 ~~~
 
-The last command assumes the usual Cargo layout. For a portable build substitute
-the full path to the staged executable. Close the player normally to finish.
-Use the same release flags, Windows scale, library, audio fixture and duration
-for both revisions. Run idle, playback, search and track switching as separate
-workloads. Keep the same resolver and runtime configuration. Do not put private
-media URLs, cookies or credentials on the command line.
+## Repeatable playback measurements
 
-The sampler takes a process snapshot then reads the native process and its
-descendants. It sleeps 30 ms between passes. Working sets include shared pages,
-so their sum can count those pages more than once. Private commit measures
-private committed bytes, including pages that are not resident. Tree peaks
-are maxima of per-pass sums. Means weight each sample equally. A nonzero
-partial count indicates some descendants could not be read. The counters
-cannot measure GPU allocations and can miss brief processes and spikes.
-Wall time includes sampler overhead and exit detection, not time to first audio.
-
-On Windows 11 build 26300, Core i5-13500H, 16 logical processors, Python 3.14,
-one offline version query for yt-dlp 2026.12.12 yielded the following values.
-The sampler collected 64 readings in 2,024 ms with no partial readings.
-
-| Scope | Mean working set (bytes) | Peak working set (bytes) | Mean private commit (bytes) | Peak private commit (bytes) |
-| --- | ---: | ---: | ---: | ---: |
-| Resolver launcher | 7,761,088 | 8,458,240 | 1,356,800 | 1,437,696 |
-| Launcher and descendants | 30,051,904 | 67,530,752 | 18,186,176 | 47,595,520 |
-
-This workload contains no player, search, stream or audio device. It cannot
-establish a desktop memory budget or an improvement over earlier releases.
-
-## Reproduce desktop workloads
-
-Use the same PC, display scale, output device and release configuration for
-each comparison. The following commands accept a staged Windows GUI executable.
+Use the same machine, display scale, output and fixture for both players. Record the executable SHA-256. All paths below are relative to the repository root. Use new output filenames for each run.
 
 ~~~powershell
-python ci/profile_desktop.py .\sondle.exe idle --seconds 30
-python ci/profile_desktop.py .\sondle.exe smoke
-python ci/profile_desktop.py .\sondle.exe transition
+$player = "prototypes/studio-slint/target/x86_64-pc-windows-msvc/release/veloce.exe"
+Get-FileHash $player
+python ci/check_budget.py $player --combined --import-playback
+python ci/soak_ranges.py $player target/steady-after.json --fragments 300
+python ci/verify_native.py $player
+python ci/test_resumable_transport.py $player
+python ci/test_engine.py $player
+python ci/probe_native.py $player
 ~~~
 
-The profiler uses a temporary local data directory and the Slint software
-renderer. It samples the process tree every 50 ms plus sampling time. It reads
-native process user and kernel CPU time across all threads, normalized to the
-logical processor count. That CPU percentage excludes subprocesses. Working
-set and private commit follow the accounting caveats above.
+Omit --import-playback for the earlier experimental binary. The import scenario adds 2,500 ordered rows including 500 repeated IDs during local playback, synced lyrics, search, ranking, LAN, backup and download checks. Budget probes use temporary Windows profiles and fail on incomplete process sampling or a sampled process-tree working set or private memory above 150,000,000 bytes. The longer range probe plays about 11½ minutes of paced fragmented AAC. Its JSON sample fields are elapsed seconds, native CPU seconds, native working set, native private bytes, tree working set and tree private bytes. The live Blender check requires access to the recording. Treat a challenge as a refusal.
 
-- **Idle** opens the desktop. Leave it untouched through the three-second
-  warm-up and timed interval. Close the test window when prompted.
-- **Smoke** exercises production callbacks, search fixtures, persistence,
-  headless playback and transitions. The window is not presented.
-- **Transition** plays two three-second test tones through the Windows audio
-  device with an intentionally invalid file in between. Set a comfortable
-  listening level first. This checks recovery and playback through an endpoint.
-  It does not prove speaker audibility or measure a visible window.
+## Publish the exact tested build
 
-For reproducible production UI captures, use a new folder and the software
-renderer. The capture uses the embedded catalogue with an isolated empty library.
-It does not request cover art or read your listening history.
+1. Set the Studio version, update RELEASE.md and docs/releases/vX.Y.Z.md, and push the reviewed source to release/X.Y.Z. The candidate workflow builds the optimized Slint player, checks both upgrade routes on disposable Windows runners and uploads Sondle-Windows. Inno Setup 6 is used only on the build host.
+2. Validate the successful run, commit, artifact ID and archive digest. Verify both dist files against SHA256SUMS, extract the ZIP and verify its player against the independently uploaded veloce.exe. Test the actual executable and confirm the local system's playback and process budget.
+3. Sign the tested executable hash and size with ci/publisher.ps1 using the existing offline publisher. Keep the private key outside the checkout. Verify the JSON signature using ci/verify-update.mjs.
+4. Fast-forward main to the validated source and reviewed release infrastructure. Put the reviewed tag, run, commit, artifact, archive_sha256, files and signed update in .github/windows-stable.json. Pushing that record to main triggers the promotion workflow. It checks provenance, hashes, signature and release notes, publishes a stable release pointing to the tested source and verifies all five public downloads. It refuses an existing tag. A direct tag build is a separate path requiring configured CI signing.
+5. Verify the [latest installer](https://github.com/anurag-05-cmd/sondle/releases/latest/download/Sondle-Setup-x64.exe), [portable ZIP](https://github.com/anurag-05-cmd/sondle/releases/latest/download/Sondle-Portable-x64.zip) and signed updater manifest through the public endpoints.
 
-~~~powershell
-$env:SLINT_BACKEND = "winit-software"
-$env:SLINT_SCALE_FACTOR = "1"
-.\sondle.exe studio-snapshots .\SondleScreens
-~~~
-
-## Local portable candidate
-
-Install stable x64 MSVC Rust with rustfmt and Clippy, Visual Studio C++ build
-tools and a Windows SDK. Cargo needs registry access or a populated cache.
-The live manifest resolves a separate lockfile on first build. Preserve it
-when comparing revisions. The root lockfile alone does not pin Slint.
-
-~~~powershell
-python -m unittest discover -s ci -p "test_desktop*.py"
-python ci/desktop_release.py
-~~~
-
-The helper stops on a failed check. It checks the root and Studio manifests,
-builds both Studio binaries, runs the preview self-test, then runs the production
-smoke test against a generated three-second WAV in a temporary directory.
-The target directory is explicit to avoid selecting the legacy root executable.
-
-Successful staging writes a new directory under
-`prototypes/studio-slint/target/portable/<sha256>/` containing `sondle.exe`,
-`LICENSE` and `SHA256SUMS`. The file name changes at staging only. Compare
-`Get-FileHash .\sondle.exe -Algorithm SHA256` with the manifest. A digest verifies
-file consistency. Publisher authentication requires a separate trusted signature.
-
-This is a local testing candidate. Public distribution also requires checking
-third-party notices and redistribution terms for the exact resolved build.
-No resolver or JavaScript executable is included. Existing Windows CI remains
-responsible for keyboard, screenshot, drag and transport probes. Check real
-speaker output, device changes and long playback on physical Windows hardware.
-No command above creates a tag or publishes a release.
+The standalone update asset is named veloce.exe for older clients. Setup and the ZIP install the same bytes as sondle.exe. See [upgrades](UPGRADES.md) and [import limits](IMPORTS.md).

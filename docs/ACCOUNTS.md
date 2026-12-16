@@ -1,10 +1,10 @@
 # Connections and imports on Windows
 
-Use **Settings → Connections and imports**. A public YouTube playlist URL can be read without connecting an account. Importing library information does not grant playback rights. The player never passes Google or Spotify tokens to its audio resolver.
+Use **Settings → Connections and imports**. Public YouTube recordings, playlists and Music album URLs work without connecting an account. See [link handling](IMPORTS.md). Importing library information does not grant playback rights. The player never passes Google or Spotify tokens to its audio resolver.
 
 ## Spotify
 
-Paste an HTTPS open.spotify.com link or a spotify URI for a track, album or playlist. Localized links and embed URLs are recognized. The resolver follows up to three HTTPS redirects from spotify.link, spotify.app.link or spoti.fi. If a link depends on an app deep link or JavaScript, copy the full link. The app requests a public [oEmbed](https://developer.spotify.com/personal/documentation/embeds/tutorials/using-the-oembed-api) title on a worker. Private items can lack a public title. The preview offers the canonical Spotify link and cannot infer an artist or enumerate recordings from a title.
+Paste an HTTPS open.spotify.com link or a spotify URI for a track, album or playlist. Localized links and embed URLs are recognized. The resolver follows up to three HTTPS redirects from spotify.link, spotify.app.link or spoti.fi. If a link depends on an app deep link or JavaScript, copy the full link. For track and album URLs Sondle first checks for an exact public MusicBrainz relationship. For unresolved links and playlist URLs it requests a public [oEmbed](https://developer.spotify.com/personal/documentation/embeds/tutorials/using-the-oembed-api) title on a worker. Private items can lack a public title. The preview offers the canonical Spotify link and cannot infer an artist or enumerate recordings from a title.
 
 **Continue** requires an eligible registered application. The desktop app uses PKCE with exactly `http://127.0.0.1:8000/callback`. If port 8000 is occupied, close the conflicting listener and retry. The administrator must register that address and provide only the public client ID as the GitHub Actions variable `SONDLE_SPOTIFY_CLIENT_ID` before building. Existing local client registrations take precedence. No end user should supply a client secret. The current public builds lack an approved Spotify client.
 
@@ -12,7 +12,7 @@ Spotify [Personal](https://developer.spotify.com/personal/documentation/web-api/
 
 Request playlist-read-private for library browsing and add user-library-read for saved tracks or albums. The importer checks the current user's ID against playlist ownership or checks saved items with [library membership](https://developer.spotify.com/personal/documentation/web-api/reference/check-library-contains). [Spotify policy](https://developer.spotify.com/policy) limits cross-service transfers even where a link is readable. Do not re-use transferred metadata for cross-service profiling.
 
-Track order and repeated positions are retained while matching. Episodes, local-only entries, restricted recordings and uncertain matches can be skipped. Title and artist must agree and known durations must be within 3.5 seconds. Album breaks ties. Inspect the count before saving. Only the confirmed matches become a local playlist. Lists are limited to 100 pages of 50 entries and the local playlist size limit. Browsing is bounded to 20 pages. Transfers are one-time operations.
+Track order and repeated positions are retained while matching. Episodes, local-only entries, restricted recordings and uncertain matches can be skipped. Title and artist must agree and known durations must be within 3.5 seconds. When the source supplies an album or duration, the candidate must have matching metadata. Ambiguous recordings require review. Inspect the count before saving. Only the confirmed matches become a local playlist. Lists are limited to 200 pages of 50 entries and the local playlist size limit. Browsing is bounded to 20 pages. Transfers are one-time operations.
 
 ## YouTube
 

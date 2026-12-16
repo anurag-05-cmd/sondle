@@ -1,19 +1,19 @@
 {
-  "name": "Publish Sondle Windows preview",
+  "name": "Promote signed Sondle Windows release",
   "on": {
     "push": {
       "branches": [
         "main"
       ],
       "paths": [
-        ".github/windows-preview.json"
+        ".github/windows-stable.json"
       ]
     },
     "workflow_dispatch": {}
   },
   "permissions": {},
   "concurrency": {
-    "group": "windows-preview-publication",
+    "group": "windows-stable-publication",
     "cancel-in-progress": false
   },
   "jobs": {
@@ -37,11 +37,11 @@
           "run": "python3 -m unittest discover -s ci -p test_promote_preview.py"
         },
         {
-          "name": "Check candidate, publish prerelease and verify anonymous downloads",
+          "name": "Check candidate, publish stable and verify anonymous downloads",
           "env": {
             "GH_TOKEN": "${{ github.token }}"
           },
-          "run": "python3 ci/promote_preview.py"
+          "run": "python3 ci/promote_preview.py --stable"
         }
       ]
     }

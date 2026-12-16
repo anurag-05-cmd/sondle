@@ -26,6 +26,7 @@ on:
     # This filter applies to branches. All version tags still run every gate.
     paths-ignore:
       - '.github/windows-preview.json'
+      - '.github/windows-stable.json'
       - '.github/windows-preview.md'
       - 'README.md'
       - 'docs/**'

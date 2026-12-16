@@ -12,12 +12,15 @@ jobs:
   live:
     name: Production Slint player and native UI regressions
     runs-on: windows-2025
-    timeout-minutes: 25
+    timeout-minutes: 35
     env:
       SLINT_BACKEND: winit-software
       SLINT_STYLE: fluent-dark
       SLINT_SCALE_FACTOR: '1'
       CARGO_INCREMENTAL: '0'
+      # Compile host proc macros normally and link the Windows target's CRT statically.
+      CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
       SONDLE_UPDATE_KEY: ${{ vars.SONDLE_UPDATE_KEY }}
       SONDLE_SYNC_URL: ${{ vars.SONDLE_SYNC_URL }}
       SONDLE_GOOGLE_CLIENT_ID: ${{ vars.SONDLE_GOOGLE_CLIENT_ID }}
@@ -62,6 +65,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (Select-String -Quiet -Path "$env:RUNNER_TEMP/studio-build.log" -Pattern 'warning:.*deprecated|has been deprecated') {
             throw 'Replace deprecated UI or Rust APIs before publishing.'
+          }
+          # Keep the established artifact and UI probe paths.
+          New-Item -ItemType Directory -Force target/release | Out-Null
+          foreach ($exe in @('veloce.exe','veloce-studio-preview.exe')) {
+            Copy-Item "target/$env:CARGO_BUILD_TARGET/release/$exe" "target/release/$exe" -Force
           }
       - name: Verify native preview actions
         working-directory: prototypes/studio-slint

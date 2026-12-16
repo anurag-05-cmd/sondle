@@ -689,14 +689,15 @@ pub fn collection_details(id: &str, album: bool) -> Result<(Vec<Song>, Value)> {
                     playlist.tracks.extend_limit(&q, MAX_COLLECTION_TRACKS),
                 )
                 .await;
-                let complete = matches!(fetched,Ok(Ok(()))) && playlist.tracks.ctoken.is_none()
+                let received = playlist.tracks.items.len();
+                let complete = matches!(fetched, Ok(Ok(()))) && playlist.tracks.ctoken.is_none()
                     && playlist.tracks.items.len() <= MAX_COLLECTION_TRACKS;
                 let description = playlist.description.map(|d| d.0.iter().map(|c| c.get_text()).collect::<String>());
                 let total = playlist.track_count.or(playlist.tracks.count);
                 let artwork = playlist.thumbnail.iter().filter_map(|c| artwork_url(&c.url).map(|url| (c.height.abs_diff(256),url))).min_by_key(|c| c.0).map(|c| c.1);
                 let songs = project_tracks(playlist.tracks.items, MAX_COLLECTION_TRACKS, true);
                 let details=json!({"title":text(&playlist.name), "description":description.as_deref().map(text),
-                    "total":total, "complete":complete, "artwork":artwork});
+                    "total":total, "complete":complete && songs.len() == received, "artwork":artwork});
                 return Ok((songs,details));
             };
             Ok::<_, rustypipe::error::Error>((project_bounded(tracks, MAX_COLLECTION_TRACKS), Value::Null))

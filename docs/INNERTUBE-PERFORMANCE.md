@@ -2,6 +2,8 @@
 
 16 December 2026 · Windows x64 · `experimental/innertube`
 
+> Historical experimental measurements. See [0.1.0](releases/v0.1.0.md) for the stable architecture.
+
 ## Decision
 
 **Ready for a limited experimental trial.** In the controlled test the original decoder made a median 20.5 media requests before submitting audio. The new reader needed one. At 20 ms of injected server delay, p95 fell from 749 to 44 ms across the same 100 fragmented AAC files. On a real Windows output, the first mixer pull on the Blender reference moved from 1,912 to 571 ms at the median. These numbers answer different questions.

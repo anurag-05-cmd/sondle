@@ -34,6 +34,19 @@ class Promotion(unittest.TestCase):
             with self.assertRaises(ValueError):
                 preview.validate_origin(self.plan, self.run, self.art | change)
 
+    def test_stable_provenance_and_updater_filename(self):
+        plan = self.plan | {"tag": "v0.1.0"}
+        run = self.run | {"head_branch": "release/0.1.0"}
+        artifact = self.art | {"name": "Sondle-Windows"}
+        preview.validate_origin(plan, run, artifact)
+        self.assertEqual(preview.assets(plan)[-2:], ("veloce.exe", "sondle-update.json"))
+        with self.assertRaises(ValueError):
+            preview.validate_origin(plan, self.run, artifact)
+        with self.assertRaises(ValueError):
+            preview.validate_origin(plan, run, self.art)
+        with self.assertRaises(ValueError):
+            preview.validate_update(plan)
+
     def test_assets(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = preview.Path(tmp)
