@@ -45,7 +45,9 @@ fn run() -> Result<()> {
     let usage = "Sondle 0.1.0\nUsage: sondle gui [file|authorized-https-url|yt:authorized-id ...]\n       sondle play <WAV or M4A path or HTTPS URL>\n       sondle play-queue <input1> [input2 ... input32]\n       sondle profile-queue <input1> [input2 ... input32]\n       sondle profile <input> [cycles]\n       sondle resilient-play <authorized-https-url>\n       sondle resilient-profile <authorized-https-url>\n       sondle transport-probe <authorized-https-url>\n       sondle device-smoke\n       sondle catalog-search <manifest.json> <query>\n       sondle play-catalog <manifest.json> <track-id> [track-id ...]\n       sondle profile-catalog <manifest.json> <track-id> [track-id ...]\n       sondle music-search <query>\n       sondle music-play <track-id> [track-id ...]\n       sondle music-profile <track-id> [track-id ...]\n       sondle yt-search <query>\n       sondle resolver-version\n       sondle songs-search <query>\n       sondle yt-resolve <video-id>\n       sondle yt-play <video-id-or-url> [video-id-or-url ...]\n       sondle yt-profile <video-id-or-url> [video-id-or-url ...]\n       sondle yt-bench <authorized-video-id-or-url> [more ...]\n       sondle yt-bench-headless <authorized-video-id-or-url> [more ...]\n       sondle engine <file|authorized-https-url|yt:authorized-id> [more ...]\n       sondle engine-headless <file|authorized-https-url|yt:authorized-id> [more ...]\n       sondle yt-session <authorized-video-id-or-url> [more ...]\n       sondle yt-session-headless <authorized-video-id-or-url> [more ...]\n       sondle yt-direct-play <video-id-or-url> [more ...]\n       sondle yt-direct-profile <video-id-or-url> [more ...]\n       sondle yt-search-play <query> <result-number>\n       sondle yt-search-profile <query> <result-number>";
     let command = args.next();
     #[cfg(windows)]
-    if command.as_deref() == Some(OsStr::new("queue-probe")) {
+    if let Some(mode @ ("queue-probe" | "queue-device-probe")) =
+        command.as_deref().and_then(OsStr::to_str)
+    {
         let script = args.next().ok_or("expected probe script")?;
         let entries = args
             .take(33)
@@ -54,7 +56,11 @@ fn run() -> Result<()> {
         if entries.is_empty() || entries.len() > 32 {
             return Err("expected 1-32 sources".into());
         }
-        return session::queue_probe(entries, script.to_str().ok_or("invalid script")?);
+        return session::queue_probe(
+            entries,
+            script.to_str().ok_or("invalid script")?,
+            mode == "queue-probe",
+        );
     }
     #[cfg(all(windows, feature = "lean-provider"))]
     if command.as_deref() == Some(OsStr::new("resolver-bench")) {

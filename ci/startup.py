@@ -24,6 +24,8 @@ def summarize(lines):
         for e in events:
             key = e["stage"]
             row.setdefault(key, round((e["us"] - start) / 1000, 3))
+            if key == "landed_ms":
+                row["position"] = e["value"]
             if "submitted" not in row:
                 if key == "range_headers" and e["value"] != 206:
                     row["http_failure"] = e["value"]
@@ -84,6 +86,7 @@ if __name__ == "__main__":
     p.add_argument("--timeout", type=int, default=90)
     p.add_argument("--interval", type=float, default=.05)
     p.add_argument("--engine", action="store_true")
+    p.add_argument("--device", action="store_true")
     p.add_argument("--rotate", action="store_true")
     p.add_argument("--sources", nargs="+", required=True)
     args = p.parse_args()
@@ -93,7 +96,7 @@ if __name__ == "__main__":
             if args.rotate:
                 k = i % len(entries)
                 entries = (entries[k:]+entries[:k])[:2]
-            mode = ["engine-headless"] if args.engine else ["queue-probe", args.script]
+            mode = ["engine-headless"] if args.engine else ["queue-device-probe" if args.device else "queue-probe", args.script]
             result = run(args.binary.resolve(), mode+entries, args.timeout, args.interval)
             print(json.dumps(result), file=dest, flush=True)
             print(i, result["code"], [op.get("submitted") for op in result["operations"] if "worker" in op], flush=True)

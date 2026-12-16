@@ -40,6 +40,7 @@ struct State {
     #[cfg(studio_frontend)]
     played: Arc<std::sync::atomic::AtomicU64>,
     pending_seek: Option<u64>,
+    seek_trace: Trace,
     duration_ms: Option<u64>,
     phase: &'static str,
     sink: Option<Arc<Sink>>,
@@ -169,6 +170,8 @@ impl Control {
     fn seek(&self, ms: u64) {
         let mut state = self.state.lock().unwrap();
         if self.gui && state.track != 0 && state.action == Action::Run {
+            state.phase = "opening";
+            state.seek_trace = Trace::current().or_start("seek_command");
             state.pending_seek = Some(state.duration_ms.map_or(ms, |d| ms.min(d)));
             self.changed.notify_all();
         }
@@ -333,12 +336,12 @@ fn play_track(
     reader: Box<dyn MediaInput>,
     byte_len: Option<u64>,
     hint: Option<&str>,
+    expected: Option<f64>,
     device: Option<&rodio::mixer::Mixer>,
     mut progress: impl FnMut(u64, Option<u64>),
 ) -> crate::Result<Option<Decoded>> {
     let started = Instant::now();
     startup::mark("decoder_start");
-    let input = SharedInput::new(reader, false)?;
     let build = |input: SharedInput| -> crate::Result<Decoder<SharedInput>> {
         let mut builder = Decoder::builder().with_data(input);
         if let Some(byte_len) = byte_len {
@@ -349,16 +352,20 @@ fn play_track(
         }
         Ok(builder.build()?)
     };
-    let mut source = if control.gui && byte_len.is_none() {
-        PlaybackDecoder::Indexed(Box::new(IndexedAudio::new(Box::new(input.clone()))?))
+    let mut source = if let (Some(len), Some("m4a")) = (byte_len, hint) {
+        startup::mark("progressive");
+        PlaybackDecoder::Indexed(Box::new(IndexedAudio::ranged(reader, len)?))
+    } else if control.gui && byte_len.is_none() {
+        PlaybackDecoder::Indexed(Box::new(IndexedAudio::new(reader)?))
     } else {
-        PlaybackDecoder::Native(Box::new(build(input.clone())?))
+        PlaybackDecoder::Native(Box::new(build(SharedInput::new(reader, false)?)?))
     };
     startup::mark("decoder_ready");
     let declared_duration = source
         .total_duration()
         .map(|d| d.as_secs_f64())
-        .filter(|d| *d > 0.0);
+        .filter(|d| *d > 0.0)
+        .or(expected);
     control.state.lock().unwrap().duration_ms =
         declared_duration.map(|seconds| (seconds * 1000.0) as u64);
     let rate = source.sample_rate();
@@ -376,7 +383,7 @@ fn play_track(
     #[cfg(studio_frontend)]
     let mut processor = dsp::Processor::new(rate);
     startup::mark("dsp_ready");
-    #[cfg(studio_frontend)]
+    let mut seek_trace = None;
     let mut consumed = (startup::active() && device.is_some())
         .then(|| Arc::new(std::sync::atomic::AtomicU64::new(0)));
     let mut count = 0u64;
@@ -384,7 +391,6 @@ fn play_track(
     let mut eof = false;
     let mut first_pcm = true;
     loop {
-        #[cfg(studio_frontend)]
         if let Some(stamp) = &consumed {
             let us = stamp.load(std::sync::atomic::Ordering::Relaxed);
             if us != 0 {
@@ -395,11 +401,18 @@ fn play_track(
         if !control.wait_running() {
             return Ok(None);
         }
-        let requested = control.state.lock().unwrap().pending_seek.take();
-        if let Some(ms) = requested {
+        let requested = {
+            let mut state = control.state.lock().unwrap();
+            state.pending_seek.take().map(|ms| (ms, state.seek_trace))
+        };
+        if let Some((ms, trace)) = requested {
+            let _scope = trace.enter();
+            seek_trace = Some(trace);
+            startup::mark("seek_start");
             // Flush old audio before seeking, not after a slow network read.
             sink.stop();
             let landed = source.seek(ms)?;
+            startup::measure("landed_ms", landed);
             #[cfg(studio_frontend)]
             {
                 processor = dsp::Processor::new(rate);
@@ -415,7 +428,6 @@ fn play_track(
             {
                 state.played = Arc::new(std::sync::atomic::AtomicU64::new(landed));
             }
-            state.phase = "playing";
             eof = false;
             continue;
         }
@@ -510,7 +522,23 @@ fn play_track(
                         );
                     })
             };
+            #[cfg(not(studio_frontend))]
+            if let Some(stamp) = consumed.clone().filter(|_| first_pcm) {
+                let mut stamp = Some(stamp);
+                let traced = buffer.periodic_access(Duration::from_millis(20), move |_| {
+                    if let Some(stamp) = stamp.take() {
+                        stamp.store(startup::micros(), std::sync::atomic::Ordering::Relaxed);
+                    }
+                });
+                sink.append(traced);
+            } else {
+                sink.append(buffer);
+            }
+            #[cfg(studio_frontend)]
             sink.append(buffer);
+            if let Some(trace) = seek_trace.take() {
+                trace.mark("seek_submitted");
+            }
             let first = first_pcm;
             first_pcm = false;
             count += len as u64;
@@ -592,6 +620,10 @@ fn run_track_with(
         reader,
         byte_len,
         hint,
+        match &completion {
+            media::Completion::Http(_, expected) => *expected,
+            _ => None,
+        },
         device,
         |position, duration| {
             if (control.gui || control.structured) && !reported {
@@ -1100,7 +1132,7 @@ fn run_gui_queue(
     let mut consecutive_failures = 0;
     let mut lookahead = Lookahead::default();
     loop {
-        let entry = {
+        let (entry, _operation) = {
             let mut q = queue.lock().unwrap();
             let Some(item) = q.list.current.as_ref() else {
                 q.accepting = false;
@@ -1115,9 +1147,8 @@ fn run_gui_queue(
             {
                 control.seek(position);
             }
-            item.entry.clone()
+            (item.entry.clone(), control.operation())
         };
-        let _operation = control.operation();
         let result = run_track_with(control, &entry, device, Some((queue, &mut lookahead)));
         startup::mark("track_end");
         let mut q = queue.lock().unwrap();
@@ -1155,9 +1186,9 @@ fn run_gui_queue(
     Ok(())
 }
 
-/// Reproduce desktop queue changes without a renderer, a profile or an audio device.
-pub fn queue_probe(entries: Vec<Entry>, script: &str) -> crate::Result<()> {
-    let queue = GuiPlayback::start_at(Playlist::from_entries(entries), 1., true, 0);
+/// Reproduce desktop queue changes without a renderer or profile.
+pub fn queue_probe(entries: Vec<Entry>, script: &str, headless: bool) -> crate::Result<()> {
+    let queue = GuiPlayback::start_at(Playlist::from_entries(entries), 0.02, headless, 0);
     for step in script.split(',') {
         match step {
             "next" => queue.command(PlaybackCommand::Next),
@@ -1166,6 +1197,9 @@ pub fn queue_probe(entries: Vec<Entry>, script: &str) -> crate::Result<()> {
                 let since = Instant::now();
                 loop {
                     let s = queue.snapshot();
+                    if s.skipped > 0 {
+                        return Err("queue skipped a track".into());
+                    }
                     match s.phase {
                         PlaybackPhase::Failed(e) => return Err(e.into()),
                         PlaybackPhase::Finished if step == "end" && s.skipped == 0 => break,

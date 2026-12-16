@@ -175,11 +175,12 @@ pub fn open(entry: &Entry, attach: impl Fn(Cancel)) -> crate::Result<Prepared> {
         Entry::Http(url) => {
             let source = ResumableReader::open(url, token)?;
             let byte_len = source.byte_len();
+            let hint = source.fragmented_aac().then_some("m4a");
             let reader = Arc::new(Mutex::new(source));
             Ok(Prepared {
                 reader: Box::new(SharedRange(reader.clone())),
                 byte_len: Some(byte_len),
-                hint: None,
+                hint,
                 completion: Completion::Http(reader, None),
             })
         }
@@ -255,11 +256,12 @@ fn native_open(id: &str, stop: Cancellation) -> crate::Result<Prepared> {
         });
     }
     let len = source.byte_len();
+    let hint = source.fragmented_aac().then_some("m4a");
     let reader = Arc::new(Mutex::new(source));
     Ok(Prepared {
         reader: Box::new(SharedRange(reader.clone())),
         byte_len: Some(len),
-        hint: Some("m4a"),
+        hint,
         completion: Completion::Http(reader, duration.map(|ms| ms as f64 / 1000.0)),
     })
 }

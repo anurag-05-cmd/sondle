@@ -136,6 +136,35 @@ pub struct ResumableReader {
     metrics: Metrics,
 }
 
+fn fragmented_aac(mut bytes: &[u8]) -> bool {
+    fn atom<'a>(bytes: &mut &'a [u8]) -> Option<(&'a [u8], &'a [u8])> {
+        let len = u32::from_be_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
+        let body = bytes.get(8..len)?;
+        let kind = &bytes[4..8];
+        *bytes = &bytes[len..];
+        Some((kind, body))
+    }
+    if !matches!(atom(&mut bytes), Some((b"ftyp", _))) {
+        return false;
+    }
+    while let Some((kind, mut body)) = atom(&mut bytes) {
+        match kind {
+            b"free" | b"skip" => continue,
+            b"moov" => {
+                let mut fragmented = false;
+                let mut aac = false;
+                while let Some((child, data)) = atom(&mut body) {
+                    fragmented |= child == b"mvex";
+                    aac |= child == b"trak" && data.windows(4).any(|w| w == b"mp4a");
+                }
+                return fragmented && aac && body.is_empty();
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
 fn protocol(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
@@ -222,6 +251,13 @@ impl ResumableReader {
 
     pub fn byte_len(&self) -> u64 {
         self.identity.as_ref().expect("validated identity").0
+    }
+
+    /// Only select incremental probing for a complete front-loaded fragmented
+    /// AAC initialization segment. Let the regular decoder handle tail moov,
+    /// large/extended boxes, and unknown layouts.
+    pub fn fragmented_aac(&self) -> bool {
+        self.block_start == 0 && fragmented_aac(self.pending.get_ref())
     }
 
     pub fn metrics(&self) -> Metrics {

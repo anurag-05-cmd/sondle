@@ -91,6 +91,19 @@ def main():
         thread.start()
         base = f"http://127.0.0.1:{server.server_port}"
         try:
+            probe = subprocess.run(
+                [binary, "queue-probe", "ready,seek=5600,ready,seek=400,ready,seek=1800,ready,50",
+                 base+"/seek"], env=dict(env, SONDLE_PLAYBACK_TRACE="1"),
+                capture_output=True, text=True, timeout=15)
+            assert probe.returncode == 0, probe
+            trace = [json.loads(line.partition("=")[2]) for line in probe.stderr.splitlines()
+                     if line.startswith("playback_trace=")]
+            stages = [e["stage"] for e in trace]
+            assert stages[:stages.index("submitted")].count("range_start") == 1, stages
+            assert stages.count("seek_submitted") == 3, stages
+            landed = [e["value"] for e in trace if e["stage"] == "landed_ms"]
+            assert len(landed) == 3 and all(abs(a-b) <= 30 for a, b in zip(landed, [5600, 400, 1800])), landed
+            assert base not in probe.stderr
             sources = [str(media), base + "/recover", base + "/clean", str(media), base + "/clean"]
             result = subprocess.run([binary, "engine-headless", *sources], env=env,
                                     stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=65)

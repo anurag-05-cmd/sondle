@@ -3,7 +3,10 @@
 use super::seek_cache::DiskReplay;
 use crate::queue::MediaInput;
 use std::io;
-use std::sync::atomic::Ordering;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Duration;
 use symphonia::core::{
     audio::{SampleBuffer, SignalSpec},
@@ -15,6 +18,31 @@ use symphonia::core::{
     probe::Hint,
     units::{Time, TimeBase},
 };
+
+// The transport already supports exact seeks and owns the verified block.
+struct RangeProbe {
+    input: Box<dyn MediaInput>,
+    len: u64,
+    ready: Arc<AtomicBool>,
+}
+impl io::Read for RangeProbe {
+    fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+        self.input.read(dst)
+    }
+}
+impl io::Seek for RangeProbe {
+    fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
+        self.input.seek(pos)
+    }
+}
+impl symphonia::core::io::MediaSource for RangeProbe {
+    fn is_seekable(&self) -> bool {
+        self.ready.load(Ordering::Acquire)
+    }
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.len)
+    }
+}
 
 pub(super) struct IndexedAudio {
     format: Box<dyn FormatReader>,
@@ -29,10 +57,27 @@ pub(super) struct IndexedAudio {
 }
 
 impl IndexedAudio {
+    pub(super) fn ranged(input: Box<dyn MediaInput>, len: u64) -> crate::Result<Self> {
+        let ready = Arc::new(AtomicBool::new(false));
+        let reader = RangeProbe {
+            input,
+            len,
+            ready: ready.clone(),
+        };
+        Self::probe(Box::new(reader), ready)
+    }
+
     pub(super) fn new(input: Box<dyn MediaInput>) -> crate::Result<Self> {
         let replay = DiskReplay::new(input)?;
         let ready = replay.index_switch();
-        let stream = MediaSourceStream::new(Box::new(replay), MediaSourceStreamOptions::default());
+        Self::probe(Box::new(replay), ready)
+    }
+
+    fn probe(
+        reader: Box<dyn symphonia::core::io::MediaSource>,
+        ready: Arc<AtomicBool>,
+    ) -> crate::Result<Self> {
+        let stream = MediaSourceStream::new(reader, MediaSourceStreamOptions::default());
         let mut hint = Hint::new();
         hint.with_extension("m4a");
         let format = symphonia::default::get_probe()
