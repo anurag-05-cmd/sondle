@@ -29,6 +29,21 @@ Three short AAC jumps to 5.6, 0.4 and 1.8 seconds reached the headless mixer in 
 
 Decimal MB including workers. Idle and library exceeded 30 MB. These are short fixtures without extended soak testing.
 
+The [multi-range comparison](https://github.com/anurag-05-cmd/sondle/actions/runs/49818148699) used the exact two releases, a fragmented AAC fixture, a 15 ms loopback delay per range, and alternating 42 s and 0.5 s seeks. The first 42 s jump took five reads in both builds. The following three jumps each hit retained data in 0.1.3 with zero HTTP reads. Total requests fell from nine to six, and transferred bytes from 589,824 to 393,216.
+
+| Seek time in ms | 0.1.2 submit | 0.1.3 submit | 0.1.3 first mixer sample |
+|---|---:|---:|---:|
+| First 42 s | 79.217 | 78.979 | 78.993 |
+| First 0.5 s | 16.125 | 0.145 | 0.155 |
+| Repeat 42 s | 16.165 | 0.144 | 0.156 |
+| Repeat 0.5 s | 16.574 | 0.151 | 0.163 |
+
+The 0.1.2 player only reports submission. [Probe source](tools/seek_ranges.py).
+
+## Public provider results
+
+The video seed returned no radio tracks. In a [separate check](https://github.com/anurag-05-cmd/sondle/actions/runs/49818733773), searches for Adele Hello and Arijit Singh Tum Hi Ho returned 20 songs apiece. Seeding radio with their top song produced 24 tracks each across 20 and 21 distinct artist labels. The [live audio check](https://github.com/anurag-05-cmd/sondle/actions/runs/49818148617) failed at provider resolution with BotVerificationRequired. No live audio was verified on that runner. The challenge was terminal. Podcast browsing has fixture coverage only.
+
 ## Search, discovery and seeking
 
 The [older metadata search](https://github.com/anurag-05-cmd/sondle/commit/cd3a617) launched yt-dlp in flat playlist mode for 20 items. Version 0.1.2 launched a Windows worker, built a runtime and catalogue client for each miss, sometimes waited for a second general-video query, and polled for results every 125 ms. Its 350 ms debounce applied to suggestions. Pressing Enter had no such debounce. The media resolver was separate. Artwork was already asynchronous.
