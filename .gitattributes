@@ -1,1 +1,2 @@
 packaging/GPL-3.0.txt text eol=lf
+ci/*innertube.sh text eol=lf

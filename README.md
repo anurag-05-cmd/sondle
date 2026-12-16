@@ -2,7 +2,9 @@
 
 # Sondle InnerTube · Windows experiment
 
-Download the **Sondle-InnerTube-Setup-x64.exe** or portable ZIP from the [InnerTube prereleases](https://github.com/anurag-05-cmd/sondle/releases?q=innertube). Close Sondle before opening this build. It installs separately but shares the local library. Launch **Sondle InnerTube**. No resolver setting is needed.
+**[Download the latest Windows installer](https://github.com/anurag-05-cmd/sondle/releases/download/innertube-latest/Sondle-InnerTube-Setup-x64.exe)** · [Portable ZIP](https://github.com/anurag-05-cmd/sondle/releases/download/innertube-latest/Sondle-InnerTube-Portable-x64.zip) · [SHA-256 checksums](https://github.com/anurag-05-cmd/sondle/releases/download/innertube-latest/SHA256SUMS)
+
+These public links update after the experimental Windows engine and package checks pass. [Individual builds](https://github.com/anurag-05-cmd/sondle/releases?q=innertube) keep their own downloads. Each release states whether live YouTube playback was verified.
 
 Sondle is a native music player for Windows x64. Play a local WAV or AAC-LC recording in an M4A/MP4 container, open an authorised HTTPS stream, or explore the small [open music catalogue](assets/open-music.json). The Rust player uses Slint, Rodio and Symphonia. Local playback needs no account or resolver.
 
