@@ -1,0 +1,49 @@
+{
+  "name": "Publish Sondle Windows preview",
+  "on": {
+    "push": {
+      "branches": [
+        "main"
+      ],
+      "paths": [
+        ".github/windows-preview.json"
+      ]
+    },
+    "workflow_dispatch": {}
+  },
+  "permissions": {},
+  "concurrency": {
+    "group": "windows-preview-publication",
+    "cancel-in-progress": false
+  },
+  "jobs": {
+    "publish": {
+      "if": "github.repository == 'anurag-05-cmd/sondle' && github.ref == 'refs/heads/main'",
+      "runs-on": "ubuntu-24.04",
+      "timeout-minutes": 10,
+      "permissions": {
+        "actions": "read",
+        "contents": "write"
+      },
+      "steps": [
+        {
+          "uses": "actions/checkout@v7",
+          "with": {
+            "persist-credentials": false
+          }
+        },
+        {
+          "name": "Test promotion safeguards",
+          "run": "python3 -m unittest discover -s ci -p test_promote_preview.py"
+        },
+        {
+          "name": "Check candidate, publish prerelease and verify anonymous downloads",
+          "env": {
+            "GH_TOKEN": "${{ github.token }}"
+          },
+          "run": "python3 ci/promote_preview.py"
+        }
+      ]
+    }
+  }
+}

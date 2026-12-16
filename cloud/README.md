@@ -26,7 +26,8 @@ Registration and recovery use [GitHub OAuth device authorization](https://docs.g
 Use a dedicated OAuth application without additional scopes. The Worker
 reads the authenticated numeric GitHub ID, discards the provider token and
 returns a random Sondle session. D1 stores its SHA-256 digest. At most eight
-sessions are retained per account. They expire after 30 days. From Windows Preview 7 the desktop saves the Sondle session in Windows Credential Manager, scoped to this PC and account generation. Sign-out removes that credential. If Windows refuses storage the session lasts until exit. Revoke the
+sessions are retained per account. They expire after 30 days. The desktop
+keeps the token in memory and requires a new login after exit. Revoke the
 GitHub application separately if needed. Never share device codes.
 
 Cloud records contain metadata in plaintext at the application layer.
@@ -37,11 +38,16 @@ sync but keeps existing cloud data. Account deletion removes all current
 records and sessions. D1 recovery copies follow Cloudflare retention.
 Do not log requests, authorization headers, OAuth responses or user records.
 
-## Deployment
+## Production deployment
 
-Use the [production deployment instructions on main](https://github.com/anurag-05-cmd/sondle/tree/main/cloud).
-Preview 6 and later fetch signed service metadata on sign-in. The public player
-does not need rebuilding to enable backup. Keep staging overrides out of releases.
+The deployable source is the cloud directory on main. Keep the desktop branch's API fixtures and schema in sync when updating this directory. Pushes run offline authentication and sync tests, a Wrangler bundle check and local D1 migration. Only manual dispatch from main can publish.
+
+1. Verify the account is on Workers Free with no paid services or billing enabled. Reserve its workers.dev subdomain. Register a GitHub OAuth app for Sondle with device flow enabled. The project homepage can be used as the callback URL for the device flow. No client secret is used.
+2. In the GitHub environment named cloudflare-free restrict deployment to main. Set CLOUDFLARE_ACCOUNT_ID and SONDLE_GITHUB_CLIENT_ID as environment variables. Store CLOUDFLARE_API_TOKEN as an environment secret scoped to D1 edit and Workers Scripts edit for this account. Keep it out of source, issue text, logs and chat.
+3. Run the Sondle sync on Cloudflare Free workflow on main and confirm the account plan. The workflow trusts the operator's confirmation. It creates the sondle database on first deploy, validates the bundle and migrations locally, applies migrations remotely, then deploys sondle-sync. If a database already exists, check its ownership and set SONDLE_D1_ID to its UUID before retrying. Keep this ID for future deploys.
+4. Verify the workers.dev hostname in the dashboard. Test login and two-account isolation with disposable profiles before rollout. Review error rates, CPU, quota usage and the privacy notice. This service stores plaintext metadata and is optional.
+5. On the publisher PC, use the reviewed desktop checkout to run ./ci/publisher.ps1 -SyncOrigin https://sondle-sync.SUBDOMAIN.workers.dev with the verified lowercase subdomain. Put only the resulting public JSON in cloud/service.json on main. Preview 6 fetches that file on sign-in, verifies its Ed25519 signature and expiry and pins the origin until exit. Renew before the one-year expiry. Remove the manifest to stop discovery by new clients. Disable the Worker to stop current sessions immediately. Do not release a workers.dev name while a signed record is valid.
+6. Smoke test first restore, edits, deletion, retry, logout and account deletion. A build-time HTTPS SONDLE_SYNC_URL remains available for isolated staging builds. Leave it unset in public releases.
 
 ## API v1
 
@@ -74,7 +80,7 @@ prevents accidental reuse of another account's local sync state.
 Keys use like, list, album, artist, hidden, stats, history or settings with
 a colon and an identifier. A playlist is an ordered list of track objects.
 The current desktop caps a playlist at 256 tracks or 16 KiB and the local
-sync input document at 4 MiB. Oversized playlists remain local with a partial backup warning. Other eligible records continue syncing. An oversized local input document still stops sync.
+sync input document at 4 MiB. Larger imports stop with a visible error.
 Renames use a new name-derived key. Conflicting playlist edits are resolved
 as whole records. There is no item-level merge. Local sync scans the bounded
 document to compute deltas. Only changed records cross the network.
