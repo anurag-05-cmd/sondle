@@ -54,7 +54,12 @@ def verify(name,width,height):
     main=width-rail-side
     content=min(1220,main-2*(14 if width<880 else 18 if width<=900 else 24))
     start=rail+(main-content)//2
-    for x,y,c,label in [(width-90,5,RAIL,"header"),(4,72,RAIL,"rail"),(4,height-103,RAIL,"rail bottom"),(rail+4,72,BG,"main gutter"),(width-8,height-8,DOCK,"dock")]:
+    # Detail and listening pages have a full-width artwork wash. In the
+    # preview the source is #ff782f, fading to the neutral workspace.
+    header = {"detail":(51,30,20),"liked":(51,30,20),"focus":(61,36,23)}.get(name,BG)
+    if name in ("detail","liked","focus"):
+        check(im,rail+4,height-130,BG,f"{name} wash ends before dock")
+    for x,y,c,label in [(width-90,5,RAIL,"header"),(4,72,RAIL,"rail"),(4,height-103,RAIL,"rail bottom"),(rail+4,72,header,"main gutter"),(width-8,height-8,DOCK,"dock")]:
         check(im,x,y,c,f"{name} {label}")
     if side:
         check(im,width-5,72,RAIL,"sidecar starts below header")
