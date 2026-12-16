@@ -3,7 +3,7 @@ python ci/bundle.py veloce.exe dist --compiler "C:\Program Files (x86)\Inno Setu
 if ($LASTEXITCODE) { throw "Packaging failed" }
 # Disposable CI runner only. Never exercise an existing user's installation.
 if ($env:GITHUB_ACTIONS -ne 'true') { throw "Installer tests require a disposable runner" }
-$install = Join-Path $env:LOCALAPPDATA 'Programs\Sondle InnerTube'
+$install = Join-Path $env:LOCALAPPDATA 'Programs\Sondle'
 $data = Join-Path $env:LOCALAPPDATA 'Sondle'
 if ((Test-Path $install) -or (Test-Path $data)) { throw "Existing installation or profile" }
 New-Item -ItemType Directory -Path $data | Out-Null
@@ -13,16 +13,16 @@ function Test-SondleSetup([string]$program) {
     if ($proc.ExitCode -ne 0) { throw "Setup failed" }
     if ((Get-Content "$data\library.json" -Raw).Trim() -ne 'sentinel') { throw "Library overwritten" }
 }
-Test-SondleSetup 'dist\Sondle-InnerTube-Setup-x64.exe'
+Test-SondleSetup 'dist\Sondle-Setup-x64.exe'
 $expected = (Get-FileHash veloce.exe).Hash
 if ((Get-FileHash "$install\sondle.exe").Hash -ne $expected) { throw "Fresh installation mismatch" }
 # Model a previous installation. The same AppId must replace stale bytes in place.
 Set-Content -LiteralPath "$install\sondle.exe" -Value 'previous build'
-Test-SondleSetup 'dist\Sondle-InnerTube-Setup-x64.exe'
-$registration = Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\org.sondle.innertube_is1'
+Test-SondleSetup 'dist\Sondle-Setup-x64.exe'
+$registration = Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\org.sondle.desktop_is1'
 $version = python -c "import tomllib,pathlib; print(tomllib.loads(pathlib.Path('prototypes/studio-slint/Cargo.toml').read_text('utf-8'))['package']['version'])"
 if ($LASTEXITCODE -or $registration.DisplayVersion -ne $version) { throw "Installer version mismatch" }
-Expand-Archive dist\Sondle-InnerTube-Portable-x64.zip -DestinationPath 'Portable Sondle'
+Expand-Archive dist\Sondle-Portable-x64.zip -DestinationPath 'Portable Sondle'
 $players = @("$install\sondle.exe", 'Portable Sondle\sondle.exe')
 foreach ($player in $players) {
     if ((Get-FileHash $player).Hash -ne $expected) { throw "Player mismatch" }
@@ -37,5 +37,23 @@ foreach ($player in $players) {
 }
 Test-SondleSetup "$install\unins000.exe"
 if (Test-Path "$install\sondle.exe") { throw "Uninstall incomplete" }
+# Exercise the real previous installers on the disposable runner, including coexistence.
+$legacy = Join-Path $env:LOCALAPPDATA 'Programs\Sondle InnerTube'
+if (Test-Path $legacy) { throw 'Existing InnerTube installation' }
+function Install-SondlePrevious([string]$tag, [string]$file, [string]$sha) {
+    $dest = Join-Path $env:RUNNER_TEMP $file
+    Invoke-WebRequest "https://github.com/anurag-05-cmd/sondle/releases/download/$tag/$file" -OutFile $dest
+    if ((Get-FileHash $dest).Hash -ne $sha) { throw 'Previous installer checksum mismatch' }
+    Test-SondleSetup $dest
+}
+Install-SondlePrevious 'innertube-7f639d184546' 'Sondle-InnerTube-Setup-x64.exe' 'edcbfda55ede85381a7058930a1dbf3d08178c3aecb9965fb47c3408b44fe357'
+Test-SondleSetup 'dist\Sondle-Setup-x64.exe'
+Test-SondleSetup "$legacy\unins000.exe"
+if ((Get-FileHash "$install\sondle.exe").Hash -ne $expected) { throw 'InnerTube transition failed' }
+Test-SondleSetup "$install\unins000.exe"
+Install-SondlePrevious 'windows-0.1.0-preview.8' 'Sondle-Setup-x64.exe' '6aea3aae6a2cb7f145203e537c865435ac46327fe216f29b2e5e05cf25cdd366'
+Test-SondleSetup 'dist\Sondle-Setup-x64.exe'
+if ((Get-FileHash "$install\sondle.exe").Hash -ne $expected -or (Test-Path "$install\yt-dlp.exe") -or (Test-Path "$install\qjs.exe")) { throw 'Preview upgrade failed' }
+Test-SondleSetup "$install\unins000.exe"
 Write-Output "Verified player $((Get-FileHash veloce.exe).Hash.ToLowerInvariant()) $((Get-Item veloce.exe).Length)"
 Get-Content dist/SHA256SUMS

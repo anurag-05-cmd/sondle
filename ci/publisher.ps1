@@ -42,7 +42,7 @@ try {
         import {readFileSync} from "node:fs";
         const base="prototypes/studio-slint/";
         const version=readFileSync(base+"Cargo.toml","utf8").match(/^version = "([^"]+)"/m)[1];
-        if(!/^\d+\.\d+\.\d+-preview\.[1-9]\d*$/.test(version)) throw Error("Expected preview");
+        if(!/^\d+\.\d+\.\d+(?:-preview\.[1-9]\d*)?$/.test(version)) throw Error("Expected stable or preview version");
         const key={type:"pkcs8",format:"der",key:Buffer.from(readFileSync(0,"ascii").trim(),"base64")};
         const [digest,size]=process.argv.slice(1);
         console.log(JSON.stringify(signDigest(digest,Number(size),version,key,readFileSync(base+"publisher.hex","ascii").trim())));' $Digest $Size

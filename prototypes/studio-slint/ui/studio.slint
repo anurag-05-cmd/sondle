@@ -367,6 +367,19 @@ export component Studio inherits Window {
     in property <string> download-status;
     in property <string> download-path;
     callback download-action(int,int);
+    in-out property <bool> sessions-open;
+    in-out property <string> session-name;
+    in-out property <string> session-code;
+    in property <bool> session-active;
+    in property <bool> session-host;
+    in property <bool> session-relay;
+    in property <bool> session-shared;
+    in property <int> session-me: -1;
+    in property <[string]> session-members;
+    in property <string> session-now;
+    in property <string> session-queue;
+    in property <string> session-status;
+    callback session-action(int);
     in-out property <bool> insights-open;
     in-out property <bool> erase-confirm;
     in property <bool> history-enabled: true;
@@ -921,6 +934,57 @@ export component Studio inherits Window {
         }
         if root.timed: Label { x: parent.width - 106px; y: 65px; width: 95px; height: 40px; text: "\{root.lyric-offset} ms"; color: Theme.accent; font-size: 13px; }
     }
+    if root.sessions-open: Rectangle {
+        width: parent.width; height: parent.height; background: #00000099;
+        TouchArea { clicked => { root.sessions-open = false; } }
+        Rectangle {
+            x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
+            width: min(parent.width - 32px, 540px * Theme.ui-scale);
+            height: min(parent.height - 32px, (root.session-active ? 580px : 432px) * Theme.ui-scale);
+            background: Theme.rail; border-radius: 15px; border-width: 1px; border-color: Theme.line;
+            TouchArea {}
+            Label { x: 22px; y: 10px; height: 52px * Theme.ui-scale; width: parent.width - 84px; font-size: 24px * Theme.ui-scale; font-weight: 700; text: "Sondle Sessions"; }
+            IconButton { x: parent.width - self.width - 16px; y: 15px; glyph: @image-url("assets/close.svg"); label: "Close sessions"; clicked => { root.sessions-open = false; } }
+            Flickable {
+                x: 22px; y: 66px * Theme.ui-scale; width: parent.width - 44px; height: parent.height - 82px * Theme.ui-scale;
+                content-width: self.width; content-height: (root.session-active ? 384px + root.session-members.length * 42px : 350px) * Theme.ui-scale;
+                Kicker { y: 0px; width: parent.width; height: 20px * Theme.ui-scale; text: root.session-active ? "SESSION CODE   /   SAME NETWORK" : "SAME NETWORK   /   UP TO 8 LISTENERS"; }
+                if !root.session-active: Rectangle {
+                    y: 30px * Theme.ui-scale; width: parent.width; height: 99px * Theme.ui-scale;
+                    Label { width: parent.width; height: 51px * Theme.ui-scale; wrap: word-wrap; text: "Invite people on your trusted Wi-Fi for up to four hours. Each player streams independently. Only track IDs and session activity are shared."; color: Theme.muted; }
+                    Rectangle {
+                        y: 60px * Theme.ui-scale; width: parent.width; height: 42px * Theme.ui-scale; background: Theme.bg; border-radius: 7px;
+                        Label { x: 10px; y: 0px; width: 110px * Theme.ui-scale; height: parent.height; text: "Display name"; color: Theme.muted; }
+                        TextInput { x: 124px * Theme.ui-scale; y: 0px; width: parent.width - 138px * Theme.ui-scale; height: parent.height; vertical-alignment: center; accessible-label: "Temporary display name"; single-line: true; color: Theme.text; text <=> root.session-name; }
+                    }
+                }
+                if !root.session-active: Primary { y: 144px * Theme.ui-scale; width: parent.width; label: "Start a Session"; glyph: @image-url("assets/plus.svg"); clicked => { root.session-action(0); } }
+                if !root.session-active: Kicker { y: 200px * Theme.ui-scale; width: parent.width; height: 21px * Theme.ui-scale; text: "OR ENTER A SESSION CODE"; }
+                Rectangle {
+                    y: (root.session-active ? 30px : 230px) * Theme.ui-scale; width: parent.width - 148px * Theme.ui-scale; height: 42px * Theme.ui-scale; background: Theme.bg; border-radius: 7px;
+                    code-input := TextInput { x: 10px; y: 0px; width: parent.width - 20px; height: parent.height; vertical-alignment: center; accessible-label: "Session code"; single-line: true; color: Theme.accent; text <=> root.session-code; read-only: root.session-active; font-size: 15px * Theme.ui-scale; accepted => { if !root.session-active { root.session-action(1); } } }
+                }
+                Nav { x: parent.width - 141px * Theme.ui-scale; y: (root.session-active ? 33px : 233px) * Theme.ui-scale; width: 141px * Theme.ui-scale; glyph: @image-url("assets/forward.svg"); label: root.session-active ? "Copy code" : "Join a Session"; clicked => { if root.session-active { code-input.select-all(); code-input.copy(); } else { root.session-action(1); } } }
+                Label { y: (root.session-active ? 78px : 281px) * Theme.ui-scale; width: parent.width; height: 45px * Theme.ui-scale; wrap: word-wrap; color: Theme.accent; text: root.session-status; }
+                if root.session-active: Rectangle {
+                    y: 134px * Theme.ui-scale; width: parent.width; height: (245px + root.session-members.length * 42px) * Theme.ui-scale;
+                    Kicker { width: parent.width; height: 18px * Theme.ui-scale; text: "NOW PLAYING   /   UP NEXT"; }
+                    Label { y: 24px * Theme.ui-scale; height: 24px * Theme.ui-scale; width: parent.width; font-size: 18px * Theme.ui-scale; font-weight: 600; text: root.session-now; }
+                    Label { y: 51px * Theme.ui-scale; height: 24px * Theme.ui-scale; width: parent.width; color: Theme.muted; text: root.session-queue == "" ? "Use Add to queue on a catalogue song to share it." : root.session-queue; }
+                    Nav { y: 84px * Theme.ui-scale; width: parent.width; label: root.session-shared ? "Everyone can control playback" : "Host controls playback • All can add songs"; glyph: @image-url("assets/queue.svg"); active: root.session-shared; clicked => { if root.session-host { root.session-action(3); } } }
+                    Kicker { y: 136px * Theme.ui-scale; height: 18px * Theme.ui-scale; width: parent.width; text: "LISTENERS"; }
+                    for person[i] in root.session-members: Rectangle {
+                        y: (157px + 42px * i) * Theme.ui-scale; width: parent.width; height: 41px * Theme.ui-scale;
+                        Label { width: root.session-host ? parent.width - 234px * Theme.ui-scale : parent.width; height: parent.height; text: person; color: root.session-me == i ? Theme.accent : Theme.text; }
+                        if root.session-host && root.session-me != i: Nav { x: parent.width - 232px * Theme.ui-scale; width: 125px * Theme.ui-scale; glyph: @image-url("assets/forward.svg"); label: "Make host"; clicked => { root.session-action(10 + i); } }
+                        if root.session-host && root.session-me != i && i > 0: Nav { x: parent.width - 106px * Theme.ui-scale; width: 106px * Theme.ui-scale; glyph: @image-url("assets/close.svg"); label: "Remove"; clicked => { root.session-action(20 + i); } }
+                    }
+                    Primary { y: (177px + 42px * root.session-members.length) * Theme.ui-scale; width: 183px * Theme.ui-scale; glyph: @image-url("assets/close.svg"); label: root.session-relay ? "End Session" : "Leave Session"; clicked => { root.session-action(2); } }
+                    if root.session-host && !root.session-relay: Nav { x: 192px * Theme.ui-scale; y: (177px + 42px * root.session-members.length) * Theme.ui-scale; width: 160px * Theme.ui-scale; glyph: @image-url("assets/close.svg"); label: "End for all"; clicked => { root.session-action(4); } }
+                }
+            }
+        }
+    }
     if root.insights-open: Rectangle {
         x: 0px; y: 0px; width: parent.width; height: parent.height; background: #00000099;
         TouchArea { clicked => { root.insights-open = false; } }
@@ -949,7 +1013,7 @@ export component Studio inherits Window {
         width: parent.width; height: parent.height; background: #00000088;
         TouchArea { clicked => { root.settings-open = false; root.confirm-deletion = false; } }
         Rectangle {
-            width: min(570px * Theme.ui-scale, parent.width - 32px); height: min(parent.height - 32px, root.update-configured || root.cloud-configured ? 495px * Theme.ui-scale : 335px);
+            width: min(570px * Theme.ui-scale, parent.width - 32px); height: min(parent.height - 32px, root.update-configured || root.cloud-configured ? 545px * Theme.ui-scale : 335px);
             x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
             background: Theme.rail; border-radius: 14px; border-width: 1px; border-color: Theme.line;
             TouchArea {}
@@ -957,16 +1021,17 @@ export component Studio inherits Window {
             IconButton { x: parent.width - 55px; y: 14px; label: "Close settings"; glyph: @image-url("assets/close.svg"); clicked => { root.settings-open = false; } }
             Flickable {
                 x: 24px; width: parent.width - 48px; y: 65px; height: parent.height - 85px;
-                content-width: self.width; content-height: (root.can-hide ? 438px : 382px) * Theme.ui-scale;
+                content-width: self.width; content-height: (root.can-hide ? 488px : 432px) * Theme.ui-scale;
                 Kicker { x: 0px; y: 0px; width: parent.width; height: 23px * Theme.ui-scale; text: "LISTENING"; }
                 Nav { y: 28px * Theme.ui-scale; width: parent.width; glyph: @image-url("assets/volume.svg"); label: "Audio"; clicked => { root.settings-open = false; root.audio-open = true; root.audio-action(30,0); } }
                 Nav { y: 78px * Theme.ui-scale; width: parent.width; glyph: @image-url("assets/folder.svg"); label: "Downloads and offline mode"; clicked => { root.settings-open = false; root.downloads-open = true; } }
-                Kicker { x: 0px; y: 138px * Theme.ui-scale; width: parent.width; height: 23px * Theme.ui-scale; text: "LIBRARY AND PRIVACY"; }
-                Nav { y: 166px * Theme.ui-scale; width: parent.width; glyph: @image-url("assets/playlist.svg"); label: "Connections and imports"; clicked => { root.settings-open = false; root.transfer(0); } }
-                Nav { y: 216px * Theme.ui-scale; width: parent.width; glyph: @image-url("assets/panel.svg"); label: "Backup and restore"; clicked => { root.settings-open = false; root.backup-open = true; root.confirm-deletion = false; } }
-                Nav { y: 266px * Theme.ui-scale; width: parent.width; glyph: @image-url("assets/history.svg"); label: "Listening history and Discord"; clicked => { root.settings-open = false; root.insights-open = true; root.erase-confirm = false; root.insights(0); } }
-                Nav { y: 316px * Theme.ui-scale; width: parent.width; glyph: @image-url("assets/down.svg"); label: root.has-update ? "Software updates  ·  Update available" : "Software updates and release notes"; clicked => { root.settings-open = false; root.show-lyrics = false; root.navigate(14); } }
-                if root.can-hide: Nav { y: 366px * Theme.ui-scale; width: parent.width; glyph: @image-url("assets/disc.svg"); label: root.hidden-track ? "Include this track in mixes" : "Hide this track from mixes"; clicked => { root.preferences(4); } }
+                Nav { y: 128px * Theme.ui-scale; width: parent.width; glyph: @image-url("assets/wave.svg"); label: "Sondle Sessions"; clicked => { root.settings-open = false; root.sessions-open = true; } }
+                Kicker { x: 0px; y: 188px * Theme.ui-scale; width: parent.width; height: 23px * Theme.ui-scale; text: "LIBRARY AND PRIVACY"; }
+                Nav { y: 216px * Theme.ui-scale; width: parent.width; glyph: @image-url("assets/playlist.svg"); label: "Connections and imports"; clicked => { root.settings-open = false; root.transfer(0); } }
+                Nav { y: 266px * Theme.ui-scale; width: parent.width; glyph: @image-url("assets/panel.svg"); label: "Backup and restore"; clicked => { root.settings-open = false; root.backup-open = true; root.confirm-deletion = false; } }
+                Nav { y: 316px * Theme.ui-scale; width: parent.width; glyph: @image-url("assets/history.svg"); label: "Listening history and Discord"; clicked => { root.settings-open = false; root.insights-open = true; root.erase-confirm = false; root.insights(0); } }
+                Nav { y: 366px * Theme.ui-scale; width: parent.width; glyph: @image-url("assets/down.svg"); label: root.has-update ? "Software updates  ·  Update available" : "Software updates and release notes"; clicked => { root.settings-open = false; root.show-lyrics = false; root.navigate(14); } }
+                if root.can-hide: Nav { y: 416px * Theme.ui-scale; width: parent.width; glyph: @image-url("assets/disc.svg"); label: root.hidden-track ? "Include this track in mixes" : "Hide this track from mixes"; clicked => { root.preferences(4); } }
             }
         }
     }

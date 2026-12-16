@@ -1,9 +1,10 @@
 {
-  "name": "Sondle InnerTube • Windows downloads",
+  "name": "Sondle Windows release candidate",
   "on": {
     "push": {
       "branches": [
-        "experimental/innertube"
+        "release/**",
+        "sondle-upgrades"
       ],
       "paths-ignore": [
         "docs/**",
@@ -18,8 +19,7 @@
   },
   "jobs": {
     "studio": {
-      "uses": "./.github/workflows/studio-prototype.yml",
-      "if": "${{ !(github.event_name == 'push' && contains(github.event.head_commit.message, '[repackage-innertube]')) }}"
+      "uses": "./.github/workflows/studio-prototype.yml"
     },
     "package": {
       "needs": "studio",
@@ -40,25 +40,7 @@
           "if": "needs.studio.result == 'success'"
         },
         {
-          "name": "Check the locally tested player revision",
-          "if": "needs.studio.result == 'skipped'",
-          "id": "verified",
-          "run": "$proof = Get-Content ci/verified-innertube.json -Raw | ConvertFrom-Json\nif ($proof.commit -ne (git rev-parse HEAD^) -or $proof.run -notmatch '^[0-9]+$') { throw 'Expected verification of the preceding build' }\ngit diff --exit-code HEAD^ HEAD -- . ':(exclude).github/workflows/candidate.yml' ':(exclude)ci/verified-innertube.json'\nif ($LASTEXITCODE) { throw 'Rebuild and re-test changed sources' }\n\"run=$($proof.run)\" >> $env:GITHUB_OUTPUT"
-        },
-        {
-          "name": "Retrieve the original Windows artifact",
-          "if": "needs.studio.result == 'skipped'",
-          "uses": "actions/download-artifact@v8.0.2",
-          "with": {
-            "name": "veloce.exe",
-            "github-token": "${{ github.token }}",
-            "run-id": "${{ steps.verified.outputs.run }}"
-          }
-        },
-        {
-          "name": "Match the player to the completed local playback test",
-          "if": "needs.studio.result == 'skipped'",
-          "run": "$proof = Get-Content ci/verified-innertube.json -Raw | ConvertFrom-Json\nif ((Get-FileHash veloce.exe).Hash -ne $proof.sha256 -or $proof.reference -ne 'wuRe9VnV1js' -or $proof.samples -lt 480000 -or !$proof.duration_verified) { throw 'Player or live verification mismatch' }\n\"Using locally tested Windows artifact from run $($proof.run), $($proof.samples) verified samples. Hosted YouTube playback was challenged.\" >> $env:GITHUB_STEP_SUMMARY"
+          "run": "python -c \"import sys,tomllib,pathlib;sys.path.insert(0,'ci');import release_notes;release_notes.load('v'+tomllib.loads(pathlib.Path('prototypes/studio-slint/Cargo.toml').read_text('utf8'))['package']['version'])\""
         },
         {
           "run": "node --experimental-sqlite --test cloud/test.mjs"
@@ -83,11 +65,6 @@
           "run": "python ci/test_resumable_transport.py veloce.exe\nif ($LASTEXITCODE) { exit $LASTEXITCODE }\npython ci/test_engine.py veloce.exe"
         },
         {
-          "name": "Require complete native playback of the Blender reference",
-          "run": "python ci/probe_native.py 'Portable Sondle/sondle.exe'",
-          "if": "github.event_name == 'push' && contains(github.event.head_commit.message, '[publish-innertube]') && needs.studio.result == 'success'"
-        },
-        {
           "run": "python -c \"import subprocess; subprocess.run(['./veloce.exe','studio-snapshots','native'],check=True,timeout=60)\"",
           "env": {
             "SLINT_BACKEND": "winit-software",
@@ -95,15 +72,10 @@
           }
         },
         {
-          "name": "Attach the local playback record",
-          "if": "needs.studio.result == 'skipped'",
-          "run": "Copy-Item ci/verified-innertube.json verified-innertube.json"
-        },
-        {
           "uses": "actions/upload-artifact@v7.0.2",
           "with": {
-            "name": "Sondle-InnerTube-Windows",
-            "path": "dist/*\nnative/*.png\nbudget.jsonl\nverified-innertube.json",
+            "name": "Sondle-Windows",
+            "path": "dist/*\nnative/*.png\nbudget.jsonl",
             "if-no-files-found": "error"
           }
         }
@@ -111,8 +83,7 @@
       "permissions": {
         "contents": "read",
         "actions": "read"
-      },
-      "if": "${{ !cancelled() && (needs.studio.result == 'success' || (needs.studio.result == 'skipped' && github.event_name == 'push' && contains(github.event.head_commit.message, '[repackage-innertube]'))) }}"
+      }
     },
     "engine": {
       "runs-on": "windows-2025",
@@ -141,56 +112,6 @@
           "run": "cargo test --locked --features catalog --lib --bins --tests"
         }
       ]
-    },
-    "publish": {
-      "name": "Public Windows test downloads",
-      "needs": [
-        "engine",
-        "package"
-      ],
-      "if": "${{ !cancelled() && needs.engine.result == 'success' && needs.package.result == 'success' && github.repository == 'anurag-05-cmd/sondle' && github.ref == 'refs/heads/experimental/innertube' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}",
-      "runs-on": "ubuntu-latest",
-      "timeout-minutes": 10,
-      "permissions": {
-        "actions": "read",
-        "contents": "write"
-      },
-      "steps": [
-        {
-          "uses": "actions/checkout@v7",
-          "with": {
-            "persist-credentials": false,
-            "sparse-checkout": "ci/*innertube.sh",
-            "sparse-checkout-cone-mode": false
-          }
-        },
-        {
-          "name": "Test publishing and stale-build handling offline",
-          "run": "bash ci/test_publish_innertube.sh"
-        },
-        {
-          "uses": "actions/download-artifact@v8.0.2",
-          "with": {
-            "name": "Sondle-InnerTube-Windows",
-            "path": "windows-downloads"
-          }
-        },
-        {
-          "name": "Publish and verify the public installer links",
-          "working-directory": "windows-downloads/dist",
-          "shell": "bash",
-          "env": {
-            "GH_TOKEN": "${{ github.token }}",
-            "GH_REPO": "${{ github.repository }}",
-            "LIVE_CHECKED": "${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[publish-innertube]') }}"
-          },
-          "run": "bash ../../ci/publish_innertube.sh"
-        }
-      ],
-      "concurrency": {
-        "group": "innertube-public-downloads",
-        "cancel-in-progress": false
-      }
     }
   }
 }

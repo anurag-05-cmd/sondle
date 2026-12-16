@@ -193,7 +193,7 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or !($log -match 'session_track_complete=1')) { throw 'Native playback failed' }
 
   bundles:
-    if: startsWith(github.ref, 'refs/tags/v') && vars.SONDLE_BUNDLES_APPROVED == 'true'
+    if: startsWith(github.ref, 'refs/tags/v')
     needs: [studio]
     runs-on: windows-2025
     timeout-minutes: 12
@@ -218,7 +218,7 @@ jobs:
       always() && startsWith(github.ref, 'refs/tags/v') &&
       needs.lint.result == 'success' && needs.windows.result == 'success' &&
       needs.integration.result == 'success' && needs.studio.result == 'success' &&
-      (needs.bundles.result == 'success' || needs.bundles.result == 'skipped')
+      needs.bundles.result == 'success' && vars.SONDLE_UPDATE_KEY != ''
     needs: [windows, lint, integration, studio, bundles]
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -250,6 +250,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "Already promoted from a signed candidate."
+            exit 0
+          fi
           files=(veloce.exe)
           if [[ -d dist ]]; then files+=(dist/*); fi
           if [[ -f sondle-update.json ]]; then files+=(sondle-update.json); fi

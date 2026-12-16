@@ -353,15 +353,6 @@ impl Updates {
         if self.task.is_some() || self.ready {
             return;
         }
-        // These packages have no stable-channel update manifest. Never replace
-        // the experimental executable with a production player.
-        if cfg!(studio_frontend) {
-            self.checked = Some(Instant::now());
-            ui.set_update_status(
-                "InnerTube test build • Get experimental updates from GitHub Releases".into(),
-            );
-            return;
-        }
         if KEY.is_none() {
             ui.set_update_status("No publisher key in this build".into());
             return;
@@ -490,6 +481,21 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stable_upgrade_from_either_build() {
+        let row = serde_json::json!({"tag_name":"v0.1.0","prerelease":false,"draft":false,
+            "assets":[{"name":"veloce.exe"},{"name":"sondle-update.json"}]});
+        for old in ["0.1.0-preview.8", "0.1.0-preview.8.innertube.1"] {
+            for preview in [true, false] {
+                assert_eq!(
+                    channel_version(&row, preview, &Version::parse(old).unwrap()),
+                    Some((Version::new(0, 1, 0), false))
+                );
+            }
+        }
+        assert!(channel_version(&row, true, &Version::new(0, 1, 0)).is_none());
+    }
+
     #[test]
     fn preview_channel_and_tamper_checks() {
         use ed25519_dalek::{Signer, SigningKey};

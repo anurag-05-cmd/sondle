@@ -1,7 +1,7 @@
 name: Native InnerTube playback check
 on:
   push:
-    branches: [experimental/innertube]
+    branches: [main]
     paths: ['src/providers/youtube/**', 'src/media.rs', 'src/transport.rs', '.github/workflows/live-youtube-check.yml']
   workflow_dispatch:
 permissions:
@@ -17,7 +17,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked --no-default-features --lib live_audio_range -- --ignored --nocapture
   authorized:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/experimental/innertube' && vars.VELOCE_AUTHORIZED_YOUTUBE_ID != ''
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.VELOCE_AUTHORIZED_YOUTUBE_ID != ''
     runs-on: windows-2025
     timeout-minutes: 35
     steps:

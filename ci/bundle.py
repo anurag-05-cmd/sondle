@@ -1,4 +1,4 @@
-"""Package only the verified experimental player and its notices."""
+"""Package only the verified native player and its notices."""
 import argparse
 from pathlib import Path
 import shutil
@@ -37,7 +37,7 @@ def build(binary, output, compiler):
         source, dist = Path(tmp) / "Sondle", Path(tmp) / "dist"
         stage(binary, source)
         dist.mkdir()
-        with zipfile.ZipFile(dist / "Sondle-InnerTube-Portable-x64.zip", "x", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+        with zipfile.ZipFile(dist / "Sondle-Portable-x64.zip", "x", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
             for p in sorted(source.rglob("*")):
                 if p.is_file():
                     archive.write(p, p.relative_to(source).as_posix())
@@ -46,7 +46,7 @@ def build(binary, output, compiler):
         brand.write_bytes(extract(binary))
         subprocess.run([compiler, f"/DVersion={version}", f"/DPayload={source}", f"/DBrandIcon={brand}",
                         f"/O{dist}", ROOT / "packaging" / "sondle.iss"], check=True)
-        if not (dist / "Sondle-InnerTube-Setup-x64.exe").is_file():
+        if not (dist / "Sondle-Setup-x64.exe").is_file():
             raise FileNotFoundError("Missing installer")
         checksums(dist)
         dist.rename(output)
