@@ -257,6 +257,7 @@ fn fresh_hit_and_stale_ticket_rules() {
     let id = "AAAAAAAAAAA";
     let mut provider = LeanProvider::new().unwrap();
     let recording = parse_recording(id, &metadata(id, "320")).unwrap();
+    provider.session.fixture_visitor();
     provider.cache.push_back(Cached {
         created: Instant::now(),
         recording,
@@ -270,6 +271,7 @@ fn fresh_hit_and_stale_ticket_rules() {
 #[test]
 fn hundred_synthetic_recordings_bound_cache_and_keep_only_explicit_json3() {
     let mut provider = LeanProvider::new().unwrap();
+    provider.session.fixture_visitor();
     for i in 0..100 {
         let id = format!("{i:011}");
         let mut data = metadata(&id, &(1 + i * 600).to_string());
@@ -291,6 +293,19 @@ fn hundred_synthetic_recordings_bound_cache_and_keep_only_explicit_json3() {
     }
     assert_eq!(provider.cache.len(), 4);
     assert!(provider.cached("00000000000").is_none());
+    provider.cache[0].created = Instant::now() - Duration::from_secs(300);
+    assert!(provider.cache[0].fresh());
+    provider.cache[0].created = Instant::now() - Duration::from_secs(901);
+    assert!(!provider.cache[0].fresh());
+    provider
+        .recording("00000000097", Cancellation::default())
+        .unwrap();
+    assert_eq!(
+        provider.cache.back().unwrap().recording.song.id,
+        "00000000097"
+    );
+    provider.session.fixture_visitor();
+    assert!(provider.cached("00000000097").is_none());
     assert_eq!(provider.metrics(), (0, 0));
 }
 

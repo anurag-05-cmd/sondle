@@ -147,13 +147,20 @@ impl Session {
             .body(body.to_string())
     }
 
+    #[cfg(test)]
+    pub(super) fn fixture_visitor(&mut self) {
+        self.visitor = Some(("fixture".into(), Instant::now()));
+    }
+
+    pub(super) fn visitor_start(&self) -> Option<Instant> {
+        self.visitor
+            .as_ref()
+            .and_then(|(_, at)| (at.elapsed() < Duration::from_secs(1800)).then_some(*at))
+    }
+
     pub(super) fn player(&mut self, id: &str) -> Result<Value> {
         let mut context = player_context();
-        if self
-            .visitor
-            .as_ref()
-            .is_none_or(|(_, at)| at.elapsed() >= Duration::from_secs(1800))
-        {
+        if self.visitor_start().is_none() {
             let request = self.player_request(VISITOR, json!({"context":context}));
             let data = self.fetch(request, MAX_BOOTSTRAP)?;
             let reply =

@@ -52,7 +52,7 @@ struct Cached {
 }
 impl Cached {
     fn fresh(&self) -> bool {
-        self.created.elapsed() < Duration::from_secs(90)
+        self.created.elapsed() < Duration::from_secs(15 * 60)
             && self.recording.ticket.ensure_fresh().is_ok()
     }
 }
@@ -157,7 +157,14 @@ impl LeanProvider {
     pub fn cached(&self, id: &str) -> Option<&Recording> {
         self.cache
             .iter()
-            .find(|v| v.recording.song.id == id && v.fresh())
+            .find(|v| {
+                v.recording.song.id == id
+                    && v.fresh()
+                    && self
+                        .session
+                        .visitor_start()
+                        .is_some_and(|at| at <= v.created)
+            })
             .map(|v| &v.recording)
     }
     fn remember(&mut self, recording: &Recording) {
@@ -176,10 +183,16 @@ impl LeanProvider {
             return Err(ProviderError::InvalidInput);
         }
         stop.check().map_err(|_| ProviderError::ResolverFailed)?;
-        self.cache.retain(Cached::fresh);
-        if let Some(hit) = self.cached(id) {
+        let visitor = self.session.visitor_start();
+        self.cache
+            .retain(|v| visitor.is_some_and(|at| at <= v.created) && v.fresh());
+        if let Some(index) = self.cache.iter().position(|v| v.recording.song.id == id) {
             crate::startup::mark("ticket_hit");
-            return Ok(hit.clone());
+            // Promote without extending either validity window.
+            let hit = self.cache.remove(index).expect("index from current cache");
+            let result = hit.recording.clone();
+            self.cache.push_back(hit);
+            return Ok(result);
         }
         crate::startup::mark("ticket_miss");
         self.session.stop = stop;
