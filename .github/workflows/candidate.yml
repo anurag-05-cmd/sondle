@@ -173,6 +173,37 @@
           "run": "set -euo pipefail\nsha256sum -c SHA256SUMS\ntag=\"innertube-${GITHUB_SHA:0:12}\"\ncat > \"$RUNNER_TEMP/notes.md\" <<'NOTES'\n## Sondle InnerTube for Windows x64\n\n**Experimental playback.** YouTube Music can deny playback or provide only protected or unsupported audio. This build corrects the playback request and validates YouTube media ranges without requiring an ETag. Testers should keep their stable installation.\n\n- Download **Sondle-InnerTube-Setup-x64.exe** to install alongside Sondle, or extract **Sondle-InnerTube-Portable-x64.zip** into a new folder.\n- Close both players before installing. Run Setup to update your existing InnerTube installation in place. Both builds share your Sondle library.\n- Open **Sondle InnerTube**. No PowerShell commands, browser runtime or separate audio resolver required.\n- Uses separate Music search and anonymous InnerTube playback sessions. Access restrictions still apply.\n- The Windows player completed the Blender reference in headless mode. Tests also cover installer upgrades, local AAC and interrupted transfers. Use this release page for manual experimental updates.\n\nNOTES\necho \"Built from [${GITHUB_SHA:0:12}](https://github.com/$GH_REPO/commit/$GITHUB_SHA) in [Actions](https://github.com/$GH_REPO/actions/runs/$GITHUB_RUN_ID).\" >> \"$RUNNER_TEMP/notes.md\"\nif [[ -f ../verified-innertube.json ]]; then\n  echo \"Live playback was verified locally on the exact [Windows artifact](https://github.com/$GH_REPO/actions/runs/$(jq -r .run ../verified-innertube.json)). YouTube required verification on hosted runners.\" >> \"$RUNNER_TEMP/notes.md\"\nfi\ngh release create \"$tag\" Sondle-InnerTube-Setup-x64.exe Sondle-InnerTube-Portable-x64.zip SHA256SUMS --target \"$GITHUB_SHA\" --prerelease --latest=false --title \"Sondle InnerTube · Windows x64 · ${GITHUB_SHA:0:7}\" --notes-file \"$RUNNER_TEMP/notes.md\"\necho \"[Windows downloads](https://github.com/$GH_REPO/releases/tag/$tag)\" >> \"$GITHUB_STEP_SUMMARY\""
         }
       ]
+    },
+    "publish-tested": {
+      "name": "Publish the verified 8fc9715 Windows installer",
+      "if": "github.repository == 'anurag-05-cmd/sondle' && github.ref == 'refs/heads/experimental/innertube' && github.event_name == 'push' && contains(github.event.head_commit.message, '[promote-8fc9715]')",
+      "runs-on": "ubuntu-latest",
+      "timeout-minutes": 6,
+      "permissions": {
+        "actions": "read",
+        "contents": "write"
+      },
+      "steps": [
+        {
+          "uses": "actions/download-artifact@v8.0.2",
+          "with": {
+            "name": "Sondle-InnerTube-Windows",
+            "run-id": "49741073434",
+            "github-token": "${{ github.token }}"
+          }
+        },
+        {
+          "name": "Publish only the verified installer, ZIP and checksums",
+          "shell": "bash",
+          "working-directory": "dist",
+          "env": {
+            "GH_TOKEN": "${{ github.token }}",
+            "GH_REPO": "${{ github.repository }}",
+            "SOURCE_SHA": "8fc97157ee3fa9dd5d81ed8508adefc7b89e55d15f4a4a58cc8e4c983019d9b9"
+          },
+          "run": "set -euo pipefail\nsetup=Sondle-InnerTube-Setup-x64.exe\nportable=Sondle-InnerTube-Portable-x64.zip\ncat > expected <<'EOF'\n0bb8ad4e7241dbcab506b3aed1753844a878ce7ec1443bbb4a40745058a1bcb5  Sondle-InnerTube-Portable-x64.zip\n8fd31a5042d842bdd1442b3cb004ab5c0fedf69d351292165fe13e7a4a715521  Sondle-InnerTube-Setup-x64.exe\nEOF\ncmp expected SHA256SUMS\nsha256sum -c expected\ncat > notes.md <<'EOF'\n## Sondle InnerTube for Windows x64\n\n[Download the Windows installer](https://github.com/anurag-05-cmd/sondle/releases/download/innertube-8fc97157ee3f/Sondle-InnerTube-Setup-x64.exe) or use the portable ZIP below.\n\nClose both players. Run Setup to install alongside stable Sondle or upgrade Sondle InnerTube in place. Both applications share your local library.\n\nThis experiment starts fragmented AAC progressively and prepares one upcoming track. Windows CI passed installation, upgrade, playback and uninstall tests. YouTube challenged the hosted live test. Availability still depends on the recording and network.\n\n[Build and checks](https://github.com/anurag-05-cmd/sondle/actions/runs/49741073434) · [Performance report](https://github.com/anurag-05-cmd/sondle/blob/experimental/innertube/docs/INNERTUBE-PERFORMANCE.md)\nEOF\ntag=innertube-8fc97157ee3f\ngh release create \"$tag\" \"$setup\" \"$portable\" SHA256SUMS --target \"$SOURCE_SHA\" --prerelease --latest=false --title \"Sondle InnerTube · Faster playback · 8fc9715\" --notes-file notes.md\necho \"[Download Setup](https://github.com/$GH_REPO/releases/download/$tag/$setup)\" >> \"$GITHUB_STEP_SUMMARY\""
+        }
+      ]
     }
   }
 }
