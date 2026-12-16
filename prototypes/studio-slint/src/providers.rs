@@ -196,7 +196,9 @@ impl Provider {
         accounts::read(self.app_target()).and_then(|v| serde_json::from_slice(&v).ok())
     }
     pub(super) fn configured(self) -> bool {
-        option_env!("SONDLE_GOOGLE_REVIEWED") == Some("true") && !self.client().is_empty()
+        option_env!("SONDLE_GOOGLE_REVIEWED") == Some("true")
+            && option_env!("SONDLE_GOOGLE_CLIENT_ID")
+                .is_some_and(|v| !v.trim().is_empty() && v.trim() == self.client())
     }
     fn client(self) -> String {
         if let Some((id, _)) = self.local() {
@@ -208,7 +210,14 @@ impl Provider {
             .to_owned()
     }
     fn vault(self) -> String {
-        format!("Sondle/YouTube/{:x}", Sha256::digest(self.client()))
+        // Retain the old public identifier solely to locate and forget an existing credential.
+        let id = self.client();
+        let key = if id.is_empty() {
+            "542928874401-kf2d8qki3vgblmn6kb8v3033itst2510.apps.googleusercontent.com"
+        } else {
+            &id
+        };
+        format!("Sondle/YouTube/{:x}", Sha256::digest(key))
     }
     pub(super) fn connected(self) -> bool {
         accounts::read(&self.vault()).is_some()

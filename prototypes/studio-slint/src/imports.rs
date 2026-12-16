@@ -100,52 +100,51 @@ mod files {
 }
 fn parse(text: &str, file_name: &str) -> Outcome<Vec<Source>> {
     let text = text.trim_start_matches('\u{feff}').trim();
-    let mut lists = if text.starts_with('{') {
-        // An input full of tiny empty objects can allocate a large Vec<Row>
-        // despite the byte cap. Literal braces also count conservatively.
-        if text.bytes().filter(|b| *b == b'{').take(32_769).count() > 32_768 {
-            return Err("Export contains too many entries. Split it by playlist.");
-        }
-        serde_json::from_str::<Export>(text)
-            .map_err(|_| "Choose a playlist JSON file.")?
-            .playlists
-    } else if text
-        .lines()
-        .next()
-        .is_some_and(|h| h.contains("Track Name") && h.contains("Artist Name(s)"))
-    {
-        vec![files::playlist_csv(text, file_name)?]
-    } else {
-        let mut lines = text.lines().filter(|line| !line.trim().is_empty());
-        let first = |line: &str| {
-            line.split(',')
+    let mut lists =
+        if text.starts_with('{') {
+            // An input full of tiny empty objects can allocate a large Vec<Row>
+            // despite the byte cap. Literal braces also count conservatively.
+            if text.bytes().filter(|b| *b == b'{').take(32_769).count() > 32_768 {
+                return Err("Export contains too many entries. Split it by playlist.");
+            }
+            serde_json::from_str::<Export>(text)
+                .map_err(|_| "Choose a playlist JSON file.")?
+                .playlists
+        } else if text.lines().next().is_some_and(|h| {
+            (h.contains("Track Name") || h.contains("Title")) && h.contains("Artist")
+        }) {
+            vec![files::playlist_csv(text, file_name)?]
+        } else {
+            let mut lines = text.lines().filter(|line| !line.trim().is_empty());
+            let first = |line: &str| {
+                line.split(',')
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .trim_matches('"')
+                    .to_owned()
+            };
+            if !lines
                 .next()
-                .unwrap_or_default()
-                .trim()
-                .trim_matches('"')
-                .to_owned()
+                .is_some_and(|s| first(s).eq_ignore_ascii_case("video id"))
+            {
+                return Err("Choose a YouTube Takeout playlist CSV with a Video ID column.");
+            }
+            let items = lines
+                .take(MAX_PLAYLIST_TRACKS + 1)
+                .map(|line| {
+                    let id = first(line);
+                    Row {
+                        track: None,
+                        video: catalog::valid_id(&id).then_some(id),
+                    }
+                })
+                .collect();
+            vec![Source {
+                name: file_name.into(),
+                items,
+            }]
         };
-        if !lines
-            .next()
-            .is_some_and(|s| first(s).eq_ignore_ascii_case("video id"))
-        {
-            return Err("Choose a YouTube Takeout playlist CSV with a Video ID column.");
-        }
-        let items = lines
-            .take(MAX_PLAYLIST_TRACKS + 1)
-            .map(|line| {
-                let id = first(line);
-                Row {
-                    track: None,
-                    video: catalog::valid_id(&id).then_some(id),
-                }
-            })
-            .collect();
-        vec![Source {
-            name: file_name.into(),
-            items,
-        }]
-    };
     lists.retain(|p| !p.items.is_empty());
     if lists.is_empty() {
         return Err("No playlists with tracks in this export.");

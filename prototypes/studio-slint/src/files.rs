@@ -43,8 +43,12 @@ pub(super) fn playlist_csv(text: &str, name: &str) -> Outcome<Source> {
     let mut lines = text.lines();
     let header = fields(lines.next().ok_or(CSV)?)?;
     let position = |key: &str| header.iter().position(|s| s == key);
-    let title = position("Track Name").ok_or(CSV)?;
-    let artist = position("Artist Name(s)").ok_or(CSV)?;
+    let title = position("Track Name")
+        .or_else(|| position("Title"))
+        .ok_or(CSV)?;
+    let artist = position("Artist Name(s)")
+        .or_else(|| position("Artist"))
+        .ok_or(CSV)?;
     let album = position("Album Name");
     let duration = position("Track Duration (ms)").or_else(|| position("Duration (ms)"));
     let mut items = Vec::new();
@@ -100,10 +104,7 @@ pub(super) fn m3u(text: &str, name: String) -> Outcome<Source> {
     if pending.is_some() {
         return Err(invalid);
     }
-    match copied::parse(&songs, name)? {
-        copied::Selection::Songs(list) => Ok(list),
-        _ => Err(invalid),
-    }
+    copied::parse(&songs, name)
 }
 
 #[cfg(test)]
@@ -120,6 +121,13 @@ mod tests {
         assert_eq!(rows.items[0].track.as_ref().unwrap().track_name, "A, \"B\"");
         assert!(rows.items[1].track.is_none());
         assert!(fields("\"broken").is_err());
+        assert_eq!(
+            playlist_csv("Title,Artist\nA,B\nA,B", "CSV")
+                .unwrap()
+                .items
+                .len(),
+            2
+        );
         assert!(m3u("https://example.org", "test".into()).is_err());
         assert_eq!(
             m3u(

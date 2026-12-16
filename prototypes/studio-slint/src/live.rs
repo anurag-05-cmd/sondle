@@ -4552,6 +4552,10 @@ pub fn smoke(path: OsString) -> crate::Result<()> {
     assert_eq!(ui.get_songs().row_count(), 2);
     let second = ui.get_songs().row_data(1).unwrap().id;
     ui.invoke_move_queue(second, -1);
+    assert!(ui.get_can_undo_queue());
+    ui.invoke_queue_tools(2);
+    let second = ui.get_songs().row_data(1).unwrap().id;
+    ui.invoke_move_queue(second, -1);
     assert!(matches!(
         &state.borrow().list.upcoming[0].entry,
         Entry::File(_)
