@@ -132,28 +132,51 @@ pub(super) fn read(
         .enable_all()
         .build()
         .map_err(|_| ProviderError::Network)?;
-    runtime.block_on(catalog::interruptible(async{
-        let client=reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().map_err(|_|ProviderError::Network)?;
-        let mut body=json!({"context":{"client":{"clientName":"WEB_REMIX","clientVersion":"1.20241216.01.00","hl":"en"}}});
-        let method=if shows{
-            body["query"]=json!(value);
-            body["params"]=json!("EgWKAQJQAWoMEA4QChADEAQQCRAF");
+    let request = async {
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|_| ProviderError::Network)?;
+        let mut body = json!({"context":{"client":{"clientName":"WEB_REMIX","clientVersion":"1.20241216.01.00","hl":"en"}}});
+        let method = if shows {
+            body["query"] = json!(value);
+            body["params"] = json!("EgWKAQJQAWoMEA4QChADEAQQCRAF");
             "search"
-        }else{body["browseId"]=json!(value);"browse"};
-        let mut response=client.post(format!("https://music.youtube.com/youtubei/v1/{method}?prettyPrint=false"))
-            .header("Content-Type","application/json").body(body.to_string()).send().await.map_err(|_|ProviderError::Network)?;
-        match response.status().as_u16(){
-            200=>(),401=>return Err(ProviderError::HttpUnauthorized),403=>return Err(ProviderError::HttpForbidden),429=>return Err(ProviderError::RateLimited),_=>return Err(ProviderError::InvalidResponse)
+        } else {
+            body["browseId"] = json!(value);
+            "browse"
+        };
+        let mut response = client
+            .post(format!(
+                "https://music.youtube.com/youtubei/v1/{method}?prettyPrint=false"
+            ))
+            .header("Content-Type", "application/json")
+            .body(body.to_string())
+            .send()
+            .await
+            .map_err(|_| ProviderError::Network)?;
+        match response.status().as_u16() {
+            200 => (),
+            401 => return Err(ProviderError::HttpUnauthorized),
+            403 => return Err(ProviderError::HttpForbidden),
+            429 => return Err(ProviderError::RateLimited),
+            _ => return Err(ProviderError::InvalidResponse),
         }
-        let mut bytes=Vec::new();
-        while let Some(chunk)=response.chunk().await.map_err(|_|ProviderError::Network)?{
-            if bytes.len()+chunk.len()>2*1024*1024{return Err(ProviderError::OversizedResponse)}
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| ProviderError::Network)? {
+            if bytes.len() + chunk.len() > 2 * 1024 * 1024 {
+                return Err(ProviderError::OversizedResponse);
+            }
             bytes.extend_from_slice(&chunk);
         }
-        let json:Value=serde_json::from_slice(&bytes).map_err(|_|ProviderError::InvalidResponse)?;
-        if !json["contents"].is_object(){return Err(ProviderError::InvalidResponse)}
-        Ok(parse(&json["contents"],shows))
-    },cancel,9))
+        let json: Value =
+            serde_json::from_slice(&bytes).map_err(|_| ProviderError::InvalidResponse)?;
+        if !json["contents"].is_object() {
+            return Err(ProviderError::InvalidResponse);
+        }
+        Ok(parse(&json["contents"], shows))
+    };
+    runtime.block_on(catalog::interruptible(request, cancel, 9))
 }
 
 #[test]

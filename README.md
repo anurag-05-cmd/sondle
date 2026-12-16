@@ -17,6 +17,8 @@ Use Search, local audio, or **Settings → Connections and imports**. Paste a Yo
 
 Import YouTube and YouTube Music links, or paste one `Artist - Title` per line. Review the matches before saving. See [file formats](docs/IMPORTS.md) and [optional accounts](docs/ACCOUNTS.md).
 
+Choose Songs for recordings, All for music tracks and uploads, or Music Videos for video results. Podcasts opens a show browser. Select a show to see its first page of episodes. Availability depends on YouTube Music.
+
 Home uses local history, likes, playlists, skips and completions. Sondle also supports timed lyrics, per-track offsets, a ten-band equaliser, private folder backups and optional Discord Rich Presence. Downloads are limited to eligible open recordings. See [storage and privacy](docs/SYNC.md).
 
 ## Building the desktop player
@@ -29,7 +31,7 @@ cargo build --target x86_64-pc-windows-msvc --release --locked --manifest-path p
 .\prototypes\studio-slint\target\x86_64-pc-windows-msvc\release\veloce.exe
 ~~~
 
-The production player shares the engine in `src`. The root Cargo package also contains a legacy GUI test target. [Windows verification](docs/WINDOWS.md) covers profiling, packaging and CI. See the [0.1.3 changelog](docs/releases/v0.1.3.md), [measured Windows results](docs/VALIDATION-0.1.2.md), [upgrade guide](docs/UPGRADES.md), [architecture history](docs/INNERTUBE-PERFORMANCE.md) and [license](LICENSE).
+The production player shares the engine in `src`. The root Cargo package also contains a legacy GUI test target. [Windows verification](docs/WINDOWS.md) covers profiling, packaging and CI. See the [0.1.3 changelog](docs/releases/v0.1.3.md), [measured Windows results](docs/VALIDATION-0.1.3.md), [upgrade guide](docs/UPGRADES.md), [architecture history](docs/INNERTUBE-PERFORMANCE.md) and [license](LICENSE).
 
 ## Preview 8 screenshots
 

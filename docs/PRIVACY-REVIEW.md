@@ -1,6 +1,6 @@
 # Sondle account privacy and Google review draft
 
-Sondle is a native Windows music player. You may search, play accessible recordings and import public or unlisted playlists without signing into Sondle. To browse your own private YouTube playlists or liked recordings, you may choose to connect Google in your browser.
+Sondle is a native Windows music player. You may search, play accessible recordings and import public or unlisted playlists without signing into Sondle. Private YouTube library access is disabled in the public build pending policy review.
 
 ## Data and permissions
 
@@ -12,7 +12,7 @@ Sondle uses YouTube API Services when the optional library connection is enabled
 
 ## Retention and controls
 
-Local playlist and listening data remain in the Windows profile. Removing a connection does not erase previously imported music. Delete playlists and clear listening history separately. If you enabled backup, review and remove independent backup copies at their destinations. Use the disconnect control to remove a local grant, and [Google account connections](https://myaccount.google.com/connections) to revoke access. See [backup and retention](SYNC.md) for optional services.
+Local playlist data, the last 20 search terms and listening data remain in the Windows profile. Podcast browsing can store episode IDs and playback positions. Clear search history to remove search terms and clear listening history to reset episode progress. The current queue and its resume position are stored separately. Removing a connection does not erase previously imported music. Delete playlists and clear listening history separately. If you enabled backup, review and remove independent backup copies at their destinations. Use the disconnect control to remove a local grant, and [Google account connections](https://myaccount.google.com/connections) to revoke access. See [backup and retention](SYNC.md) for optional services.
 
 ## Owner checklist before publication
 

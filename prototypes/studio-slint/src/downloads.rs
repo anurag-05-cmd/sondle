@@ -321,7 +321,9 @@ impl State {
                     if let Some(task) = &d.task {
                         task.progress.cancel.cancel()
                     }
-                    self.cancel_query();
+                    self.search_cancel.store(true, Ordering::Release);
+                    self.suggest_cancel.store(true, Ordering::Release);
+                    self.wanted_query = None;
                     self.remote_pending = None;
                     self.suggest_due = None;
                     if self

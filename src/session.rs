@@ -840,6 +840,7 @@ pub struct PlaybackSnapshot {
 
 struct LiveQueue {
     list: Arc<Playlist>,
+    deferred_seek: Option<(Entry, u64)>,
     accepting: bool,
     skipped: u64,
 }
@@ -885,6 +886,7 @@ impl GuiPlayback {
             .as_ref()
             .map(|item| (item.entry.clone(), position_ms));
         let queue = Arc::new(Mutex::new(LiveQueue {
+            deferred_seek: None,
             list: Arc::new(list),
             accepting: true,
             skipped: 0,
@@ -968,7 +970,20 @@ impl GuiPlayback {
             PlaybackCommand::Pause => self.control.command("pause", None),
             PlaybackCommand::Resume => self.control.command("resume", None),
             PlaybackCommand::Stop => self.control.command("quit", None),
-            PlaybackCommand::Seek(ms) => self.control.seek(ms),
+            PlaybackCommand::Seek(ms) => {
+                // A selection can replace the queue entry before the playback
+                // thread starts it. Never apply a pending seek to another ID.
+                let mut queue = self.queue.lock().unwrap();
+                let s = self.control.state.lock().unwrap();
+                let changing = s.action == Action::Skip || s.track == 0;
+                drop(s);
+                if changing {
+                    queue.deferred_seek =
+                        queue.list.current.as_ref().map(|i| (i.entry.clone(), ms));
+                } else {
+                    self.control.seek(ms);
+                }
+            }
         }
     }
 
@@ -1265,6 +1280,7 @@ fn run_gui_queue(
     loop {
         let (entry, _operation) = {
             let mut q = queue.lock().unwrap();
+            let resume = q.deferred_seek.take().or(initial.take());
             let Some(item) = q.list.current.as_ref() else {
                 q.accepting = false;
                 break;
@@ -1272,7 +1288,7 @@ fn run_gui_queue(
             if !control.begin(1) {
                 break;
             }
-            if let Some((saved, position)) = initial.take()
+            if let Some((saved, position)) = resume
                 && saved == item.entry
                 && position > 0
             {
@@ -1429,6 +1445,7 @@ mod tests {
         let mut list = Playlist::from_entries(vec![current.clone(), entry.clone()]);
         list.advance(false);
         let queue = Mutex::new(LiveQueue {
+            deferred_seek: None,
             list: Arc::new(list),
             accepting: true,
             skipped: 0,

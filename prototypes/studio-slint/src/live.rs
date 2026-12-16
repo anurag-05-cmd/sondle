@@ -888,8 +888,11 @@ impl State {
             0
         };
         if self.edit(true, |list| list.play_now(item)) {
-            if !self.history_log.disabled {
+            if !self.history_log.disabled && resume > 0 {
                 self.resume_ms = resume;
+                if let Some(active) = &self.playback {
+                    active.command(PlaybackCommand::Seek(resume));
+                }
             }
             self.start();
         }
@@ -1115,6 +1118,7 @@ impl State {
         let expand = self.search_expand;
         self.search = Some((query, expand, rx));
         let weak = ui.as_weak();
+        let visible = ui.window().is_visible();
         let mode = self.search_mode;
         let show = self.show_id.clone();
         self.search_cancel = Default::default();
@@ -1140,7 +1144,7 @@ impl State {
                 "studio_search_ms={} expanded={expand}",
                 started.elapsed().as_millis()
             );
-            if tx.send(result).is_ok() && !fixture {
+            if tx.send(result).is_ok() && visible {
                 let _ = weak.upgrade_in_event_loop(|ui| ui.invoke_search_ready());
             }
         });
@@ -2218,18 +2222,8 @@ impl State {
                 return;
             }
         }
-        if let Entry::External(id) = &item.entry
-            && let Some(&resume) = self.taste.episodes.get(id)
-        {
-            let different = self
-                .list
-                .current
-                .as_ref()
-                .is_none_or(|i| i.entry != item.entry);
+        if !self.taste.music(&item) {
             self.play_item(item);
-            if different && resume > 0 && !self.history_log.disabled && self.resume_ms != resume {
-                self.seek_to(resume);
-            }
             self.save(ui);
             return;
         }

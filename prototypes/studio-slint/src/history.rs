@@ -395,6 +395,9 @@ impl State {
                 h.active = None;
                 h.last = None;
                 self.taste.stats.clear();
+                for position in self.taste.episodes.values_mut() {
+                    *position = 0;
+                }
                 self.cloud.history = false;
                 ui.set_sync_history(false);
                 Request::Delete

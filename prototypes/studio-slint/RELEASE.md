@@ -1,25 +1,17 @@
-# Sondle 0.1.2 for Windows x64
+# Sondle 0.1.3 for Windows x64
 
 ## Changelog
 
-- Search starts with local matches, reuses connections for songs and suggestions, and drops outdated requests. All combines playable music results. Open Music Videos, Albums, Artists or Playlists for dedicated searches. Podcasts opens shows and a first page of episodes with local resume support.
+- Search starts with local matches, reuses connections for songs and suggestions, and drops outdated requests. All combines tracks and music uploads. Open Music Videos, Albums, Artists or Playlists for dedicated searches. Podcasts opens shows and a first page of episodes with local resume support.
 - Seeking keeps verified ranges in memory for the active recording, reuses the existing decoder, and skips obsolete work during rapid jumps. The player now distinguishes seeking from opening audio.
 
-* Review CSV, extended M3U and M3U8 labels, text lists, playlist JSON and YouTube Takeout before saving.
-* Home separates Jump back in from discovery. Daily mixes limit repeated recording families. Side streets favors unheard songs, Deep cuts explores less played material and Heavy rotation keeps familiar tracks.
-* Right-click songs or collection covers for relevant actions. Not interested hides recommendations without deleting saved music. Right-click the saved song to restore it. Save upcoming catalogue songs as a playlist, duplicate local playlists and undo a queue clear of up to 256 tracks while the queue is empty.
-* Removed LAN listening rooms. Playback state, private backups and account connections remain available.
+- Home now tries several recordings from your library to find unfamiliar songs and related artists. Refresh mixes rotates the selection. Right-click a song and choose Not interested to hide it from mixes.
+- Smart Radio opens a related track list for a song. Smart Shuffle on a local playlist or mix adds discoveries to the play queue while leaving the original intact. It needs Home recommendations.
+- Ctrl-click to toggle rows and Shift-click to select a range on the current page. Play, queue or save the selection together. Undo the last small queue edit. Back and forward remember playlist filtering, sorting and pagination.
+- Imports now support YouTube links and local files only. Existing playlists are retained. Google library sign-in is held pending policy review. Cloudflare D1 remains a private pilot. Folder backup works without either connection.
 
 ## Technical details
 
-The native InnerTube player retains the 0.1.1 stream ticket, denial handling and range reader. Home requests at most two artist searches per five-minute refresh, waits during foreground preparation and keeps at most 48 fresh candidates. Ranking uses local likes, playlist membership, completion, skips, explicit topics, time decay and version preferences. Explicit searches alone cannot create positive artist affinity.
+The native Slint player requests up to four serial discovery pages per refresh and keeps up to 96 candidates in memory. Seed IDs and artist queries go to YouTube. Mix generation uses local listening, skips and saves. Coverage depends on provider availability. Queue undo retains one snapshot of at most 256 upcoming items.
 
-Google library access may be limited to approved testers. Public links work independently.
-
-## Performance and compatibility
-
-In short Windows tests, repeat playback with the window visible averaged 29.99 MB of working set. The first visible run peaked at 85.93 MB and idle averaged 42.69 MB. This build exceeds the 30 MB target in some workloads. A 125-second live recording completed with no retries. Provider availability can still vary. See the [test results](https://github.com/anurag-05-cmd/sondle/blob/main/docs/VALIDATION-0.1.2.md).
-
-## Installation
-
-Use **Settings → Software updates** or close Sondle and run [Windows Setup](https://github.com/anurag-05-cmd/sondle/releases/download/v0.1.2/Sondle-Setup-x64.exe). For a [portable copy](https://github.com/anurag-05-cmd/sondle/releases/download/v0.1.2/Sondle-Portable-x64.zip), extract into a new folder. Both use the existing Windows profile. InnerTube experimental users need to run Setup once. The in-app updater checks an Ed25519 signature. The installer has no Windows Authenticode signature.
+Setup and portable downloads use the existing profile. The in-app update is Ed25519 signed. The installer has no Windows Authenticode signature.

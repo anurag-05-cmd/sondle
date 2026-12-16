@@ -820,7 +820,7 @@ mod tests {
             for (start, end, date) in [
                 (0, 16383, DATE),
                 (65536, 65539, DATE),
-                (0, 65535, "Thu, 06 Nov 2025 08:01:40 GMT"),
+                (16384, 65535, "Thu, 06 Nov 2025 08:01:40 GMT"),
             ] {
                 let (mut stream, _) = listener.accept().unwrap();
                 stream
@@ -864,6 +864,13 @@ mod tests {
         reader.read_exact(&mut bytes).unwrap();
         assert_eq!(bytes, [42; 4]);
         reader.rewind().unwrap();
+        reader.read_exact(&mut bytes).unwrap();
+        assert_eq!(bytes, [42; 4]);
+        assert_eq!(reader.metrics().requests, 2);
+        assert_eq!(reader.metrics().cache_hits, 1);
+        // Only the hole between the verified prefix and tail is requested.
+        // The server has changed its revision. Reject the new bytes.
+        reader.seek(SeekFrom::Start(16384)).unwrap();
         assert_eq!(
             reader.read(&mut bytes).unwrap_err().kind(),
             io::ErrorKind::InvalidData
