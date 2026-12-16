@@ -1200,7 +1200,7 @@ export component Studio inherits Window {
             height: min(parent.height - 12px, (48px + root.actions.length * 34px) * Theme.ui-scale);
             border-radius: 10px; background: Theme.panel; border-width: 1px; border-color: Theme.line;
             TouchArea {}
-            Label { x: 12px; width: parent.width - 24px; height: 40px * Theme.ui-scale; color: Theme.accent; text: root.menu-title; overflow: elide; font-weight: 600; }
+            Label { x: 12px; y: 0px; width: parent.width - 24px; height: 40px * Theme.ui-scale; color: Theme.accent; text: root.menu-title; overflow: elide; font-weight: 600; }
             Flickable { x: 6px; y: 40px * Theme.ui-scale; width: parent.width - 12px; height: parent.height - self.y - 5px; content-width: self.width; content-height: root.actions.length * 34px * Theme.ui-scale;
                 content-y: min(0px,max(self.height - self.content-height, self.height - (root.highlight + 1) * 34px * Theme.ui-scale));
                 for n[i] in root.actions: Rectangle {
@@ -1262,16 +1262,16 @@ export component Studio inherits Window {
             if root.transfer-step == 3 && root.transfer-retry: Nav { x: 284px * Theme.ui-scale; y: 246px * Theme.ui-scale; width: 185px * Theme.ui-scale; label: "Resolve"; glyph: @image-url("assets/playlist.svg"); clicked => { root.transfer(14); } }
             if root.transfer-step == 6: Rectangle {
                 x: 22px * Theme.ui-scale; y: 76px * Theme.ui-scale; width: parent.width - 44px * Theme.ui-scale; height: 290px * Theme.ui-scale;
-                Label { width: parent.width; height: 24px * Theme.ui-scale; text: root.playlist-name; color: Theme.accent; overflow: elide; }
+                Label { x: 0px; y: 0px; width: parent.width; height: 24px * Theme.ui-scale; text: root.playlist-name; color: Theme.accent; overflow: elide; }
                 Label { y: 27px * Theme.ui-scale; width: parent.width; height: 55px * Theme.ui-scale; font-size: 13px * Theme.ui-scale; wrap: word-wrap; text: root.transfer-message; }
-                Primary { y: 86px * Theme.ui-scale; width: 265px * Theme.ui-scale; label: "Transfer to YouTube Music"; glyph: @image-url("assets/forward.svg"); clicked => {root.transfer(22);} }
+                Primary { x: 0px; y: 86px * Theme.ui-scale; width: 265px * Theme.ui-scale; label: "Transfer to YouTube Music"; glyph: @image-url("assets/forward.svg"); clicked => {root.transfer(22);} }
                 Nav { x: 275px * Theme.ui-scale; y: 86px * Theme.ui-scale; width: 173px * Theme.ui-scale; label: "Soundiiz"; glyph: @image-url("assets/forward.svg"); clicked => {root.transfer(23);} }
                 Label { y: 128px * Theme.ui-scale; height: 32px * Theme.ui-scale; width: parent.width; font-size: 12px * Theme.ui-scale; color: Theme.muted; text: "Free limits may change · TuneMyMusic 500 tracks · Soundiiz 200 per list"; wrap: word-wrap; }
                 Rectangle { y: 163px * Theme.ui-scale; width: parent.width; height: 50px * Theme.ui-scale; border-radius: 7px; background: Theme.bg; clip: true;
                     if root.transfer-link == "": Label { x: 10px; width: parent.width - 20px; height: parent.height; color: Theme.dim; text: "YouTube Music link · one per line to merge"; }
                     dest := TextInput { x: 10px; y: 4px; width: parent.width - 20px; height: parent.height - 8px; accessible-label: "YouTube Music playlist links in order"; text <=> root.transfer-link; color: Theme.text; single-line: false; }
                 }
-                Nav { y: 215px * Theme.ui-scale; width: 120px * Theme.ui-scale; label: "Paste"; glyph: @image-url("assets/playlist.svg"); clicked => {dest.focus(); dest.select-all(); dest.paste(); root.transfer(24);} }
+                Nav { x: 0px; y: 215px * Theme.ui-scale; width: 120px * Theme.ui-scale; label: "Paste"; glyph: @image-url("assets/playlist.svg"); clicked => {dest.focus(); dest.select-all(); dest.paste(); root.transfer(24);} }
                 Nav { x: 122px * Theme.ui-scale; y: 215px * Theme.ui-scale; width: 145px * Theme.ui-scale; label: "Use songs"; glyph: @image-url("assets/queue.svg"); clicked => {root.transfer(26);} }
                 Primary { x: 269px * Theme.ui-scale; y: 216px * Theme.ui-scale; width: 185px * Theme.ui-scale; label: "Read & merge"; glyph: @image-url("assets/check.svg"); clicked => {root.transfer(24);} }
                 Label { x: 8px; y: 257px * Theme.ui-scale; height: 31px * Theme.ui-scale; width: 220px * Theme.ui-scale; color: Theme.muted; font-size: 12px * Theme.ui-scale; text: "Close to resume later"; }

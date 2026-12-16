@@ -2,9 +2,11 @@
 
 Use **Settings → Connections and imports**. Public YouTube recordings, playlists and Music album URLs work without connecting an account. See [link handling](IMPORTS.md). Importing library information does not grant playback rights. The player never passes Google or Spotify tokens to its audio resolver.
 
+See the [draft privacy disclosure](PRIVACY-REVIEW.md) for the owner verification process. A transfer completed in another service does not connect Sondle to either account.
+
 ## Spotify
 
-Paste an HTTPS open.spotify.com link or a spotify URI for a track, album or playlist. Localized links and embed URLs are recognized. The resolver follows up to three HTTPS redirects from spotify.link, spotify.app.link or spoti.fi. If a link depends on an app deep link or JavaScript, copy the full link. For track and album URLs Sondle first checks for an exact public MusicBrainz relationship. For unresolved links and playlist URLs it requests a public [oEmbed](https://developer.spotify.com/personal/documentation/embeds/tutorials/using-the-oembed-api) title on a worker. Private items can lack a public title. The preview offers the canonical Spotify link and cannot infer an artist or enumerate recordings from a title.
+Paste an HTTPS open.spotify.com link or a spotify URI for a track, album or playlist. Localized links and embed URLs are recognized. The resolver follows up to three HTTPS redirects from spotify.link, spotify.app.link or spoti.fi. If a link depends on an app deep link or JavaScript, copy the full link. For track and album URLs Sondle first checks for an exact public MusicBrainz relationship. For unresolved links and playlist URLs it requests a public [oEmbed](https://developer.spotify.com/personal/documentation/embeds/tutorials/using-the-oembed-api) title on a worker. Private items can lack a public title. The title alone cannot establish a track list. For shared playlists, the browser transfer workflow is available even without a configured Spotify client.
 
 **Continue** requires an eligible registered application. The desktop app uses PKCE with exactly `http://127.0.0.1:8000/callback`. If port 8000 is occupied, close the conflicting listener and retry. The administrator must register that address and provide only the public client ID as the GitHub Actions variable `SONDLE_SPOTIFY_CLIENT_ID` before building. Existing local client registrations take precedence. No end user should supply a client secret. The current public builds lack an approved Spotify client.
 

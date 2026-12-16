@@ -18,6 +18,18 @@ node ci/test-sign.mjs
 python -m unittest discover -s ci -p test_promote_preview.py
 ~~~
 
+## Build tiers
+
+* Development builds run on relevant dev/** pushes or by manual dispatch of desktop-development.yml. Superseded development pushes are cancelled. The reusable desktop workflow checks formatting, builds the locked live player without the preview target, runs the local song, playback and queue smoke plus focused ranking and import tests, then uploads veloce.exe. These are development artifacts. No installer or update is published.
+* Candidate pushes on release/** also build the preview target for UI checks. The smoke-tested executable is uploaded immediately. Look for its SHA-256 in the job summary. Rust tests, Clippy, native screenshots, drag and keyboard probes still gate the candidate. The installer and transport jobs consume that same executable, verify its hash independently and run in parallel. The root engine job runs separately. When the entire workflow passes, Sondle-Windows contains the installer, portable ZIP, checksums, native snapshots and process-tree budget data. Confirm the ZIP's internal player matches the early artifact. Failed workflows cannot be promoted.
+* Extended checks include manual provider diagnostics, authorized live playback, long recovery and soak measurements, and wider corpora. Run them where relevant. Publishing still requires the separate signed promotion process below. Release and promotion work is never cancelled by a development push.
+
+The Rust cache uses the checked-in lockfile and shared Studio cache key. A missing lockfile stops the build. Cargo timing HTML accompanies the artifacts. Production optimization and static CRT settings are unchanged. For focused local feedback, keep the same toolchain and target directory, use incremental dev builds and run only the affected module tests, as shown below.
+
+~~~powershell
+cargo test --manifest-path prototypes/studio-slint/Cargo.toml --locked --features live,catalog --bin veloce -- ranking:: imports::migration:: imports::files::
+~~~
+
 ## Repeatable playback measurements
 
 Use the same machine, display scale, output and fixture for both players. Record the executable SHA-256. All paths below are relative to the repository root. Use new output filenames for each run.

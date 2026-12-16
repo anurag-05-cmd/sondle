@@ -15,7 +15,7 @@ Close both players. Run Setup from your Windows account or extract the ZIP into 
 
 Use Search, local audio, or **Settings → Connections and imports**. Paste a YouTube or YouTube Music playlist, recording or Music album link. Review the count and recordings, save a playlist, then play from its detail page. Public links need no account. Search results do not guarantee playback. Sondle uses unofficial InnerTube access and respects access denials. Use recordings you have permission to play.
 
-Paste a Spotify playlist link to load its name, then paste the selected songs together. You can also use **Paste songs** for one `Artist - Title` per line. Public MusicBrainz relationships identify some track and album links. Check the count and review missing tracks before saving. Spotify's public preview does not supply the whole list. Direct playlist retrieval requires an eligible connected account and a playlist you own. See [import coverage and provider limits](docs/IMPORTS.md) and [optional accounts](docs/ACCOUNTS.md).
+Paste a Spotify playlist link to load its name. Choose **Transfer to YouTube Music**, complete the transfer in your browser and paste the resulting unlisted or public playlist link. You can merge multiple links in order. The transfer service has separate account and plan requirements. You can also use **Paste songs** for one `Artist - Title` per line. Public MusicBrainz relationships identify some track and album links. Check the count and review missing tracks before saving. Spotify's public preview does not supply the whole list. Direct playlist retrieval requires an eligible connected account and a playlist you own. See [import coverage and provider limits](docs/IMPORTS.md) and [optional accounts](docs/ACCOUNTS.md).
 
 Home uses local history, likes, playlists, skips and completions. Sondle also supports timed lyrics, per-track offsets, a ten-band equaliser, private folder backups and optional Discord Rich Presence. Downloads are limited to eligible open recordings. See [storage and privacy](docs/SYNC.md).
 
@@ -29,7 +29,7 @@ cargo build --target x86_64-pc-windows-msvc --release --locked --manifest-path p
 .\prototypes\studio-slint\target\x86_64-pc-windows-msvc\release\veloce.exe
 ~~~
 
-The production player shares the engine in `src`. The root Cargo package also contains a legacy GUI test target. [Windows verification](docs/WINDOWS.md) covers profiling, packaging and CI. Read the [0.1.1 changelog](docs/releases/v0.1.1.md), [measured Windows results](docs/VALIDATION-0.1.1.md), [upgrade guide](docs/UPGRADES.md), [architecture history](docs/INNERTUBE-PERFORMANCE.md) and [license](LICENSE).
+The production player shares the engine in `src`. The root Cargo package also contains a legacy GUI test target. [Windows verification](docs/WINDOWS.md) covers profiling, packaging and CI. See the [0.1.2 candidate changes](docs/releases/v0.1.2.md). Read the [0.1.1 changelog](docs/releases/v0.1.1.md), [measured Windows results](docs/VALIDATION-0.1.1.md), [upgrade guide](docs/UPGRADES.md), [architecture history](docs/INNERTUBE-PERFORMANCE.md) and [license](LICENSE).
 
 ## Preview 8 screenshots
 
