@@ -14,6 +14,30 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "ci"))
 from check_budget import validate
 from profile_desktop import measure
 from desktop_release import digest
+import windows_memory as wm
+
+
+class ExtendedCounters(wm.MemoryCounters):
+    _fields_ = [("private_resident", ct.c_size_t), ("shared_commit", ct.c_ulonglong)]
+
+
+def private_resident(pid):
+    """One private working-set sample and the process peak since launch."""
+    handle = wm._open(wm.PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        raise ct.WinError(ct.get_last_error())
+    try:
+        counters = ExtendedCounters()
+        counters.size = ct.sizeof(counters)
+        if not wm._read(handle, ct.byref(counters), counters.size):
+            raise ct.WinError(ct.get_last_error())
+        return {
+            "end_private_resident": counters.private_resident or None,
+            "process_peak_ws": counters.peak_ws,
+        }
+    finally:
+        wm._close(handle)
+
 
 user = ct.windll.user32
 callback = ct.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
@@ -72,6 +96,7 @@ def sample(exe):
                 time.sleep(.8)
                 play(proc.pid)
                 measurements = measure(proc, 3, 19)
+                measurements.update(private_resident(proc.pid))
                 state = json.loads(report.read_text("utf-8"))
                 if not state["playing"] or not 19000 <= state["position"] <= 27000:
                     raise RuntimeError("Mixer did not progress through the sample")

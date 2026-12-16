@@ -14,7 +14,7 @@ The candidate uses native Rust, Slint and InnerTube. Release 0.1.1 remains the p
 | Daily mix tracks from unheard families | 0 | 5 |
 | Largest pairwise family overlap as a share of the shorter mix | 100% | 31% |
 | Generated mixes retained | 5 | 3 |
-| Mean time per six-lens ranking pass, 200 iterations | 177 µs | 464 µs |
+| Mean time per six-lens ranking pass, 200 iterations | 177 microseconds | 464 microseconds |
 
 The previous unheard mix returned 20 items across 10 artists, all siblings of familiar recordings. The new unheard mix returned 15 items across 15 artists, all from unfamiliar families. Neither ranker surfaced the hidden family on this profile. The candidate excludes hidden families from mix ranking, uses one slot per artist in Side streets, up to two in Daylight and up to four in rotation and radio. It omits lists with fewer than two results or more than half of the smaller list shared with a prior mix. This trades some coverage and processing time for lower overlap. Timings include selection, ranking and overlap checks on prepared metadata. They exclude provider requests, UI rendering and family string creation. A synthetic profile cannot establish user satisfaction, provider relevance or latency on other devices.
 
@@ -34,3 +34,63 @@ The provider check uses playlist metadata only. No third-party accounts were con
 The player retains the existing queue identity and repeat semantics. Repeated positions in a playlist are separate from a deduplicated upcoming queue. Removal of a repeated recording deletes one matching occurrence. Undo retains at most one cleared queue of 256 songs in memory. Saving a queue requires catalogue songs because signed URLs and private local paths must stay out of library exports.
 
 Extended playback soaks, broad provider sampling and a stable channel rollout are outside this candidate check.
+
+## Desktop tests
+
+The [candidate workflow](https://github.com/anurag-05-cmd/sondle/actions/runs/49791683033) built [source d1123f8](https://github.com/anurag-05-cmd/sondle/tree/d1123f86926b96d45d87eba9190d00dfd37fcb621577c33d64a07dfdea6b3196). The SHA-256 of the Windows player is `5314b6566095306ba7309e4579bbdc0a7e6af26fac9489fe9e46393795385277`.
+
+On Windows, a clean test profile loaded an existing library with a like, a playlist containing the same ID twice, and listening statistics. At 120% application zoom the Spotify link populated the transfer title. Closing and restarting the player restored the draft. Manual visual checks of the running app confirmed both the right-click song and local playlist menus and the transfer panel. The earlier build had overlapping controls at this zoom and was superseded.
+
+A separate destination test used [T-Series Acoustics](https://music.youtube.com/playlist?list=PL9bw4S5ePsEEwX0ITkfoA6WGbuozRqJef) and [Bollywood acoustic songs](https://music.youtube.com/playlist?list=PL96k-NZRVlzsZgntz2jiAuDxsDYZbUHhB). Public catalogue reads returned 24 and 50 entries respectively. The merge UI showed artwork and 74 tracks. Reading the saved UTF-8 test profile confirmed all 74 IDs in the expected order, pre-existing data intact and the transfer draft removed. These two lists were independent test inputs. No songs were inferred from the Spotify title. Duplicate and partial inputs were tested separately with deterministic fixtures.
+
+## Local memory
+
+Decimal MB. The visible probe uses a silent WAV, a 1,000 by 700 window, three seconds of warm-up and 19 seconds of samples. The mixer clock reached 21.47 seconds on both candidate runs. Private resident memory is the final sample for visible playback and an average of 100 samples for idle. CPU is normalized across logical processors. Other checks overlapped these short measurements.
+
+| Workload | Native working set mean / peak | Process tree working set mean / peak | Private commit mean / peak | Private resident | CPU |
+|---|---:|---:|---:|---:|---:|
+| 0.1.1 visible repeat | 28.42 / 28.47 | 28.42 / 28.47 | 8.47 / 8.52 | 6.96 | 0.083% |
+| 0.1.2 visible first probe | 85.92 / 85.93 | 85.92 / 85.93 | 8.45 / 8.46 | 6.91 | 0.103% |
+| 0.1.2 visible repeat | 29.99 / 30.00 | 29.99 / 30.00 | 8.45 / 8.45 | 6.87 | 0.098% |
+
+Native and tree private commit were equal in each visible run. In a separate normal idle probe the native working set averaged 41.54 → 42.69 MB, private commit 12.04 → 12.15 MB and private resident memory 10.01 → 10.01 MB. Peak process working set at idle was 41.93 → 43.07 MB. The large initial visible reading remains unresolved. Private memory stayed similar between candidate probes. No manual trimming was used. A strict 30 MB maximum was not met.
+
+The [visible workload probe](tools/measure_window.py) reports the end private resident sample and process peak. Native AAC and catalogue fixture checks passed. The [125-second live reference](https://www.youtube.com/watch?v=NPdgPZ0u3zQ) finished with 11,028,480 samples and the same PCM fingerprint 83d9ff6c9ad5a4a6 as 0.1.1. It used 9 requests, zero retries and 2,025,786 media bytes. Headless native and tree working set averaged 23.36 MB and peaked at 23.56 MB, compared with 18.07 / 18.51 MB in the earlier [0.1.1 run](VALIDATION-0.1.1.md). Candidate private commit was 5.12 / 5.32 MB. CPU was 0.029%. This check covers one connection, recording and time. Other recordings and network environments can still receive access denials.
+
+## Verified Windows packages
+
+All four jobs passed for source d1123f8. The Windows run passed 103 desktop and 78 engine tests, formatting and strict Clippy. Two opt-in tests were ignored. The checks included the range reader and simulated access denials, seek and rapid switching, queue changes, import fixtures, native UI input, installation, both legacy upgrade paths and uninstallation on disposable Windows runners. These are separate from the live audio check above.
+
+The [installer and portable bundle](https://github.com/anurag-05-cmd/sondle/actions/runs/49791683033/artifacts/16997785696) and [standalone player](https://github.com/anurag-05-cmd/sondle/actions/runs/49791683033/artifacts/16996406421) require GitHub sign-in and have limited retention. Both downloaded artifacts matched GitHub's reported digests. The portable ZIP passed its internal file checks and its player matched the standalone binary byte for byte. The installer has no Authenticode signature.
+
+| File | SHA-256 |
+|---|---|
+| Sondle-Setup-x64.exe | 7b51c3a63dba7ab912d935a24e981c7d6e9fa287d655795232a29e62f999b92d |
+| Sondle-Portable-x64.zip | cc6d0ee93b76fb857592b065d5f4796c802a5dd0dfb735f6ca7933dbe252adff |
+| Sondle.exe (uploaded as veloce.exe) | 5314b6566095306ba7309e4579bbdc0a7e6af26fac9489fe9e46393795385277 |
+| Sondle-Windows artifact archive | f28850dbcadccfe5e4a1189cafeec79e8f317b57e011fdcfd331f158d207d0cd |
+
+The Windows runner recorded five short process-tree probes for this exact binary with zero partial samples. These figures are decimal MB and depend on the host and workload.
+
+| Fixture | Peak working set | Peak private commit |
+|---|---:|---:|
+| Idle | 46.65 | 12.68 |
+| Library | 71.59 | 19.14 |
+| Smoke | 20.20 | 4.20 |
+| Combined | 16.09 | 4.68 |
+| Import during playback, 2,500 entries | 30.42 | 9.38 |
+
+## CI timing
+
+GitHub Actions elapsed times in seconds. The interval before the desktop job includes runner scheduling and concurrency waits. The first upload makes a test player available before final qualification.
+
+| Interval | [0.1.1](https://github.com/anurag-05-cmd/sondle/actions/runs/49769950032) | [0.1.2](https://github.com/anurag-05-cmd/sondle/actions/runs/49791683033) |
+|---|---:|---:|
+| Run start to desktop job start | 3 | 88 |
+| Desktop job start to EXE upload | 284 | 266 |
+| Run start to EXE upload | 287 | 354 |
+| Packaging job | 191 | 128 |
+| Desktop job start to workflow finish | 584 | 546 |
+| Run start to workflow finish | 587 | 634 |
+
+The [build tiers](WINDOWS.md) reuse the tested executable and run transport checks alongside packaging. Packaging missed the two-minute goal by eight seconds. The longer queue outweighed the 38 seconds saved after the desktop job started. This comparison covers one run each. Cache state, compile time, runner speed and queues vary. The development-only tier has no separate timing here.
