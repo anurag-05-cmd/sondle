@@ -2,11 +2,9 @@
 from pathlib import Path
 from PIL import Image
 
-RAIL = (22,22,24)
-BG = (16,16,17)
-DOCK = RAIL
-ACCENT = (255,112,31)
-SELECTION = (57,35,25)
+BG = (18,19,21)
+DECK = (34,36,41)
+ACCENT = (255,121,63)
 RED = (255,98,123)
 TEXT = (247,247,248)
 
@@ -38,62 +36,54 @@ def verify(name,width,height):
         orange(im,(310,10,960,300),400,"theme preview and done")
         has(im,(326,38,620,84),TEXT,20,"appearance title")
         return
-    if name=="light":
-        check(im,4,72,(255,255,255),"daylight rail")
-        check(im,220,90,(248,248,250),"daylight canvas")
-        has(im,(230,80,480,130),(23,23,25),25,"dark ink on light")
-        orange(im,(width//2-25,height-64,width//2+25,height-10),350,"daylight transport")
-        return
-    if name=="midnight":
-        check(im,68,82,(12,19,33),"collapsed rail and navy canvas")
-        has(im,(10,90,50,320),(99,172,255),8,"blue active navigation")
-        has(im,(148,194,500,250),TEXT,6,"list row title")
-        return
-    rail=62 if width<880 else 186 if width<=900 else 210
-    side=278 if width>=1120 else 0
-    main=width-rail-side
-    content=min(1220,main-2*(14 if width<880 else 18 if width<=900 else 24))
+    light=name=="light"
+    midnight=name=="midnight"
+    canvas=(248,248,250) if light else (12,19,33) if midnight else BG
+    ink=(23,23,25) if light else TEXT
+    accent=(99,172,255) if midnight else ACCENT
+    rail=62 if width<880 or midnight else 190
+    deck=width>=1060 and name!="focus"
+    main=width-rail-(406 if deck else 0)
+    content=min(1220,main-2*(14 if rail==62 else 26))
     start=rail+(main-content)//2
-    # Detail and listening pages have a full-width artwork wash. In the
-    # preview the source is #ff782f, fading to the neutral workspace.
-    header = {"detail":(51,30,20),"liked":(51,30,20),"focus":(61,36,23)}.get(name,BG)
-    if name in ("detail","liked","focus"):
-        check(im,rail+4,height-130,BG,f"{name} wash ends before dock")
-    for x,y,c,label in [(width-90,5,RAIL,"header"),(4,72,RAIL,"rail"),(4,height-103,RAIL,"rail bottom"),(rail+4,72,header,"main gutter"),(width-8,height-8,DOCK,"dock")]:
-        check(im,x,y,c,f"{name} {label}")
-    if side:
-        check(im,width-5,72,RAIL,"sidecar starts below header")
-        check(im,width-5,height-103,RAIL,"sidecar reaches dock")
-        has(im,(width-265,92,width-60,126),TEXT,10,"on deck heading")
+    for x,y,label in [(width-90,5,"header"),(4,72,"rail"),(4,height-124,"rail bottom"),(rail+4,72,"gutter"),(width-8,height-8,"inset")]:
+        check(im,x,y,canvas,f"{name} {label}")
+    if deck:
+        if not midnight:
+            check(im,width-22,72,(238,238,242) if light else DECK,"listening surface")
+        has(im,(width-398,27,width-90,69),ink,8,"module tabs")
+        has(im,(width-236,height-134,width-186,height-84),accent,350,"player transport")
+        has(im,(width-376,height-224,width-54,height-180),ink,10,"playing title")
+    else:
+        orange(im,(width//2-25,height-93,width//2+25,height-43),350,"compact transport")
     orange(im,(17,14,47,44),100,"brand icon")
-    if rail>62: has(im,(57,0,179,36),TEXT,12,"brand wordmark")
-    orange(im,(width//2-25,height-64,width//2+25,height-10),350,"centered playback button")
-    active={"home":90,"search":130,"albums":278,"playlists":318,"narrow":90,"empty-home":90,"empty-playlists":318,"detail":318,"focus":170,"wide":90,"liked":238}.get(name)
+    if rail>62: has(im,(57,0,179,42),ink,12,"brand wordmark")
+    active={"home":78,"search":120,"albums":220,"playlists":262,"narrow":78,"empty-home":78,"empty-playlists":262,"detail":262,"wide":78,"liked":178,"midnight":220}.get(name)
     if active is not None:
-        has(im,(10,active,rail-10,active+37),SELECTION,100,f"{name} active rail")
-    if name in ("search","albums","playlists","empty-playlists"):
-        has(im,(start,80,start+min(450,content),126),TEXT,20,f"{name} page title")
-    if name in ("home","narrow","empty-home","wide"):
-        has(im,(start,80,start+min(550,content),127),TEXT,20,"home title")
+        has(im,(10,active,rail-10,active+37),accent,14,f"{name} active navigation")
+    if name in ("search","albums","playlists","empty-playlists","midnight"):
+        has(im,(start,80,start+min(450,content),126),ink,20,"page title")
+    if name in ("home","narrow","empty-home","wide","light"):
+        has(im,(start,80,start+min(550,content),127),ink,20,"home title")
         if name=="empty-home":
-            has(im,(start+10,154,start+400,200),TEXT,10,"first play title")
+            has(im,(start+10,154,start+400,200),ink,10,"first play title")
             orange(im,(start+10,220,start+185,275),250,"first play action")
         else:
-            has(im,(start,137,start+300,171),TEXT,12,"rotation title")
-            # Covers occupy two separate positions. A blank shelf must fail.
+            has(im,(start,137,start+300,171),ink,12,"rotation title")
             for x in (start+16,start+210):
-                assert not close(im.getpixel((x,233)),BG), "missing artwork"
-            has(im,(start,404,start+330,525),TEXT,12,"playlist shelf")
-        if width>1600:
-            check(im,rail+8,170,BG,"capped central content")
+                assert not close(im.getpixel((x,233)),canvas), "missing artwork"
+            has(im,(start,400,start+330,525),ink,12,"playlist shelf")
     if name=="liked":
-        has(im,(0,height-64,width//2-100,height-5),RED,40,"filled heart on dock")
+        has(im,(width-120,height-247,width-32,height-177),RED,40,"liked recording")
     if name=="empty-playlists":
         orange(im,(start,162,start+146,202),100,"new playlist button")
-        check(im,start+40,228,BG,"gap below creation action")
-        has(im,(start+60,246,start+350,307),TEXT,10,"empty playlist card")
+        check(im,start+40,228,canvas,"gap below creation action")
+        has(im,(start+60,246,start+350,307),ink,10,"empty playlist")
     if name=="detail":
-        has(im,(start+145,114,start+int(content),174),TEXT,10,"liner title")
+        has(im,(start+135,80,start+content,128),ink,10,"playlist title")
+        orange(im,(start+135,160,start+230,200),350,"collection play")
+        check(im,start+400,285,BG,"playing row remains neutral")
+        has(im,(start,264,start+5,320),accent,15,"playing marker")
     print(f"sidecar_render={name}:PASS")
 
 for spec in (("home",1240,780),("search",1240,780),("albums",1240,780),("playlists",1240,780),("narrow",820,600),("empty-home",1240,780),("empty-playlists",1240,780),("detail",1240,780),("focus",1240,780),("wide",1920,900),("liked",1240,780),("light",1360,820),("appearance",1240,780),("mini",432,130),("midnight",1240,780)):

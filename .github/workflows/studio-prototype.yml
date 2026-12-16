@@ -125,6 +125,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pip install pillow
           python -c "from PIL import Image; im=Image.open('snapshots/zoom.ppm'); assert im.size==(1600,900); im.save('snapshots/zoom.png')"
+          python review_windows.py
           python -W error::DeprecationWarning verify_snapshots.py
       - name: Verify visible Windows minimize and restore
         if: inputs.fast != true

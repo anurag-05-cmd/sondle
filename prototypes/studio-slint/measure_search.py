@@ -35,7 +35,7 @@ def probe(exe,live):
                 x,y=origin.x,origin.y
                 im=ImageGrab.grab((x+310,y+208,x+630,y+286)).convert("RGB")
                 panel=im.crop((0,0,320,16)).getcolors(6000) or []
-                return any(n>2500 and rgb in ((28,30,36),(29,29,32)) for n,rgb in panel) and im.crop((0,21,300,73)).convert("L").getextrema()[1]>180
+                return any(n>2500 and rgb in ((28,30,36),(29,29,32),(34,36,41)) for n,rgb in panel) and im.crop((0,21,300,73)).convert("L").getextrema()[1]>180
             for label,term in [("cold","ADELE"),("warm","ABBA"),("repeat","ADELE")]:
                 assert user.GetForegroundWindow()==hwnd
                 key(75,True)

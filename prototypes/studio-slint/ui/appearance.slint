@@ -126,8 +126,8 @@ export component Appearance inherits Rectangle {
             Caption { x: 0px; y: 535px * Theme.ui-scale; height: 37px * Theme.ui-scale; text: "Scale"; }
             Options { x: parent.width * 0.22; y: 535px * Theme.ui-scale; width: parent.width * 0.78; choices: ["90%","100%","110%","120%","130%","140%","150%"]; selected: (Theme.ui-zoom - 90)/10;
                 choose(i) => { Theme.ui-zoom = 90 + i*10; root.save(); } }
-            Switch { x: 0px; y: 591px * Theme.ui-scale; width: parent.width; title: "Gradient accents"; checked: Theme.gradients; toggle => { Theme.gradients = !Theme.gradients; root.save(); } }
-            Switch { x: 0px; y: 635px * Theme.ui-scale; width: parent.width; title: "Use artwork colours"; checked: Theme.dynamic-art; toggle => { Theme.dynamic-art = !Theme.dynamic-art; root.save(); } }
+            Switch { x: 0px; y: 591px * Theme.ui-scale; width: parent.width; title: "Gradient progress"; checked: Theme.gradients; toggle => { Theme.gradients = !Theme.gradients; root.save(); } }
+            Switch { x: 0px; y: 635px * Theme.ui-scale; width: parent.width; title: "Match progress to artwork"; checked: Theme.dynamic-art; toggle => { Theme.dynamic-art = !Theme.dynamic-art; root.save(); } }
             Switch { x: 0px; y: 679px * Theme.ui-scale; width: parent.width; title: Theme.system-motion ? "Animations" : "Animations  ·  Disabled by Windows"; checked: Theme.motion && Theme.system-motion;
                 toggle => { if Theme.system-motion { Theme.motion = !Theme.motion; root.save(); } } }
             Switch { x: 0px; y: 723px * Theme.ui-scale; width: parent.width; title: "Compact sidebar"; checked: Theme.collapsed; toggle => { Theme.collapsed = !Theme.collapsed; root.save(); } }

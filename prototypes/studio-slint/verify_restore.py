@@ -98,11 +98,11 @@ with open("snapshots/drag-actions.log","w",encoding="utf-8") as output:
         assert before.size==(820,600),f"drag probe unexpected size: {before.size}"
         origin=W.POINT()
         assert user.ClientToScreen(hwnd,C.byref(origin))
-        # At 820px: rail 186 + padding 18 + handle x4 + center 13.
+        # At 820px: rail 62 + padding 14 + handle centre 17.
         # Row top: 58 header +22 padding +238 queue content =318.
-        x=origin.x+217
-        top=origin.y+349
-        bottom=top+130
+        x=origin.x+93
+        top=origin.y+345
+        bottom=top+116
         def drag(y1,y2):
             user.SetCursorPos(x,y1)
             time.sleep(.08)

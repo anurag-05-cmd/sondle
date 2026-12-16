@@ -156,7 +156,7 @@ fn thumbnail(source: DynamicImage, edge: u32) -> Option<RgbaImage> {
     ))
 }
 
-fn decode(data: Vec<u8>, edge: u32) -> Option<Vec<u8>> {
+pub(super) fn decode(data: Vec<u8>, edge: u32) -> Option<Vec<u8>> {
     if data.len() > MAX_RESPONSE || !(1..=MAX_EDGE).contains(&edge) {
         return None;
     }

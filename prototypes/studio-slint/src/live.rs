@@ -4071,6 +4071,10 @@ pub fn run(entries: Vec<Entry>) -> crate::Result<()> {
     Ok(())
 }
 
+mod review {
+    include!("review.rs");
+}
+
 /// Render the production component and its real embedded catalogue without
 /// loading personal music, saved searches or paths into shareable screenshots.
 pub fn snapshots(folder: OsString) -> crate::Result<()> {
@@ -4079,8 +4083,16 @@ pub fn snapshots(folder: OsString) -> crate::Result<()> {
     let folder = PathBuf::from(folder);
     std::fs::create_dir(&folder)?;
     let (ui, state) = setup(Vec::new(), true)?;
-    ui.set_ui_zoom(120);
-    ui.window().set_size(slint::LogicalSize::new(1488.0, 840.0));
+    let size = match std::env::var("SONDLE_CAPTURE_SIZE").as_deref() {
+        Ok("1280") => Some((1280, 720)),
+        Ok("1366") => Some((1366, 768)),
+        Ok("1920") => Some((1920, 1080)),
+        _ => None,
+    };
+    let (width, height) = size.unwrap_or((1488, 840));
+    ui.set_ui_zoom(if size.is_some() { 100 } else { 120 });
+    ui.window()
+        .set_size(slint::LogicalSize::new(width as f32, height as f32));
     ui.show()?;
     ui.invoke_focus_player();
     let weak = ui.as_weak();
@@ -4120,6 +4132,10 @@ pub fn snapshots(folder: OsString) -> crate::Result<()> {
                 Ok(())
             };
             window.set_motion(false);
+            if size.is_some() {
+                review::capture(&window, &save)?;
+                window.invoke_navigate(0);
+            }
             save("Home.png")?;
             sample("home")?;
             window.set_theme_mode(1);

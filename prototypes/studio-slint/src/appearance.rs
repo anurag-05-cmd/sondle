@@ -16,6 +16,8 @@ pub(super) struct Appearance {
     motion: bool,
     collapsed: bool,
     list_view: bool,
+    deck_width: i32,
+    deck_pinned: bool,
 }
 
 impl Default for Appearance {
@@ -33,6 +35,8 @@ impl Default for Appearance {
             motion: true,
             collapsed: false,
             list_view: false,
+            deck_width: 390,
+            deck_pinned: true,
         }
     }
 }
@@ -52,6 +56,8 @@ impl Appearance {
             motion: ui.get_motion(),
             collapsed: ui.get_collapsed(),
             list_view: ui.get_list_view(),
+            deck_width: ui.get_deck_width(),
+            deck_pinned: ui.get_deck_pinned(),
         }
     }
     pub(super) fn apply(&self, ui: &Studio) {
@@ -67,6 +73,8 @@ impl Appearance {
         ui.set_motion(self.motion);
         ui.set_collapsed(self.collapsed);
         ui.set_list_view(self.list_view);
+        ui.set_deck_width(self.deck_width.clamp(320, 480));
+        ui.set_deck_pinned(self.deck_pinned);
     }
 }
 
