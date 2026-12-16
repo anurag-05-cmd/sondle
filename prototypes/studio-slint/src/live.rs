@@ -2700,6 +2700,9 @@ impl State {
             .map(|(i, g)| self.group_row(i as i32, g))
             .collect();
         sync_rows(ui.get_shelf(), shelf_rows, |v| ui.set_shelf(v));
+        sync_rows(ui.get_drawer_songs(), self.rows(drawer, 48), |v| {
+            ui.set_drawer_songs(v)
+        });
         let detail = self.detail.as_ref();
         let detail_art = if let Some(g) = detail.filter(|_| page == 7) {
             let cover = if self.fixture {
@@ -2740,9 +2743,6 @@ impl State {
             ui.set_artwork_tone(slint::Color::default());
         }
         ui.set_detail_art(detail_art);
-        sync_rows(ui.get_drawer_songs(), self.rows(drawer, 48), |v| {
-            ui.set_drawer_songs(v)
-        });
         ui.set_detail_description(
             detail
                 .as_ref()
