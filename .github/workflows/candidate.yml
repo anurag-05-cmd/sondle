@@ -21,7 +21,6 @@
       "uses": "./.github/workflows/studio-prototype.yml"
     },
     "package": {
-      "permissions": {"contents": "read", "actions": "read"},
       "needs": "studio",
       "runs-on": "windows-2025",
       "steps": [

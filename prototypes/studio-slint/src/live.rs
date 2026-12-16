@@ -4255,6 +4255,7 @@ pub fn keyboard_probe(audio: OsString, report: OsString) -> crate::Result<()> {
                 "shuffle":s.list.shuffle,"repeat":repeat_mode(s.list.repeat),
                 "liked":w.get_liked(),"query":w.get_query().as_str(),
                 "mini":w.get_mini(),"settings":w.get_settings_open(),
+                "drawer":w.get_drawer(),"lyrics":w.get_show_lyrics(),"audio_tab":w.get_audio_tab(),
                 "width":w.window().size().width,"height":w.window().size().height,
                 "search_focused":w.get_search_focused(),"suggestions":w.get_suggestions_open(),
                 "playlist_form":w.get_playlist_form(),"playlist_name":w.get_playlist_name().as_str(),
@@ -4749,6 +4750,8 @@ pub fn smoke(path: OsString) -> crate::Result<()> {
         s.library_path = Some(temp.clone());
         s.ui_zoom = 120;
         ui.set_preset(3);
+        ui.set_deck_width(354);
+        ui.set_deck_pinned(false);
         ui.set_gradients(false);
         s.appearance = appearance::Appearance::read(&ui);
         s.save_library()?;
@@ -4778,6 +4781,11 @@ pub fn smoke(path: OsString) -> crate::Result<()> {
     assert_eq!(loaded.recent_searches[0], "fixture");
     assert_eq!(loaded.ui_zoom, 120);
     assert_eq!(loaded.appearance, appearance::Appearance::read(&ui));
+    ui.set_deck_width(480);
+    ui.set_deck_pinned(true);
+    loaded.appearance.apply(&ui);
+    assert_eq!(ui.get_deck_width(), 354);
+    assert!(!ui.get_deck_pinned());
     appearance::Appearance::default().apply(&ui);
     assert!(
         loaded
