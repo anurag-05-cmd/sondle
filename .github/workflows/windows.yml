@@ -66,7 +66,12 @@ jobs:
           if ($subject -notmatch '^Validate Windows candidate run ([0-9]+)$') { throw 'Missing run ID' }
           $id = $Matches[1]
           $source = git rev-parse HEAD^
-          git diff --exit-code $source HEAD -- . ':(exclude).github/workflows/windows.yml' ':(exclude)docs/**'
+          $probe = '.github/workflows/live-youtube-check.yml'
+          $previous = git show "${source}:$probe"
+          if ($LASTEXITCODE) { throw 'Cannot read candidate live check' }
+          $live = git show "HEAD:$probe"
+          if ($LASTEXITCODE -or (($previous -replace 'runs-on: ubuntu-latest','runs-on: windows-2025') -join "`n") -cne ($live -join "`n")) { throw 'Unexpected change to live check' }
+          git diff --exit-code $source HEAD -- . ':(exclude).github/workflows/windows.yml' ':(exclude).github/workflows/live-youtube-check.yml' ':(exclude)docs/**'
           if ($LASTEXITCODE) { throw 'Product changed after verification' }
           $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$id" | ConvertFrom-Json
           $version = python -c "import tomllib;print(tomllib.load(open('prototypes/studio-slint/Cargo.toml','rb'))['package']['version'])"
@@ -99,6 +104,12 @@ jobs:
             if ($radio.songs.Count -gt 24 -or $radio.songs.id -contains 'dQw4w9WgXcQ') { throw 'Invalid radio results' }
             Write-Host "Radio returned $($radio.songs.Count) tracks and $(@($radio.songs.artist | Sort-Object -Unique).Count) artists"
           }
+
+      - name: Compare repeated compressed multiblock seeks
+        run: |
+          curl.exe -q --proto '=https' -fsSL --retry 3 -o baseline.exe https://github.com/anurag-05-cmd/sondle/releases/download/v0.1.2/veloce.exe
+          if ($LASTEXITCODE -or (Get-FileHash baseline.exe).Hash -ne '5314b6566095306ba7309e4579bbdc0a7e6af26fac9489fe9e46393795385277') { throw 'Baseline hash mismatch' }
+          python docs/tools/seek_ranges.py baseline.exe veloce.exe
 
   studio:
     if: github.event_name != 'push' || github.ref != 'refs/heads/main' || !startsWith(github.event.head_commit.message, 'Validate Windows candidate run ')
