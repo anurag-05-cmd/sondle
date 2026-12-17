@@ -33,7 +33,7 @@ def sample(exe, directory, mode, seconds):
         if mode == "import":
             command.append("import")
     if mode == "library":
-        folder = root / "Sondle"
+        folder = root / "SondleAudioV2"
         folder.mkdir()
         likes = [{"id": f"{i:011d}", "title": f"Recording {i}", "artist": f"Artist {i%64}",
                   "duration_ms": 210000} for i in range(1000)]

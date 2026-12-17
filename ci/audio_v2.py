@@ -1,15 +1,12 @@
 """Compare the release EXEs on one delayed range origin and report actual consumer time."""
 from pathlib import Path
 import argparse
-import ctypes as ct
 import hashlib
 import http.server
 import json
 import math
-import os
 import random
 import subprocess
-import tempfile
 import threading
 import time
 from bench_ranges import Handler
@@ -18,23 +15,6 @@ import v2_fixtures as fixtures
 import windows_memory as wm
 
 BASE = "2ad2f0ac7d03e10333982ae352bb6637676120c7b7ebad88d8b8e37b090ab92b"
-
-
-class Ex2(ct.Structure):
-    _fields_ = wm.MemoryCounters._fields_ + [
-        ("private_ws", ct.c_size_t), ("shared_commit", ct.c_size_t)]
-
-
-def private_ws(pid):
-    h = wm._open(wm.PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
-    if not h:
-        return None
-    try:
-        m = Ex2(ct.sizeof(Ex2))
-        if wm._read(h, ct.cast(ct.byref(m), ct.POINTER(wm.MemoryCounters)), m.size):
-            return m.private_ws or None
-    finally:
-        wm._close(h)
 
 
 def memory_probe(app, addr):
@@ -48,7 +28,7 @@ def memory_probe(app, addr):
                 raise RuntimeError("memory playback timeout")
             sample, partial = wm.sample(proc.pid)
             if not partial and sample[0]:
-                rows.append([*sample,private_ws(proc.pid)])
+                rows.append([*sample,wm.private_ws(proc.pid)])
             time.sleep(.05)
         assert proc.returncode == 0
     assert rows

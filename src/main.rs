@@ -66,7 +66,7 @@ fn run() -> Result<()> {
             mode == "queue-probe",
         );
     }
-    #[cfg(all(windows, feature = "lean-provider"))]
+    #[cfg(windows)]
     if command.as_deref() == Some(OsStr::new("resolver-bench")) {
         let input = args.next().ok_or("expected video ID")?;
         let id = youtube_input::video_id(input.to_str().ok_or("invalid video ID")?)?;
@@ -369,7 +369,6 @@ fn run() -> Result<()> {
         println!("InnerTube (native)");
         return Ok(());
     }
-    #[cfg(feature = "lean-provider")]
     if command.as_deref().and_then(OsStr::to_str) == Some("yt-search") {
         let query = args.next().ok_or("missing query")?;
         if args.next().is_some() {
@@ -381,7 +380,7 @@ fn run() -> Result<()> {
         }
         return Ok(());
     }
-    #[cfg(all(windows, feature = "lean-provider"))]
+    #[cfg(windows)]
     if let Some(mode @ ("yt-search-play" | "yt-search-profile")) =
         command.as_deref().and_then(OsStr::to_str)
     {

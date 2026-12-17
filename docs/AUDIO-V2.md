@@ -36,7 +36,7 @@ The engine uses 32 KiB pages with 160 global credits. Ordinary recordings use
 a slab and bitmap with partial-page intervals. Sparse storage uses at most
 128 pages and preserves the first two pages and active neighborhood. A
 speculative recording keeps only a prefix. Staging is separate (normally
-16–64 KiB startup, 64 KiB seek and up to 256 KiB sequential, Commons up to
+16â€“64 KiB startup, 64 KiB seek and up to 256 KiB sequential, Commons up to
 512 KiB). Download history is disabled. Index metadata and parser allocation,
 allocator slack, TLS, stacks and the UI are additional process costs.
 Conservative cache-control handling can disable replay. No new disk cache.

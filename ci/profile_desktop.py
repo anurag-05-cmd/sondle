@@ -46,6 +46,7 @@ class Samples:
 def measure(proc, warmup, duration):
     start = time.monotonic()
     samples = Samples()
+    private_resident = []
     first = last = None
     while proc.poll() is None:
         now = time.monotonic()
@@ -66,8 +67,12 @@ def measure(proc, warmup, duration):
             first = first or (now, cpu)
             last = now, cpu
             samples.add(values, partial)
+            resident = windows_memory.private_ws(proc.pid)
+            if resident:
+                private_resident.append(resident)
         time.sleep(.05)
     result = samples.report()
+    result["private_ws_peak"] = max(private_resident, default=None)
     if first and last and last[0] > first[0]:
         elapsed = last[0] - first[0]
         result["elapsed_s"] = round(elapsed, 3)

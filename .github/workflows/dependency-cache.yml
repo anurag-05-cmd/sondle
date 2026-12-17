@@ -1,0 +1,44 @@
+name: Seed dependency cache outside publication
+'on':
+  workflow_dispatch: {}
+  push:
+    branches:
+    - experimental/audio-engine-v2
+    - main
+    paths:
+    - Cargo.lock
+    - Cargo.toml
+    - prototypes/studio-slint/Cargo.*
+    - rust-toolchain*
+permissions:
+  contents: read
+concurrency:
+  group: cache-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+  OPUS_STATIC: '1'
+  SLINT_BACKEND: winit-software
+  SLINT_SCALE_FACTOR: '1'
+  SLINT_STYLE: fluent-dark
+jobs:
+  dependencies:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+    - uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: prototypes/studio-slint -> target
+        shared-key: studio-live-v1
+        cache-all-crates: false
+        save-if: 'true'
+        cache-on-failure: false
+    - run: cargo test --locked --release --features live,catalog --bin veloce --no-run
+      working-directory: prototypes/studio-slint
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static

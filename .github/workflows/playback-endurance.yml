@@ -1,53 +1,70 @@
-name: Optional paced playback endurance
-on:
-  push:
-    branches: [perf/windows-024]
+name: Manual playback diagnostics
+permissions:
+  contents: read
+  actions: read
+jobs:
+  historical:
+    if: inputs.mode == 'historical'
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+    - run: python -u ci/media_latency.py --historical
+  diagnostic:
+    if: inputs.mode != 'historical'
+    runs-on: windows-2025
+    timeout-minutes: 35
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+    - name: Require trusted candidate
+      env:
+        GH_TOKEN: ${{ github.token }}
+        RUN_ID: ${{ inputs.candidate }}
+      run: |-
+        if ($env:RUN_ID -notmatch '^[0-9]+$') { throw 'Invalid ID' }
+        $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:RUN_ID" | ConvertFrom-Json
+        if ($run.path -ne '.github/workflows/audio-v2.yml' -or
+            $run.head_repository.full_name -ne $env:GITHUB_REPOSITORY -or
+            $run.event -ne 'push' -or $run.head_branch -ne 'experimental/audio-engine-v2' -or
+            $run.conclusion -ne 'success') { throw 'Untrusted candidate' }
+        "COMMIT=$($run.head_sha)" >> $env:GITHUB_ENV
+    - uses: actions/download-artifact@v8.0.2
+      with:
+        name: validated-v2
+        github-token: ${{ github.token }}
+        run-id: ${{ inputs.candidate }}
+        path: candidate
+    - run: |-
+        $hash = (Get-FileHash candidate/Sondle-Audio-V2-Experimental.exe).Hash
+        if ("commit=$env:COMMIT" -notin (Get-Content candidate/provenance.txt) -or
+            "sha256=$hash" -notin (Get-Content candidate/provenance.txt)) { throw 'Provenance mismatch' }
+    - run: python ci/soak_ranges.py candidate/Sondle-Audio-V2-Experimental.exe paced.jsonl --fragments 540
+      if: inputs.mode == 'endurance'
+    - uses: actions/upload-artifact@v7.0.2
+      with:
+        name: paced-results
+        path: paced.jsonl
+        retention-days: 30
+      if: inputs.mode == 'endurance'
+    - if: inputs.mode == 'live'
+      env:
+        AUTHORIZED_ID: ${{ vars.VELOCE_AUTHORIZED_YOUTUBE_ID }}
+      run: python ci/live_v2.py candidate/Sondle-Audio-V2-Experimental.exe
+'on':
   workflow_dispatch:
     inputs:
       candidate:
         description: Successful Windows candidate run ID
         type: string
         required: true
-permissions:
-  contents: read
-  actions: read
-jobs:
-  historical:
-    if: github.event_name == 'push'
-    runs-on: windows-2025
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - run: python -u ci/media_latency.py --historical
-  pace:
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: windows-2025
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Require trusted candidate
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ inputs.candidate }}
-        run: |
-          if ($env:RUN_ID -notmatch '^[0-9]+$') { throw 'Invalid ID' }
-          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:RUN_ID" | ConvertFrom-Json
-          if ($run.path -ne '.github/workflows/candidate.yml' -or
-              $run.head_repository.full_name -ne $env:GITHUB_REPOSITORY -or
-              $run.event -ne 'push' -or $run.head_branch -notlike 'release/*' -or
-              $run.conclusion -ne 'success') { throw 'Untrusted candidate' }
-      - uses: actions/download-artifact@v8.0.2
-        with:
-          name: veloce.exe
-          github-token: ${{ github.token }}
-          run-id: ${{ inputs.candidate }}
-          path: candidate
-      - run: python ci/soak_ranges.py candidate/veloce.exe paced.jsonl --fragments 540
-      - uses: actions/upload-artifact@v7.0.2
-        with:
-          name: paced-results
-          path: paced.jsonl
+      mode:
+        type: choice
+        options:
+        - endurance
+        - historical
+        - live
+        required: true

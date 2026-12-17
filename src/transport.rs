@@ -593,8 +593,7 @@ impl ResumableReader {
 
 async fn fetch_block(
     client: &reqwest::Client,
-    url: &reqwest::Url,
-    headers: &reqwest::header::HeaderMap,
+    (url, headers): (&reqwest::Url, &reqwest::header::HeaderMap),
     (start, end): (u64, u64),
     expected_version: Option<&(u64, String)>,
     identity: &mut Option<(u64, reqwest::header::HeaderValue)>,

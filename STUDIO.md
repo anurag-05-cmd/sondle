@@ -1,6 +1,6 @@
 # Sondle desktop architecture
 
-The production Windows application is built from [the Studio manifest](prototypes/studio-slint/Cargo.toml) with `live,catalog`. The shared [entry point](src/main.rs) selects the Slint adapter under `studio_frontend`. Studio disables root default features to avoid linking egui. The legacy root target and the separate fixture preview retain their roles in CI.
+The production Windows application is built from [the Studio manifest](prototypes/studio-slint/Cargo.toml) with `live,catalog`. The shared [entry point](src/main.rs) selects the Slint adapter under `studio_frontend`. Studio disables root default features to avoid linking egui. The legacy GUI is opt-in. Only visual changes or explicit visual runs require the standalone preview.
 
 ## Data flow
 

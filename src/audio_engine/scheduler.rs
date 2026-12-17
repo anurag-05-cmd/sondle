@@ -120,8 +120,7 @@ impl ResumableReader {
                     }
                     let request = fetch_block(
                         &client,
-                        &url,
-                        &headers,
+                        (&url, &headers),
                         (start, end - 1),
                         version.as_ref(),
                         &mut identity,

@@ -1,4 +1,4 @@
-"""Win32 process snapshots for profile_catalog (Python standard library only)."""
+"""Win32 process snapshots for playback and desktop benchmarks (Python standard library only)."""
 
 import ctypes as ct
 from ctypes.wintypes import BOOL, DWORD, FILETIME, HANDLE, LONG, WCHAR
@@ -119,3 +119,18 @@ def sample(root: int) -> tuple[tuple[int, int, int, int], bool]:
         live = {pid for children in current.values() for pid in children}
         unreadable.intersection_update(live)
     return (native_ws, native_private, ws, private), bool(unreadable)
+
+class ExtendedCounters(ct.Structure):
+    _fields_ = MemoryCounters._fields_ + [("private_ws", ct.c_size_t), ("shared_commit", ct.c_size_t)]
+
+
+def private_ws(pid):
+    h = _open(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not h:
+        return None
+    try:
+        m = ExtendedCounters(ct.sizeof(ExtendedCounters))
+        if _read(h, ct.cast(ct.byref(m), ct.POINTER(MemoryCounters)), m.size):
+            return m.private_ws or None
+    finally:
+        _close(h)

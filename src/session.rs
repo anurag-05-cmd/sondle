@@ -508,7 +508,8 @@ fn run_track_with(
         let Some(decoded) = decoded? else {
             return Ok(None);
         };
-        if hint == Some("m4a")
+        if matches!(completion, media::Completion::Http(..))
+            && hint == Some("m4a")
             && finished.expected_duration.is_none()
             && decoded.declared_duration.is_none()
             && finished.metrics["at_end"] != true

@@ -18,13 +18,11 @@ opus = "=0.3.1"
 symphonia = { version = "=0.5.5", default-features = false, features = ["aac", "isomp4", "mkv"] }
 image = { version = "=0.25.10", default-features = false, features = ["jpeg"] }
 eframe = { version = "=0.38.0", default-features = false, features = ["glow", "default_fonts", "clipboard", "accesskit"], optional = true }
-rodio = { version = "=0.21.1", default-features = false, features = ["playback"] }
 
 [features]
-default = ["lean-provider", "legacy-gui"]
+default = []
 legacy-gui = ["dep:eframe"]
 catalog = ["dep:rustypipe"]
-lean-provider = []
 
 [dependencies.rustypipe]
 version = "=0.11.4"
@@ -34,16 +32,8 @@ optional = true
 version = "=1.54.1"
 features = ["rt", "rt-multi-thread", "time", "sync"]
 
-[[example]]
-name = "catalog"
-required-features = ["catalog"]
-
 [dependencies.serde_json]
 version = "=1.0.157"
-
-[[example]]
-name = "lean_catalog"
-required-features = ["lean-provider"]
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(studio_frontend)'] }

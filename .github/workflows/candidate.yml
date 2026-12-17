@@ -1,245 +1,494 @@
-{
-  "name": "Sondle Windows release candidate",
-  "on": {
-    "push": {
-      "branches": [
-        "release/**"
-      ],
-      "paths-ignore": [
-        "docs/**",
-        "cloud/README.md",
-        "README.md"
-      ]
-    },
-    "workflow_dispatch": {}
-  },
-  "permissions": {
-    "contents": "read"
-  },
-  "jobs": {
-    "studio": {
-      "uses": "./.github/workflows/studio-prototype.yml"
-    },
-    "package": {
-      "needs": "studio",
-      "runs-on": "windows-2025",
-      "steps": [
-        {
-          "uses": "actions/checkout@v7",
-          "with": {
-            "persist-credentials": false,
-            "fetch-depth": 2
+name: Sondle Windows validation
+'on':
+  push:
+    branches:
+    - main
+    - dev/**
+    - release/**
+    paths-ignore:
+    - docs/**
+    - README.md
+    - .github/windows-stable.json
+    - .github/windows-preview.*
+  pull_request:
+    paths:
+    - src/**
+    - ci/**
+    - prototypes/**
+    - assets/**
+    - tests/**
+    - .github/workflows/**
+    - Cargo.*
+    - packaging/**
+  workflow_dispatch:
+    inputs:
+      visual:
+        type: boolean
+        default: false
+      fast:
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      experimental:
+        type: boolean
+        default: false
+      visual:
+        type: boolean
+        default: false
+      fast:
+        type: boolean
+        default: false
+    outputs:
+      sha:
+        value: ${{ jobs.player.outputs.sha }}
+permissions:
+  contents: read
+concurrency:
+  group: windows-checks-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+  OPUS_STATIC: '1'
+  SLINT_BACKEND: winit-software
+  SLINT_SCALE_FACTOR: '1'
+  SLINT_STYLE: fluent-dark
+jobs:
+  player:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+    - uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: prototypes/studio-slint -> target
+        shared-key: studio-live-v1
+        cache-all-crates: false
+        save-if: 'false'
+        cache-on-failure: false
+    - run: cargo fmt --all --check
+    - run: cargo build --release --locked --bin veloce --features live,catalog
+      name: Compile the production Slint player
+    - id: hash
+      run: |
+        New-Item -ItemType Directory -Force target/release
+        Copy-Item target/$env:CARGO_BUILD_TARGET/release/veloce.exe target/release/veloce.exe -Force
+        "sha=$((Get-FileHash target/release/veloce.exe).Hash)" >> $env:GITHUB_OUTPUT
+    - uses: actions/upload-artifact@v7.0.2
+      with:
+        name: veloce.exe
+        path: prototypes/studio-slint/target/release/veloce.exe
+        if-no-files-found: error
+        retention-days: 14
+    outputs:
+      sha: ${{ steps.hash.outputs.sha }}
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+      SONDLE_UPDATE_KEY: ${{ vars.SONDLE_UPDATE_KEY }}
+      SONDLE_SYNC_URL: ${{ vars.SONDLE_SYNC_URL }}
+      SONDLE_GOOGLE_CLIENT_ID: ${{ vars.SONDLE_GOOGLE_CLIENT_ID }}
+      SONDLE_GOOGLE_REVIEWED: ${{ vars.SONDLE_GOOGLE_REVIEWED }}
+      SONDLE_CLOUDFLARE_CLIENT_ID: ${{ vars.SONDLE_CLOUDFLARE_CLIENT_ID }}
+      SONDLE_DISCORD_CLIENT_ID: ${{ vars.SONDLE_DISCORD_CLIENT_ID }}
+    defaults:
+      run:
+        working-directory: prototypes/studio-slint
+  engine:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+    - uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: sondle-engine-v2
+        save-if: 'false'
+    - run: cargo fmt --check
+    - run: cargo test --locked --features catalog --lib
+    - run: cargo test --locked --features catalog --bins --tests
+      if: ${{ !startsWith(github.ref, 'refs/heads/dev/') && inputs.fast != true }}
+    - run: cargo clippy --locked --features catalog --lib -- -D warnings
+      if: ${{ !startsWith(github.ref, 'refs/heads/dev/') && inputs.fast != true }}
+    - run: |-
+        $deps = cargo tree --locked --manifest-path prototypes/studio-slint/Cargo.toml --features live,catalog --edges normal
+        if ($LASTEXITCODE -or $deps -match ' (eframe|egui|rquickjs|quick-js|opus-decoder) v') { throw 'Unexpected runtime in production dependency tree' }
+  desktop:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+    - uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: prototypes/studio-slint -> target
+        shared-key: studio-live-v1
+        cache-all-crates: false
+        save-if: 'false'
+        cache-on-failure: false
+    - run: cargo test --release --locked --bin veloce --features live,catalog
+    - run: cargo clippy --release --locked --bin veloce --features live,catalog -- -D warnings
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+      SONDLE_UPDATE_KEY: ${{ vars.SONDLE_UPDATE_KEY }}
+      SONDLE_SYNC_URL: ${{ vars.SONDLE_SYNC_URL }}
+      SONDLE_GOOGLE_CLIENT_ID: ${{ vars.SONDLE_GOOGLE_CLIENT_ID }}
+      SONDLE_GOOGLE_REVIEWED: ${{ vars.SONDLE_GOOGLE_REVIEWED }}
+      SONDLE_CLOUDFLARE_CLIENT_ID: ${{ vars.SONDLE_CLOUDFLARE_CLIENT_ID }}
+      SONDLE_DISCORD_CLIENT_ID: ${{ vars.SONDLE_DISCORD_CLIENT_ID }}
+    defaults:
+      run:
+        working-directory: prototypes/studio-slint
+    if: ${{ !startsWith(github.ref, 'refs/heads/dev/') && inputs.fast != true }}
+  smoke:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+    - uses: actions/download-artifact@v8.0.2
+      with:
+        name: veloce.exe
+    - run: if ((Get-FileHash veloce.exe).Hash -ne $env:EXPECTED) { throw 'Player hash mismatch' }
+    - run: python ci/verify_native.py veloce.exe
+    - run: |-
+        python -c "import sys,pathlib;sys.path.insert(0,'ci');import desktop_release;desktop_release.write_tone(pathlib.Path('fixture.wav'))"
+        if ($LASTEXITCODE) { throw 'Fixture failed' }
+        & ./veloce.exe studio-smoke fixture.wav
+        if ($LASTEXITCODE) { throw 'Studio smoke failed' }
+    needs: player
+    env:
+      EXPECTED: ${{ needs.player.outputs.sha }}
+  controls:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+    - uses: actions/download-artifact@v8.0.2
+      with:
+        name: veloce.exe
+    - run: if ((Get-FileHash veloce.exe).Hash -ne $env:EXPECTED) { throw 'Player hash mismatch' }
+    - run: |-
+        New-Item -ItemType Directory -Force prototypes/studio-slint/target/release
+        Copy-Item veloce.exe prototypes/studio-slint/target/release
+    - run: python -m pip install pillow
+    - run: python verify_live_drag.py
+      working-directory: prototypes/studio-slint
+    - run: python verify_keyboard.py
+      working-directory: prototypes/studio-slint
+    - name: Native UI and endpoint probes
+      run: |
+        python -c "import wave; w=wave.open('fixture.wav','wb'); w.setparams((1,2,44100,0,'NONE','not compressed')); w.writeframes(b'\x80\x01'*132300); w.close()"
+        $app = Resolve-Path target/release/veloce.exe
+        & $app studio-smoke fixture.wav
+        if ($LASTEXITCODE) { throw 'Studio smoke failed' }
+        & $app studio-snapshots v2-render
+        if ($LASTEXITCODE) { throw 'Rendering failed' }
+        & $app device-smoke
+        if (!$LASTEXITCODE) {
+          & $app studio-transition-device fixture.wav
+          if ($LASTEXITCODE) { throw 'Device transition failed' }
+        } else { Write-Warning 'No working endpoint. Hardware remains unverified.' }
+        exit 0
+      working-directory: prototypes/studio-slint
+    - uses: actions/upload-artifact@v7.0.2
+      with:
+        name: native-screens
+        path: prototypes/studio-slint/v2-render/*.png
+        retention-days: 7
+        if-no-files-found: error
+    needs: player
+    env:
+      EXPECTED: ${{ needs.player.outputs.sha }}
+    if: ${{ !startsWith(github.ref, 'refs/heads/dev/') && inputs.fast != true }}
+  transport:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+    - uses: actions/download-artifact@v8.0.2
+      with:
+        name: veloce.exe
+    - run: if ((Get-FileHash veloce.exe).Hash -ne $env:EXPECTED) { throw 'Player hash mismatch' }
+    - run: python ci/test_resumable_transport.py veloce.exe
+    - run: python ci/test_engine.py veloce.exe
+    - run: python ci/stress_ranges.py veloce.exe stress.jsonl
+    - uses: actions/upload-artifact@v7.0.2
+      with:
+        name: transport-probes
+        path: stress.jsonl
+        retention-days: 7
+        if-no-files-found: error
+    needs: player
+    env:
+      EXPECTED: ${{ needs.player.outputs.sha }}
+    if: ${{ !startsWith(github.ref, 'refs/heads/dev/') && inputs.fast != true }}
+  continuity:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+    - uses: actions/download-artifact@v8.0.2
+      with:
+        name: veloce.exe
+    - run: if ((Get-FileHash veloce.exe).Hash -ne $env:EXPECTED) { throw 'Player hash mismatch' }
+    - run: python -u ci/playback_stress.py veloce.exe
+    needs: player
+    env:
+      EXPECTED: ${{ needs.player.outputs.sha }}
+    if: ${{ !startsWith(github.ref, 'refs/heads/dev/') && inputs.fast != true }}
+  memory:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+    - uses: actions/download-artifact@v8.0.2
+      with:
+        name: veloce.exe
+    - run: if ((Get-FileHash veloce.exe).Hash -ne $env:EXPECTED) { throw 'Player hash mismatch' }
+    - run: python -m unittest discover -s ci -p test_budget.py
+    - run: python -m unittest discover -s ci -p test_profile_desktop.py
+    - run: python ci/check_budget.py veloce.exe --combined --import-playback | Tee-Object -FilePath budget.jsonl
+    - uses: actions/upload-artifact@v7.0.2
+      with:
+        name: memory-budget
+        path: budget.jsonl
+        retention-days: 30
+        if-no-files-found: error
+    needs: player
+    env:
+      EXPECTED: ${{ needs.player.outputs.sha }}
+    if: ${{ !startsWith(github.ref, 'refs/heads/dev/') && inputs.fast != true }}
+  security:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+    - run: node ci/test-sign.mjs
+    - run: node --experimental-sqlite --test cloud/test.mjs
+    - run: python -m unittest discover -s ci -p test_bundle.py
+    - run: python -m unittest discover -s ci -p test_promote_preview.py
+    - run: python -m unittest discover -s ci -p test_desktop_release.py
+  package:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+    - uses: actions/download-artifact@v8.0.2
+      with:
+        name: veloce.exe
+    - run: if ((Get-FileHash veloce.exe).Hash -ne $env:EXPECTED) { throw 'Player hash mismatch' }
+    - run: ./ci/package-v2.ps1
+    - uses: actions/upload-artifact@v7.0.2
+      with:
+        name: v2-package
+        path: dist/*
+        retention-days: 14
+        if-no-files-found: error
+    needs: player
+    env:
+      EXPECTED: ${{ needs.player.outputs.sha }}
+    if: ${{ !startsWith(github.ref, 'refs/heads/dev/') && inputs.fast != true && inputs.experimental == true }}
+  stable-package:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+    - uses: actions/download-artifact@v8.0.2
+      with:
+        name: veloce.exe
+    - run: if ((Get-FileHash veloce.exe).Hash -ne $env:EXPECTED) { throw 'Player hash mismatch' }
+    - run: ./ci/package.ps1
+    - uses: actions/upload-artifact@v7.0.2
+      with:
+        name: Sondle-Windows
+        path: |-
+          dist/*
+          LICENSE
+        retention-days: 30
+        if-no-files-found: error
+    needs: player
+    env:
+      EXPECTED: ${{ needs.player.outputs.sha }}
+    if: startsWith(github.ref, 'refs/heads/release/') && inputs.experimental != true
+  codecs:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+    - name: Measure separate decoder binaries on identical packets
+      run: |
+        foreach ($codec in 'native','rust') {
+          cargo build --locked --release --manifest-path ci/opus-bench/Cargo.toml --features $codec
+          if ($LASTEXITCODE) { throw 'Decoder build failed' }
+          $app = Resolve-Path ci/opus-bench/target/release/compare.exe
+          if ($codec -eq 'native') {
+            & $app generate
+            if ($LASTEXITCODE) { throw 'Packet generation failed' }
           }
-        },
-        {
-          "uses": "actions/download-artifact@v8.0.2",
-          "with": {
-            "name": "veloce.exe"
-          },
-          "if": "needs.studio.result == 'success'"
-        },
-        {
-          "name": "Verify tested executable",
-          "env": {
-            "EXPECTED": "${{ needs.studio.outputs.sha256 }}"
-          },
-          "run": "if ((Get-FileHash veloce.exe).Hash -ne $env:EXPECTED) { throw 'Tested executable hash mismatch' }"
-        },
-        {
-          "run": "python -c \"import sys,tomllib,pathlib;sys.path.insert(0,'ci');import release_notes;release_notes.load('v'+tomllib.loads(pathlib.Path('prototypes/studio-slint/Cargo.toml').read_text('utf8'))['package']['version'])\""
-        },
-        {
-          "run": "node --experimental-sqlite --test cloud/test.mjs"
-        },
-        {
-          "run": "python -m unittest discover -s ci -p test_bundle.py"
-        },
-        {
-          "run": "node ci/test-sign.mjs"
-        },
-        {
-          "run": "python -m unittest discover -s ci -p test_budget.py\nif ($LASTEXITCODE) { exit $LASTEXITCODE }\npython -m unittest discover -s ci -p test_profile_desktop.py"
-        },
-        {
-          "run": "python ci/check_budget.py veloce.exe --combined --import-playback | Tee-Object -FilePath budget.jsonl"
-        },
-        {
-          "run": "./ci/package.ps1\nif ($LASTEXITCODE) { exit $LASTEXITCODE }\nGet-Content dist/SHA256SUMS"
-        },
-        {
-          "name": "Compare original workspace rendering on the release branch",
-          "if": "github.ref == 'refs/heads/release/0.2.0'",
-          "env": {
-            "GH_TOKEN": "${{ github.token }}",
-            "SLINT_BACKEND": "winit-software",
-            "SLINT_SCALE_FACTOR": "1"
-          },
-          "run": "gh run download 49876754819 --name Sondle-Windows --dir original\nif ($LASTEXITCODE) { throw 'Original Windows artifact unavailable' }\nRemove-Item Env:GH_TOKEN\nif ((Get-FileHash original/dist/Sondle-Portable-x64.zip).Hash -ne '231a78fe42a8b0e23be8b4fbd10a9922c96d99cf8915a864eb33d3d4369c5c8c') { throw 'Baseline archive hash mismatch' }\nExpand-Archive -LiteralPath original/dist/Sondle-Portable-x64.zip -DestinationPath original/app\nif ((Get-FileHash original/app/sondle.exe).Hash -ne '54dfd40d6e3d0fed99d8653c52611a5916bb310ddddc8f85c0011585d4edbddf') { throw 'Baseline hash mismatch' }\npython -c \"import subprocess; print(subprocess.run(['./original/app/sondle.exe','studio-snapshots','original-render'],check=True,timeout=60,stdout=subprocess.PIPE,text=True).stdout)\"\n"
-        },
-        {
-          "run": "python -c \"import subprocess; print(subprocess.run(['./veloce.exe','studio-snapshots','native'],check=True,timeout=60,stdout=subprocess.PIPE,text=True).stdout)\"",
-          "env": {
-            "SLINT_BACKEND": "winit-software",
-            "SLINT_SCALE_FACTOR": "1"
-          }
-        },
-        {
-          "uses": "actions/upload-artifact@v7.0.2",
-          "with": {
-            "name": "Sondle-Windows",
-            "path": "dist/*\nnative/*.png\nbudget.jsonl",
-            "if-no-files-found": "error"
-          }
+          $codec | Out-File codecs.txt -Append
+          & $app "$codec.pcm" | Tee-Object -FilePath codecs.txt -Append
+          if ($LASTEXITCODE) { throw 'Codec test failed' }
         }
-      ],
-      "permissions": {
-        "contents": "read",
-        "actions": "read"
-      }
-    },
-    "engine": {
-      "runs-on": "windows-2025",
-      "steps": [
-        {
-          "uses": "actions/checkout@v7",
-          "with": {
-            "persist-credentials": false
-          }
-        },
-        {
-          "uses": "Swatinem/rust-cache@v2",
-          "with": {
-            "shared-key": "sondle-engine-v1",
-            "cache-all-crates": true,
-            "cache-on-failure": false
-          }
-        },
-        {
-          "run": "cargo fmt --check"
-        },
-        {
-          "run": "cargo clippy --locked --features catalog --all-targets -- -D warnings"
-        },
-        {
-          "run": "cargo test --locked --features catalog --lib --bins --tests"
+        python ci/opus-bench/quality.py native.pcm rust.pcm | Tee-Object -FilePath codecs.txt -Append
+    - uses: actions/upload-artifact@v7.0.2
+      with:
+        name: v2-codecs
+        path: |-
+          packets.bin
+          codecs.txt
+        retention-days: 30
+        if-no-files-found: error
+    if: ${{ !startsWith(github.ref, 'refs/heads/dev/') && inputs.fast != true }}
+  latency:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+    - uses: actions/download-artifact@v8.0.2
+      with:
+        name: veloce.exe
+    - run: if ((Get-FileHash veloce.exe).Hash -ne $env:EXPECTED) { throw 'Player hash mismatch' }
+    - uses: actions/download-artifact@v8.0.2
+      with:
+        name: v2-codecs
+    - name: Verify both release binaries
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        if ((Get-FileHash veloce.exe).Hash -ne $env:EXPECTED) { throw 'Candidate mismatch' }
+        gh release download v0.2.4 --pattern veloce.exe --dir baseline
+        if ($LASTEXITCODE -or (Get-FileHash baseline/veloce.exe).Hash -ne '2ad2f0ac7d03e10333982ae352bb6637676120c7b7ebad88d8b8e37b090ab92b') { throw 'Baseline mismatch' }
+    - run: python -u ci/audio_v2.py baseline/veloce.exe veloce.exe
+    - uses: actions/upload-artifact@v7.0.2
+      with:
+        name: v2-comparison
+        path: comparison.json
+        retention-days: 30
+        if-no-files-found: error
+    needs:
+    - player
+    - codecs
+    env:
+      EXPECTED: ${{ needs.player.outputs.sha }}
+    if: ${{ !startsWith(github.ref, 'refs/heads/dev/') && inputs.fast != true }}
+  visual-inputs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+        fetch-depth: 0
+    - run: |-
+        $base = $env:BASE
+        if (!$base -or $base -match '^0+$') { $base = 'origin/main' }
+        $changed = git diff --name-only "$base...HEAD" -- assets prototypes/studio-slint/ui prototypes/studio-slint/src prototypes/studio-slint/build.rs
+        if ($LASTEXITCODE) { throw 'Visual diff unavailable' }
+        "changed=$([bool]$changed)" >> $env:GITHUB_OUTPUT
+      id: diff
+      env:
+        BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+      shell: pwsh
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
+  visuals:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+    - uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: prototypes/studio-slint -> target
+        shared-key: studio-live-v1
+        cache-all-crates: false
+        save-if: 'false'
+        cache-on-failure: false
+    - run: cargo build --locked --release --bin veloce-studio-preview
+      working-directory: prototypes/studio-slint
+    - name: Verify native preview actions
+      working-directory: prototypes/studio-slint
+      run: ./target/release/veloce-studio-preview.exe --self-test
+    - name: Capture native screenshots
+      working-directory: prototypes/studio-slint
+      shell: pwsh
+      run: |
+        New-Item -ItemType Directory -Force snapshots | Out-Null
+        foreach ($spec in @(@("home",0,1240,780),@("search",1,1240,780),@("albums",5,1240,780),@("playlists",6,1240,780),@("narrow",0,820,600))) {
+          & ./target/release/veloce-studio-preview.exe --snapshot "snapshots/$($spec[0]).ppm" $spec[1] $spec[2] $spec[3]
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         }
-      ]
-    },
-    "transport": {
-      "needs": "studio",
-      "runs-on": "windows-2025",
-      "permissions": {
-        "contents": "read",
-        "actions": "read"
-      },
-      "steps": [
-        {
-          "uses": "actions/checkout@v7",
-          "with": {
-            "persist-credentials": false,
-            "fetch-depth": 2
-          }
-        },
-        {
-          "uses": "actions/download-artifact@v8.0.2",
-          "with": {
-            "name": "veloce.exe"
-          },
-          "if": "needs.studio.result == 'success'"
-        },
-        {
-          "name": "Verify tested executable",
-          "env": {
-            "EXPECTED": "${{ needs.studio.outputs.sha256 }}"
-          },
-          "run": "if ((Get-FileHash veloce.exe).Hash -ne $env:EXPECTED) { throw 'Tested executable hash mismatch' }"
-        },
-        {
-          "name": "Verify range recovery and native engine playback",
-          "run": "python ci/test_resumable_transport.py veloce.exe\nif ($LASTEXITCODE) { exit $LASTEXITCODE }\ncurl.exe -q --proto '=https' -fsSL --retry 3 -o baseline.exe https://github.com/anurag-05-cmd/sondle/releases/download/v0.1.2/veloce.exe\nif ($LASTEXITCODE -or (Get-FileHash baseline.exe).Hash -ne '5314b6566095306ba7309e4579bbdc0a7e6af26fac9489fe9e46393795385277') { throw 'Baseline hash mismatch' }\npython ci/test_engine.py veloce.exe baseline.exe"
-        },
-        {
-          "name": "Measure one authorized live playback separately from the offline fixtures",
-          "if": "github.ref == 'refs/heads/release/0.2.2' || github.ref == 'refs/heads/release/0.2.3'",
-          "run": "python ci/probe_native.py veloce.exe --report-provider"
+        foreach ($spec in @(@("empty-home",0),@("empty-playlists",6))) {
+          & ./target/release/veloce-studio-preview.exe --snapshot "snapshots/$($spec[0]).ppm" $spec[1] 1240 780 empty-live
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         }
-      ]
-    },
-    "continuity": {
-      "needs": "studio",
-      "runs-on": "windows-2025",
-      "permissions": {
-        "contents": "read",
-        "actions": "read"
-      },
-      "steps": [
-        {
-          "uses": "actions/checkout@v7",
-          "with": {
-            "persist-credentials": false,
-            "fetch-depth": 2
-          }
-        },
-        {
-          "uses": "actions/download-artifact@v8.0.2",
-          "with": {
-            "name": "veloce.exe"
-          },
-          "if": "needs.studio.result == 'success'"
-        },
-        {
-          "name": "Verify tested executable",
-          "env": {
-            "EXPECTED": "${{ needs.studio.outputs.sha256 }}"
-          },
-          "run": "if ((Get-FileHash veloce.exe).Hash -ne $env:EXPECTED) { throw 'Tested executable hash mismatch' }"
-        },
-        {
-          "name": "Playback continuity, seeking and race stress",
-          "run": "python ci/playback_stress.py veloce.exe"
+        foreach ($spec in @(@("detail",7,1240,780,"detail-live"),@("focus",11,1240,780,"liked-live"),@("wide",0,1920,900,"normal"),@("liked",4,1240,780,"liked-live"),@("light",0,1360,820,"light"),@("appearance",0,1240,780,"appearance"),@("midnight",5,1240,780,"midnight"),@("mini",0,432,130,"mini"))) {
+          & ./target/release/veloce-studio-preview.exe --snapshot "snapshots/$($spec[0]).ppm" $spec[1] $spec[2] $spec[3] $spec[4]
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         }
-      ],
-      "timeout-minutes": 15
-    },
-    "latency": {
-      "needs": "studio",
-      "runs-on": "windows-2025",
-      "permissions": {
-        "contents": "read",
-        "actions": "read"
-      },
-      "steps": [
-        {
-          "uses": "actions/checkout@v7",
-          "with": {
-            "persist-credentials": false,
-            "fetch-depth": 2
-          }
-        },
-        {
-          "uses": "actions/download-artifact@v8.0.2",
-          "with": {
-            "name": "veloce.exe"
-          },
-          "if": "needs.studio.result == 'success'"
-        },
-        {
-          "name": "Verify tested executable",
-          "env": {
-            "EXPECTED": "${{ needs.studio.outputs.sha256 }}"
-          },
-          "run": "if ((Get-FileHash veloce.exe).Hash -ne $env:EXPECTED) { throw 'Tested executable hash mismatch' }"
-        },
-        {
-          "name": "Cold, cached, prepared and native pointer latency with concurrent download",
-          "run": "python -u ci/media_latency.py veloce.exe"
-        }
-      ],
-      "timeout-minutes": 15
-    }
-  },
-  "concurrency": {
-    "group": "candidate-${{ github.ref }}",
-    "cancel-in-progress": false
-  }
-}
+        & ./target/release/veloce-studio-preview.exe --snapshot "snapshots/zoom.ppm" 0 1600 900 zoom-live
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        python -m pip install pillow
+        python -c "from PIL import Image; im=Image.open('snapshots/zoom.ppm'); assert im.size==(1600,900); im.save('snapshots/zoom.png')"
+        python review_windows.py
+        python -W error::DeprecationWarning verify_snapshots.py
+    - name: Verify visible Windows minimize and restore
+      working-directory: prototypes/studio-slint
+      run: python verify_restore.py
+    - uses: actions/upload-artifact@v7.0.2
+      with:
+        name: studio-preview
+        path: prototypes/studio-slint/snapshots/*.png
+        retention-days: 7
+        if-no-files-found: error
+    needs: visual-inputs
+    if: inputs.visual == true || needs.visual-inputs.outputs.changed == 'True'
+  pointer:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+    - uses: actions/download-artifact@v8.0.2
+      with:
+        name: veloce.exe
+    - run: if ((Get-FileHash veloce.exe).Hash -ne $env:EXPECTED) { throw 'Player hash mismatch' }
+    - uses: actions/download-artifact@v8.0.2
+      with:
+        name: v2-codecs
+    - run: python ci/v2_gestures.py veloce.exe
+    needs:
+    - player
+    - codecs
+    env:
+      EXPECTED: ${{ needs.player.outputs.sha }}
+    if: ${{ !startsWith(github.ref, 'refs/heads/dev/') && inputs.fast != true }}

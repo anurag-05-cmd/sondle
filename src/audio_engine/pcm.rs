@@ -42,7 +42,7 @@ impl Clock {
         let seq = self.seq.load(SeqCst);
         let id = self.audible.load(SeqCst);
         let time = self.time.load(SeqCst);
-        (seq % 2 == 0 && id == epoch && seq == self.seq.load(SeqCst)).then_some(time)
+        (seq.is_multiple_of(2) && id == epoch && seq == self.seq.load(SeqCst)).then_some(time)
     }
     pub fn invalidate(&self) -> u64 {
         self.running.store(false, Release);
