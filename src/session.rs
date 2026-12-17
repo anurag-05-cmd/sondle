@@ -429,7 +429,10 @@ fn play_track(
     if !(1..=8).contains(&channels) || !(8_000..=192_000).contains(&rate) {
         return Err("unsupported sample rate or channel count".into());
     }
-    let block = (rate as usize / 4) * usize::from(channels);
+    // An Opus decode of a 250 ms batch delayed incoming seeks by over
+    // 60 ms even with no network reads. Bound non-interruptible CPU work.
+    let opus = hint == Some("webm");
+    let block = (rate as usize / if opus { 25 } else { 4 }) * usize::from(channels);
     let (mixer, mut rendered) = rodio::mixer::mixer(channels, rate);
     let mut sink = Arc::new(Sink::connect_new(device.unwrap_or(&mixer)));
     startup::mark("sink_ready");
@@ -566,6 +569,13 @@ fn play_track(
             std::thread::sleep(Duration::from_millis(10));
             continue;
         }
+        // Preserve the configured output time budget (six 40 ms chunks
+        // instead of a single 250 ms chunk), including at higher speeds.
+        let buffer_blocks = if opus {
+            buffer_blocks * 6
+        } else {
+            buffer_blocks
+        };
         if device.is_some() && sink.len() >= buffer_blocks {
             std::thread::sleep(Duration::from_millis(10));
             continue;

@@ -78,7 +78,7 @@ impl Index {
         let mut start = (end as u64).checked_add(offset)?;
         let mut ts = 0;
         let mut points = Vec::with_capacity(count);
-        for row in sidx[pos + 4..].chunks_exact(12) {
+        for row in sidx[pos + 4..].as_chunks::<12>().0 {
             let size = integer(row, 0)?;
             let ticks = integer(row, 4)?;
             if !(16..=0x7fff_ffff).contains(&size) || ticks == 0 {

@@ -127,7 +127,11 @@ def gestures(root,app,server,kind):
         try: return json.loads(report.read_text(encoding="utf8"))
         except (OSError,ValueError):return {}
     def wait(predicate):
-        return until(lambda: (s if (s:=state()) and predicate(s) else None),"gesture failed "+str(state()))
+        try:
+            return until(lambda: (s if (s:=state()) and predicate(s) else None),"gesture failed")
+        except AssertionError:
+            print("Last player state",state())
+            raise
     env=dict(os.environ,SLINT_SCALE_FACTOR="1",SLINT_BACKEND="winit-software",SONDLE_PLAYBACK_TRACE="1",LOCALAPPDATA=str(root))
     with tempfile.TemporaryFile() as log,ThreadPoolExecutor(max_workers=1) as pool:
         proc=subprocess.Popen([app,"studio-keyboard-probe","loopback:"+str(server.server_port),report],
@@ -161,6 +165,9 @@ def gestures(root,app,server,kind):
                     for j in range(1,11):
                         move(x+span*(.45+(target-.45)*j/10),y)
                         time.sleep(.012)
+                    # Wait until the window has received the last SetCursorPos.
+                    # The timing interval starts at the subsequent button-up.
+                    wait(lambda s:s["held_seek"] and abs(s["preview"]-target)<.004)
                 finally:user.mouse_event(4,0,0,0,0)
                 wait(lambda s:s["commits"]==i+1 and not s["pending"] and abs(s["position"]-target*190000)<1500)
             assert not task.done() and server.background>5, "missing transfer overlap"
@@ -169,7 +176,7 @@ def gestures(root,app,server,kind):
             proc.wait(timeout=10)
             log.seek(0)
             ops=summarize(log.read().decode(errors="replace").splitlines())
-            print("UI traces",kind,[(o["origin"],o.get("first_mixer_pull"),o.get("seek_mixer_pull")) for o in ops][-14:])
+            print("UI traces",kind,[(o["origin"],o.get("first_mixer_pull"),o.get("seek_mixer_pull"),o.get("position")) for o in ops][-14:])
         [click]=[o for o in ops if o["origin"]=="on_toggle_play" and "submitted" in o]
         drags=[o for o in ops if o["origin"]=="scrub_release"]
         assert len(drags)==8 and all("seek_mixer_pull" in o and "seek_failed" not in o for o in drags),drags
