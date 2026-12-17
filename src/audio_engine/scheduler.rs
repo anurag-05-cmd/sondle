@@ -2,7 +2,7 @@
 //! A ByteSource can own one read-ahead and one urgent request at most.
 use super::*;
 use tokio::{runtime::Runtime, sync::Semaphore, task::JoinHandle};
-pub(crate) fn runtime() -> io::Result<&'static Runtime> {
+pub fn runtime() -> io::Result<&'static Runtime> {
     static RT: OnceLock<io::Result<Runtime>> = OnceLock::new();
     RT.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()

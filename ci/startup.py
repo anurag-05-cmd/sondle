@@ -24,6 +24,8 @@ def summarize(lines):
         for e in events:
             key = e["stage"]
             row.setdefault(key, round((e["us"] - start) / 1000, 3))
+            if key in ("pcm_epoch", "prepared_epoch", "pcm_end_us", "underruns"):
+                row[key] = e["value"]
             if key == "landed_ms":
                 row["position"] = e["value"]
             if key == "range_headers" and e["value"] != 206:

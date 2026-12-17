@@ -96,7 +96,10 @@ impl Reader {
             }
             let n = (b.len - self.pos).min(frames - done);
             for frame in &b.data[self.pos..self.pos + n] {
-                if c.epoch.load(Acquire) != b.epoch || c.paused.load(Acquire) {
+                if c.epoch.load(Acquire) != b.epoch
+                    || c.paused.load(Acquire)
+                    || !c.running.load(Acquire)
+                {
                     break;
                 }
                 write(done, *frame);

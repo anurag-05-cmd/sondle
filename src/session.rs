@@ -166,6 +166,9 @@ impl Control {
             }
             "pause" | "resume" if state.track != 0 && state.action == Action::Run => {
                 state.paused = command == "pause";
+                if !state.paused && state.phase == Phase::Paused {
+                    state.phase = Phase::Seeking;
+                }
                 self.clock.paused.store(
                     state.paused || state.pending_seek.is_some() || state.phase == Phase::Seeking,
                     Ordering::Release,
@@ -386,13 +389,18 @@ impl PlaybackDecoder {
         reader: Box<dyn MediaInput>,
         byte_len: Option<u64>,
         hint: Option<&str>,
-        _completion: &media::Completion,
+        completion: &media::Completion,
     ) -> crate::Result<Self> {
         if let (Some(len), Some(kind @ ("webm" | "m4a"))) = (byte_len, hint) {
-            return Ok(Self::Indexed(Box::new(IndexedAudio::container(
+            let range = match completion {
+                media::Completion::Http(r, _) => r.lock().unwrap().index_range,
+                _ => None,
+            };
+            return Ok(Self::Indexed(Box::new(IndexedAudio::with_index(
                 reader,
                 len,
                 kind == "webm",
+                range,
             )?)));
         }
         let mut builder = Decoder::builder().with_data(SharedInput::new(reader));
@@ -858,7 +866,7 @@ impl GuiPlayback {
     pub fn lost_device(&self) -> bool {
         self.control
             .device_lost
-            .swap(false, std::sync::atomic::Ordering::Relaxed)
+            .load(std::sync::atomic::Ordering::Acquire)
     }
     pub fn set_volume(&self, value: f32) {
         let value = value.clamp(0.0, 1.0);
@@ -937,13 +945,15 @@ struct Preparation {
     stop: Cancel,
     started: Instant,
     speculative: bool,
-    handle: Option<std::thread::JoinHandle<OpenResult>>,
+    handle: Option<tokio::task::JoinHandle<OpenResult>>,
 }
 impl Drop for Preparation {
     fn drop(&mut self) {
         if let Some(handle) = self.handle.take() {
             self.stop.cancel();
-            let _ = handle.join();
+            if let Ok(rt) = veloce::transport::runtime() {
+                let _ = rt.block_on(handle);
+            }
         }
     }
 }
@@ -964,26 +974,23 @@ impl Preparation {
         let worker = stop.clone();
         let id = id.clone();
         let started = Instant::now();
-        let handle = std::thread::Builder::new()
-            .name("native-prepare".into())
-            .spawn(move || {
-                let _scope = foreground
-                    .unwrap_or_else(|| Trace::start("prefetch"))
-                    .enter();
-                startup::mark("prepare_start");
-                let result = media::native_open(&id, worker).map_err(|e| {
-                    e.downcast_ref::<ProviderError>()
-                        .copied()
-                        .unwrap_or(ProviderError::ResolverFailed)
-                });
-                startup::mark(if result.is_ok() {
-                    "prepare_done"
-                } else {
-                    "prepare_failed"
-                });
-                result
-            })
-            .ok()?;
+        let handle = veloce::transport::runtime().ok()?.spawn_blocking(move || {
+            let _scope = foreground
+                .unwrap_or_else(|| Trace::start("prefetch"))
+                .enter();
+            startup::mark("prepare_start");
+            let result = media::native_open(&id, worker).map_err(|e| {
+                e.downcast_ref::<ProviderError>()
+                    .copied()
+                    .unwrap_or(ProviderError::ResolverFailed)
+            });
+            startup::mark(if result.is_ok() {
+                "prepare_done"
+            } else {
+                "prepare_failed"
+            });
+            result
+        });
         Some(Self {
             entry: entry.clone(),
             stop,
@@ -1004,7 +1011,9 @@ impl Preparation {
         control.attach_cancel(self.stop.clone());
         let handle = self.handle.take().expect("owned preparation");
         let ready = handle.is_finished();
-        let result = handle.join().map_err(|_| ProviderError::ResolverFailed)?;
+        let result = veloce::transport::runtime()?
+            .block_on(handle)
+            .map_err(|_| ProviderError::ResolverFailed)?;
         self.stop.check()?;
         if media::local_only() {
             return Err("Offline Mode".into());
@@ -1367,7 +1376,11 @@ mod tests {
             stop,
             speculative: true,
             started: Instant::now(),
-            handle: Some(std::thread::spawn(move || work(worker))),
+            handle: Some(
+                veloce::transport::runtime()
+                    .unwrap()
+                    .spawn_blocking(move || work(worker)),
+            ),
         }
     }
 

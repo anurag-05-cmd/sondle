@@ -19,6 +19,7 @@ pub struct Recording {
     pub song: super::catalog::Song,
     pub ticket: StreamTicket,
     version: Option<resolver::AudioVersion>,
+    pub index: Option<(u64, u64)>,
     pub webm: bool,
     backup: Option<resolver::Choice>,
     pub denial: crate::transport::TicketDenial,
@@ -35,6 +36,7 @@ impl Recording {
         Some(Self {
             ticket: alt.ticket.clone(),
             version: alt.version,
+            index: alt.index,
             webm: alt.webm,
             backup: None,
             ..self.clone()
@@ -146,6 +148,7 @@ fn parse_recording(id: &str, value: &serde_json::Value) -> Result<Recording> {
         denial: Default::default(),
         ticket: selected.ticket,
         version: selected.version,
+        index: selected.index,
         webm: selected.webm,
         backup,
         captions: std::sync::Arc::new(

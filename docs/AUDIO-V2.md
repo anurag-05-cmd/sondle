@@ -8,3 +8,72 @@ launch, set SONDLE_V2_IMPORT=1 in that process environment. The source file
 is opened read-only. Download ownership, cloud associations, update state and
 credentials are excluded. Reconnect services explicitly. Remote account changes
 after reconnecting affect the same account.
+
+## Ownership and latency
+
+Slint retains the existing playlist interface. Queue edits take the playlist
+lock before the command lock. The mailbox has a single action, pause bit,
+seek slot, volume and DSP profile. A replacement interrupts the old source.
+A deferred seek carries the recording identity. The engine thread owns
+the active decoder, resampling phase, DSP, transport cursor and PCM producer.
+The callback owns the consumer. The state machine maps opening, preparing,
+buffering, seeking, playing, paused, recovery, end and failure to the existing
+snapshot vocabulary. Snapshot position reads only the active epoch through
+a sequence counter. Paused preparations expose an anchor until consumption.
+
+The startup path races device creation with a bounded provider preparation.
+Resolver sessions and HTTP jobs use a shared Tokio runtime (two workers,
+four blocking threads). Three admitted transfers include at most two
+background transfers. A source has one pending verified range and one
+speculative job. An overlapping read joins that job. A distant seek can
+take a foreground slot. TCP connect, stalled read and whole-request deadlines
+are 3, 4 and 12 seconds. Retries are limited to transient errors. HTTP
+status, full range length and a strong validator or provider-pinned revision
+must match before admission. Cache ownership never crosses a representation.
+The resolver checks format, ID, length, revision and ticket before renewal.
+
+The engine uses 32 KiB pages with 160 global credits. Ordinary recordings use
+a slab and bitmap with partial-page intervals. Sparse storage uses at most
+128 pages and preserves the first two pages and active neighborhood. A
+speculative recording keeps only a prefix. Staging is separate (normally
+16–64 KiB startup, 64 KiB seek and up to 256 KiB sequential, Commons up to
+512 KiB). Download history is disabled. Index metadata and parser allocation,
+allocator slack, TLS, stacks and the UI are additional process costs.
+Conservative cache-control handling can disable replay. No new disk cache.
+
+For fragmented AAC, validated sidx references permit binary search. Track,
+timescale, bounds, tfdt and relative addressing are checked before a stitched
+init-plus-suffix view replaces the old demuxer. Provider ranges can extend
+the index probe on demand. Symphonia handles conventional sample tables,
+WebM Cues and progressive discovery. Its internal lookup complexity can
+vary. When a full index is absent, new network reads stop after 32 urgent
+ranges or four seconds between checks. No bitrate extrapolation. On a failed
+seek the engine attempts the prior consumer anchor, retaining queue selection.
+AAC has a 25 ms preroll target and Opus 80 ms. Verified positions are
+reported separately from software pulls.
+
+A 48-slot rtrb queue holds 512 stereo frames per block, about 194 KiB.
+The producer resamples, applies speed, DSP and gain, and stamps each block.
+CPAL consumes only eligible frames, retaining a partial block and emitting
+silence on underrun. Only the consumer discards old blocks. Output persists
+across seeks and natural queue changes. The final block drains before
+playlist advancement. The diagnostic headless path uses the same consumer.
+
+The dispatch-to-output trace separates worker wake, index, request start,
+response headers, verified body, decode, submission and first pull.
+Connection setup is included in time to headers. The bounded batch reduces
+worker delay, binary lookup avoids fragment enumeration, connection pooling
+reduces setup, and a page hit eliminates transfer work. Output delivery is
+still limited by the host callback period and endpoint buffering.
+
+## Reproduction
+
+The branch-only Windows workflow builds the Slint executable once, runs
+desktop and Rust checks, compares it with the SHA-pinned stable release,
+runs playback stress and packages the verified hash. The release job alone
+has write permission. Its tag is outside the stable updater's accepted
+version prefixes. Download comparison.json and codecs.txt with the build.
+For local testing run cargo test --locked --features catalog --lib --bins
+--tests. ci/opus-bench builds separate release binaries with features native
+and rust. Run native with generate, then each binary with an output PCM file.
+ci/audio_v2.py consumes packets.bin and the two executable paths.

@@ -279,6 +279,7 @@ pub(super) fn play_track(
             if s.pending_seek.is_some() {
                 continue 'produce;
             }
+            clock.paused.store(false, Release);
             s.decoded_ms = b.end_us / 1000;
             s.phase = Phase::Playing;
             if let Some(op) = trace {
@@ -291,6 +292,10 @@ pub(super) fn play_track(
             submitted = true;
             if let Some(op) = trace.take() {
                 if output.headless() {
+                    let _scope = op.enter();
+                    let us = clock.position(epoch).ok_or("missing consumer timestamp")?;
+                    startup::measure("pcm_epoch", epoch);
+                    startup::measure("pcm_end_us", us);
                     op.mark("seek_mixer_pull")
                 } else {
                     pull = Some(op)

@@ -122,6 +122,7 @@ fn expiration(url: &reqwest::Url) -> Result<Option<u64>> {
 pub(super) struct Choice {
     pub ticket: StreamTicket,
     pub version: Option<AudioVersion>,
+    pub index: Option<(u64, u64)>,
     pub webm: bool,
 }
 
@@ -199,6 +200,7 @@ pub(super) fn select_direct_audio(value: &Value) -> Result<(Choice, Option<Choic
         let choice = Choice {
             ticket,
             version: AudioVersion::parse(item, &parsed),
+            index: ranges(item),
             webm,
         };
         if webm {
@@ -236,4 +238,37 @@ pub(super) fn select_direct_audio(value: &Value) -> Result<(Choice, Option<Choic
     } else {
         ProviderError::NoDirectAudio
     })
+}
+
+// Provider metadata is a hint for locating index bytes, never a time map.
+// Only handle contiguous initialization and index ranges with a bounded size.
+fn ranges(item: &Value) -> Option<(u64, u64)> {
+    fn field(item: &Value, k: &str) -> Option<u64> {
+        item[k]
+            .as_str()
+            .and_then(|n| n.parse().ok())
+            .or_else(|| item[k].as_u64())
+    }
+    let init = &item["initRange"];
+    let index = &item["indexRange"];
+    let start = field(index, "start")?;
+    let end = field(index, "end")?.checked_add(1)?;
+    (field(init, "start")? == 0
+        && field(init, "end")?.checked_add(1)? == start
+        && start > 0
+        && start < end
+        && end <= 128 * 1024
+        && end <= field(item, "contentLength")?)
+    .then_some((start, end))
+}
+#[cfg(test)]
+#[test]
+fn rejects_overlapping_or_oversized_index_hints() {
+    let mut v = serde_json::json!({"contentLength":"800000","initRange":{"start":"0","end":"799"},"indexRange":{"start":800,"end":3200}});
+    assert_eq!(ranges(&v), Some((800, 3201)));
+    v["indexRange"]["start"] = 799.into();
+    assert!(ranges(&v).is_none());
+    v["indexRange"]["start"] = 800.into();
+    v["indexRange"]["end"] = u64::MAX.into();
+    assert!(ranges(&v).is_none());
 }

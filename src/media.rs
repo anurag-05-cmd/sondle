@@ -210,11 +210,21 @@ pub fn open(entry: &Entry, attach: impl Fn(Cancel)) -> crate::Result<Prepared> {
     token.check()?;
     match entry {
         Entry::File(path) => {
-            let file = std::fs::File::open(path)?;
+            let mut file = std::fs::File::open(path)?;
             let metadata = file.metadata()?;
             if !metadata.is_file() {
                 return Err("media path must be a regular file".into());
             }
+            let mut head = [0; 12];
+            let n = file.read(&mut head)?;
+            file.rewind()?;
+            let hint = if head[..n].starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
+                Some("webm")
+            } else if n >= 8 && &head[4..8] == b"ftyp" {
+                Some("m4a")
+            } else {
+                None
+            };
             let failure = Arc::new(OnceLock::new());
             Ok(Prepared {
                 reader: Box::new(Local {
@@ -223,7 +233,7 @@ pub fn open(entry: &Entry, attach: impl Fn(Cancel)) -> crate::Result<Prepared> {
                     failure: failure.clone(),
                 }),
                 byte_len: Some(metadata.len()),
-                hint: None,
+                hint,
                 alternative: None,
                 completion: Completion::File(failure, None),
             })
@@ -439,6 +449,7 @@ pub(crate) fn open_recording(record: Recording, stop: Cancellation) -> crate::Re
             _ => veloce::providers::ProviderError::InvalidResponse,
         })
     })?;
+    source.index_range = record.index;
     let duration = record.song.duration_ms;
     if let Some(expiry) = record.ticket.expires_at {
         let id = record.song.id.clone();

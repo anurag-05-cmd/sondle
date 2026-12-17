@@ -10,7 +10,7 @@ use reqwest::header::{
     ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, ETAG, IF_RANGE,
     LAST_MODIFIED, RANGE,
 };
-pub(crate) use scheduler::runtime;
+pub use scheduler::runtime;
 use std::future::{Future, poll_fn};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -192,6 +192,8 @@ pub struct ResumableReader {
     ahead: Option<scheduler::Flight>,
     streaming: bool,
     seek_requests: u8,
+    seek_started: Option<std::time::Instant>,
+    pub index_range: Option<(u64, u64)>,
     retain: bool,
     metrics: Metrics,
 }
@@ -294,6 +296,8 @@ impl ResumableReader {
             ahead: None,
             streaming: false,
             seek_requests: 0,
+            seek_started: None,
+            index_range: None,
             retain: true,
             metrics: Metrics::default(),
         };
@@ -388,6 +392,7 @@ impl ResumableReader {
     }
     pub fn start_seek(&mut self) {
         self.seek_requests = 0;
+        self.seek_started = Some(std::time::Instant::now());
     }
     fn archive(&mut self) {
         let bytes = std::mem::take(self.pending.get_mut());
@@ -415,6 +420,9 @@ impl ResumableReader {
         Ok(())
     }
     fn replenish(&mut self) {
+        if self.pending.get_ref().is_empty() {
+            return;
+        }
         if !self.streaming
             || !self.retain
             || self.ahead.is_some()
@@ -478,7 +486,13 @@ impl ResumableReader {
                 return Ok(hit);
             }
             if self.cancel.0.seeking.load(Ordering::Acquire) {
-                if self.seek_requests >= 6 {
+                // A small index-free fixture can span 27 urgent ranges.
+                // Never let a missing index trigger an unbounded podcast scan.
+                if self.seek_requests >= 32
+                    || self
+                        .seek_started
+                        .is_some_and(|t| t.elapsed() > Duration::from_secs(4))
+                {
                     return Err(io::Error::new(
                         io::ErrorKind::Unsupported,
                         "seek index unavailable",

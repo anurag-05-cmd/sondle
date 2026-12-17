@@ -48,7 +48,7 @@ impl symphonia::core::io::MediaSource for RangeProbe {
 enum AudioDecoder {
     Native(Box<dyn Decoder>),
     Opus {
-        decoder: Box<opus_decoder::OpusDecoder>,
+        decoder: Box<opus::Decoder>,
         pcm: Vec<f32>,
         skip: usize,
         gain: f32,
@@ -57,6 +57,11 @@ enum AudioDecoder {
 
 enum Access {
     Sequential,
+    Deferred {
+        input: SharedInput,
+        len: u64,
+        range: (u64, u64),
+    },
     Webm {
         input: SharedInput,
         len: u64,
@@ -87,7 +92,16 @@ impl IndexedAudio {
         len: u64,
         webm: bool,
     ) -> crate::Result<Self> {
+        Self::with_index(input, len, webm, None)
+    }
+    pub(super) fn with_index(
+        input: Box<dyn MediaInput>,
+        len: u64,
+        webm: bool,
+        range: Option<(u64, u64)>,
+    ) -> crate::Result<Self> {
         let mut shared = SharedInput::new(input);
+        let mut fragmented = false;
         let access = if webm {
             Access::Webm {
                 input: shared.clone(),
@@ -98,6 +112,7 @@ impl IndexedAudio {
             // buffer by fetching another block during startup.
             let mut head = vec![0; 16 * 1024];
             let n = shared.read(&mut head)?;
+            fragmented = head[..n].windows(4).any(|w| w == b"mvex");
             shared.rewind()?;
             if let Some(index) = Index::parse(&head[..n], len) {
                 veloce::startup::mark("sidx_ready");
@@ -107,10 +122,19 @@ impl IndexedAudio {
                     base: 0,
                 }
             } else {
-                Access::Sequential
+                if let Some(range) = range.filter(|&(_, end)| end <= len && end > n as u64) {
+                    Access::Deferred {
+                        input: shared.clone(),
+                        len,
+                        range,
+                    }
+                } else {
+                    Access::Sequential
+                }
             }
         };
-        let format = Self::range_format(Box::new(shared), len, webm, false)?;
+        let seekable = !fragmented && matches!(access, Access::Sequential);
+        let format = Self::range_format(Box::new(shared), len, webm, seekable)?;
         Self::probe(format, access)
     }
 
@@ -176,8 +200,15 @@ impl IndexedAudio {
             );
             let skip = usize::from(u16::from_le_bytes([head[10], head[11]])) * channels;
             let gain = 10f32.powf(f32::from(i16::from_le_bytes([head[16], head[17]])) / 5120.);
-            let decoder = opus_decoder::OpusDecoder::new(48000, channels)
-                .map_err(|_| "invalid Opus configuration")?;
+            let decoder = opus::Decoder::new(
+                48000,
+                if channels == 1 {
+                    opus::Channels::Mono
+                } else {
+                    opus::Channels::Stereo
+                },
+            )
+            .map_err(|_| "invalid Opus configuration")?;
             AudioDecoder::Opus {
                 decoder: Box::new(decoder),
                 pcm: Vec::with_capacity(5760 * channels),
@@ -304,6 +335,25 @@ impl IndexedAudio {
     fn prepare_seek(&mut self, ms: u64) -> crate::Result<f64> {
         match &mut self.access {
             Access::Sequential => Ok(0.),
+            Access::Deferred { input, len, range } => {
+                let pos = input.stream_position()?;
+                let mut buf = vec![0; range.1 as usize];
+                input.rewind()?;
+                let result = input.read_exact(&mut buf);
+                input.seek(io::SeekFrom::Start(pos))?;
+                result?;
+                let start = range.0 as usize;
+                if buf.get(start + 4..start + 8) != Some(b"sidx") {
+                    return Err("invalid index range".into());
+                }
+                let index = Index::parse(&buf, *len).ok_or("invalid segment index")?;
+                self.access = Access::Dash {
+                    input: input.clone(),
+                    index,
+                    base: 0,
+                };
+                self.prepare_seek(ms)
+            }
             Access::Webm { input, len } => {
                 // SeekHead may point to Cues at EOF. Follow it only on the
                 // first actual seek, then keep the indexed reader.
@@ -360,8 +410,14 @@ impl IndexedAudio {
     }
 
     pub(super) fn seek(&mut self, ms: u64) -> crate::Result<u64> {
-        let base = self.prepare_seek(ms)?;
-        let relative = (ms as f64 / 1000.0 - base).max(0.);
+        let preroll = if matches!(self.decoder, AudioDecoder::Opus { .. }) {
+            80
+        } else {
+            25
+        };
+        let target = ms.saturating_sub(preroll);
+        let base = self.prepare_seek(target)?;
+        let relative = (target as f64 / 1000.0 - base).max(0.);
         let time = Time::new(relative as u64, relative.fract());
         let found = self.format.seek(
             SeekMode::Accurate,
@@ -373,7 +429,7 @@ impl IndexedAudio {
         match &mut self.decoder {
             AudioDecoder::Native(decoder) => decoder.reset(),
             AudioDecoder::Opus { decoder, skip, .. } => {
-                decoder.reset();
+                decoder.reset_state()?;
                 *skip = 0;
             }
         }
@@ -385,14 +441,18 @@ impl IndexedAudio {
         let actual = self.time_base.calc_time(found.actual_ts);
         let actual_secs = base + actual.seconds as f64 + actual.frac;
         let requested_secs = ms as f64 / 1000.0;
-        let skip = ((requested_secs - actual_secs).max(0.0) * f64::from(self.rate())) as usize;
+        if actual_secs > requested_secs + 0.030 || requested_secs - actual_secs > 1.0 {
+            return Err("unbounded or inaccurate seek".into());
+        }
+        let skip =
+            ((requested_secs - actual_secs).max(0.0) * f64::from(self.rate())).round() as usize;
         let channels = usize::from(self.channels());
         let mut frames = 0;
         while frames < skip {
             let consumed = (skip - frames).min(self.samples().len() / channels);
             self.offset = consumed * channels;
             frames += consumed;
-            if frames < skip && !self.packet()? {
+            if (frames < skip || self.offset == self.samples().len()) && !self.packet()? {
                 return Err("seek past end of media".into());
             }
         }

@@ -72,7 +72,7 @@ impl Index {
             return None;
         }
         let count = (integer(sidx, pos)? & 0xffff) as usize;
-        if !(2..=1024).contains(&count) || sidx.len() != pos + 4 + 12 * count {
+        if !(2..=8192).contains(&count) || sidx.len() != pos + 4 + 12 * count {
             return None;
         }
         let mut start = (end as u64).checked_add(offset)?;
