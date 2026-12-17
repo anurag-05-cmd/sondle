@@ -12,13 +12,17 @@ probe = subprocess.run([app, "engine-headless", "yt:wuRe9VnV1js"], stdin=subproc
                        capture_output=True, text=True, timeout=660)
 # Only numeric timing, byte counts and typed statuses may leave this process.
 metrics = {}
+stages={}
 for line in probe.stderr.splitlines():
     if line.startswith("playback_trace="):
         event = json.loads(line.partition("=")[2])
+        if event["stage"] in {"command","worker","resolver_wait","resolver_acquired","resolver_done","range_start","range_ready","decoder_start","decoder_ready","decoded","submitted"}:
+            stages.setdefault(event["stage"],event["us"])
         if event["stage"] in {"format_aac_lc", "format_opus", "fallback_open_us", "decoder_fallback", "audio_bitrate", "ticket_remaining_s", "range_start",
                               "range_end", "range_headers", "received_bytes", "verified_blocks",
                               "playback_position_ms"}:
             metrics[event["stage"]] = int(event["value"])
+print("Stage times in microseconds",stages)
 print("Last media telemetry", metrics or "no media ticket", flush=True)
 rows = [json.loads(line) for line in probe.stdout.splitlines() if line.startswith("{")]
 if probe.returncode:

@@ -23,11 +23,11 @@ jobs:
       - uses: actions/download-artifact@v8.0.2
         with:
           github-token: ${{ github.token }}
-          run-id: 50093037642
+          run-id: 50095127757
           name: veloce.exe
       - run: |
-          if ((Get-FileHash veloce.exe).Hash -ne '4d2ce032220c34c9013c1104d601e32affcbb3119e1d33ab11150dd780ab7c87') { throw 'Artifact mismatch' }
-          python -u ci/media_latency.py veloce.exe
+          if ((Get-FileHash veloce.exe).Hash -ne '2ad2f0ac7d03e10333982ae352bb6637676120c7b7ebad88d8b8e37b090ab92b') { throw 'Artifact mismatch' }
+          python -u ci/probe_native.py veloce.exe --report-provider
   pace:
     if: github.event_name == 'workflow_dispatch'
     runs-on: windows-2025
