@@ -76,14 +76,13 @@ slint::include_modules!();
 fn playback_message(reason: &str) -> &str {
     match reason {
         "ResolverMissing" => "Sondle could not start the catalogue.",
-        "BootstrapMissing" => {
-            "YouTube Music configuration unavailable. Check for a newer experimental build."
-        }
+        "BootstrapMissing" => "YouTube Music configuration unavailable. Check for updates.",
         "CipheredAudio" => "This recording requires a signature the native player cannot process.",
         "ProtectedAudio" => "This recording requires protected playback.",
         "ExpiredTicket" => "The audio link expired. Select the track again.",
         "LiveStreamOffline" => "This live stream is offline.",
         "ResolverTimeout" => "Audio provider timed out",
+        "MediaGone" => "This audio link is no longer available. Select the song again.",
         "MediaForbidden" => "YouTube refused this audio link (403). Select a different recording.",
         "HttpForbidden" => "YouTube denied access (403). Try another recording.",
         "HttpUnauthorized" => "YouTube needs authentication (401).",
@@ -92,7 +91,14 @@ fn playback_message(reason: &str) -> &str {
         "AgeVerificationRequired" => "Age verification required",
         "Unplayable" => "YouTube declined playback in Sondle.",
         "PlayerError" | "UnsupportedPlayerStatus" => "YouTube returned a player error.",
-        "NoDirectAudio" => "No compatible AAC stream",
+        "NoDirectAudio" => "YouTube supplied no compatible AAC stream for this recording.",
+        "OversizedResponse" => "The provider response exceeded the player’s size limit.",
+        "Media I/O: NotFound" => "Audio file not found. Check its location.",
+        "Media I/O: PermissionDenied" => "Access to the audio source was denied.",
+        "Media I/O: TimedOut" => "The audio connection timed out. Press Play to resume.",
+        "Upstream(408)" | "Upstream(500)" | "Upstream(502)" | "Upstream(503)" | "Upstream(504)" => {
+            "YouTube is temporarily unavailable. Try again shortly."
+        }
         "Network" => "Cannot reach the audio provider",
         "TransientNetwork" => "Provider temporarily unavailable. Try again shortly.",
         "RateLimited" => "Provider rate limit reached. Try later.",
@@ -2996,13 +3002,23 @@ impl State {
             if history_changed {
                 self.save(ui);
             }
+            let finished = matches!(snapshot.phase, PlaybackPhase::Finished);
+            let terminal = finished || matches!(snapshot.phase, PlaybackPhase::Failed(_));
             if let PlaybackPhase::Failed(reason) = &snapshot.phase {
                 ui.set_notice(playback_message(reason).into());
                 self.notice_until = Some(Instant::now() + Duration::from_secs(7));
-            }
-            let finished = matches!(snapshot.phase, PlaybackPhase::Finished);
-            let terminal = finished || matches!(snapshot.phase, PlaybackPhase::Failed(_));
-            if snapshot.decoded_ms > 0 {
+                self.seek_pending = None;
+                // Resume only interrupted transfers. A bad seek or decoder
+                // failure must not send the next Play back to the same error.
+                self.resume_ms = if matches!(
+                    reason.as_str(),
+                    "TransientNetwork" | "Network" | "Media I/O: TimedOut" | "ExpiredTicket"
+                ) {
+                    snapshot.played_ms.max(self.resume_ms)
+                } else {
+                    0
+                };
+            } else if snapshot.decoded_ms > 0 {
                 self.resume_ms = 0;
             }
             self.snapshot = Some(snapshot);
@@ -4171,6 +4187,14 @@ pub fn snapshots(folder: OsString) -> crate::Result<()> {
             }
             save("Home.png")?;
             sample("home")?;
+            window.set_update_version("0.3.0".into());
+            window.set_has_update(true);
+            save("Update-offer.png")?;
+            window.set_update_ready(true);
+            save("Update-ready.png")?;
+            window.set_update_ready(false);
+            window.set_has_update(false);
+            window.set_update_version("".into());
             window.set_theme_mode(1);
             save("Daylight.png")?;
             window.set_theme_mode(0);
@@ -4291,7 +4315,13 @@ pub fn keyboard_probe(audio: OsString, report: OsString) -> crate::Result<()> {
                 s.render(&w);
                 held_updates += 1;
             }
+            if held_updates > 0 && !w.get_home_pressed() && !w.get_has_update() {
+                // Simulate a verified offer only in the isolated UI probe.
+                w.set_update_version("0.3.0".into());
+                w.set_has_update(true);
+            }
             let value = serde_json::json!({
+                "update_notice":w.get_update_notice(),"update_offer":w.get_has_update(),
                 "page":w.get_page(),"recent":slint::Model::row_count(&w.get_picks()),
                 "original":s.list.current.as_ref().is_some_and(|i| i.entry == original),
                 "held_updates":held_updates,"deferred":s.deferred_render,"held":w.get_home_pressed(),

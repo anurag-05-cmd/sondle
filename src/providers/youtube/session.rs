@@ -65,7 +65,7 @@ impl Session {
             .pool_idle_timeout(Duration::from_secs(45))
             .retry(reqwest::retry::never())
             .https_only(true)
-            .user_agent("Sondle/0.1 (native provider experiment)")
+            .user_agent("Sondle (https://github.com/anurag-05-cmd/sondle)")
             .build()
             .map_err(|_| ProviderError::Network)?;
         Ok(Self {
@@ -105,7 +105,13 @@ impl Session {
                         return Err(ProviderError::OversizedResponse);
                     }
                     let mut bytes = Vec::new();
-                    while let Some(chunk) = r.chunk().await.map_err(|_| ProviderError::Network)? {
+                    while let Some(chunk) = r.chunk().await.map_err(|e| {
+                        if e.is_timeout() || e.is_body() {
+                            ProviderError::TransientNetwork
+                        } else {
+                            ProviderError::Network
+                        }
+                    })? {
                         *received += chunk.len() as u64;
                         append(&mut bytes, &chunk, limit)?;
                     }

@@ -78,6 +78,9 @@ and [Manrope’s OFL](https://github.com/google/fonts/blob/main/ofl/manrope/OFL.
   docked or below 880 in any mode, navigation becomes icons. Below 1060 use a
   transient workspace. Closed mode places the seek control below the transport
   inside an 88 px inset bar, capped at 1120 px. Now Playing can use the whole page.
+- Announce verified updates for 15 seconds above the transport without taking
+  focus. Keep a link above Settings until the offer changes. Hide notices during
+  modal work, selection, dragging or a playback alert. Restart only on request.
 - Give artwork the colour budget. No text on unpredictable artwork. Keep gradients
   optional. A single stationary vertical fade spans the top 72% of the shell.
   Fade the selected accent from 9% opacity (5.5% in light mode) to zero.

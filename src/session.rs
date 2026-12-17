@@ -768,7 +768,10 @@ pub fn run_entries(entries: &[Entry], headless: bool, structured: bool) -> crate
                         let kind = error
                             .downcast_ref::<io::Error>()
                             .map(|error| format!("{:?}", error.kind()));
-                        control.emit(format!("session_track_error={track}"), json!({"event":"track_error","track":track,"source":entry.kind(),"io_kind":kind,"reason":"playback_failed"}));
+                        let provider = error
+                            .downcast_ref::<ProviderError>()
+                            .map(ToString::to_string);
+                        control.emit(format!("session_track_error={track}"), json!({"event":"track_error","track":track,"source":entry.kind(),"io_kind":kind,"provider_error":provider,"reason":"playback_failed"}));
                         return if structured {
                             Err("engine track failed".into())
                         } else {
@@ -1129,11 +1132,25 @@ impl Preparation {
         control.attach_cancel(self.stop.clone());
         let handle = self.handle.take().expect("owned preparation");
         let ready = handle.is_finished();
-        let prepared = handle.join().map_err(|_| ProviderError::ResolverFailed)??;
+        let result = handle.join().map_err(|_| ProviderError::ResolverFailed)?;
         self.stop.check()?;
         if media::OFFLINE.load(std::sync::atomic::Ordering::Acquire) {
             return Err("Offline Mode".into());
         }
+        // A speculative fetch is not a playback attempt. Do one normal
+        // foreground open after temporary failures, never after a denial.
+        let prepared = match result {
+            Err(
+                ProviderError::TransientNetwork
+                | ProviderError::Network
+                | ProviderError::Upstream(408 | 500 | 502 | 503 | 504)
+                | ProviderError::ExpiredTicket,
+            ) if self.speculative => {
+                startup::mark("prefetch_unavailable");
+                return Ok(None);
+            }
+            other => other?,
+        };
         if self.speculative {
             if self.started.elapsed() >= Duration::from_secs(900) || !prepared.reusable() {
                 startup::mark("stale_prefix");
@@ -1188,10 +1205,12 @@ impl Lookahead {
             self.native = None;
             self.attempted = None;
         }
-        // Let rapid navigation settle. Short tracks need a head start.
-        if elapsed < Duration::from_millis(750)
-            && duration.is_none_or(|ms| ms.saturating_sub(position) > 3000)
-        {
+        // Resolve close to the transition. Preparing at the beginning of a
+        // long track ages tickets and lets unrelated network outages persist.
+        let Some(remaining) = duration.map(|ms| ms.saturating_sub(position)) else {
+            return;
+        };
+        if remaining > 15_000 || (remaining > 3000 && elapsed < Duration::from_millis(750)) {
             return;
         }
         if let Some(entry) = candidate
@@ -1224,6 +1243,9 @@ fn stop_external_queue(
             | ProviderError::LiveStreamOffline
             | ProviderError::InvalidInput
             | ProviderError::NoDirectAudio
+            | ProviderError::MediaGone
+            | ProviderError::CipheredAudio
+            | ProviderError::ProtectedAudio
     )
 }
 
@@ -1301,7 +1323,10 @@ fn run_gui_queue(
         let mut q = queue.lock().unwrap();
         match control.end() {
             Action::Quit => break,
-            Action::Skip => {} // The explicit command already selected the next item.
+            Action::Skip => {
+                // An explicit selection starts a new sequence of attempts.
+                consecutive_failures = 0;
+            }
             Action::Run => match result {
                 Ok(Some(_)) => {
                     consecutive_failures = 0;
@@ -1325,6 +1350,9 @@ fn run_gui_queue(
                                 )
                             });
                     if service_failure || consecutive_failures >= 3 || q.list.upcoming.is_empty() {
+                        // Reject edits under the same lock as the terminal
+                        // decision so a racing selection can start a new worker.
+                        q.accepting = false;
                         return failure.and_then(|_| Err("track ended without PCM".into()));
                     }
                     q.skipped += 1;
@@ -1439,6 +1467,45 @@ mod tests {
     }
 
     #[test]
+    fn speculative_network_failure_allows_one_normal_open_but_denials_never_do() {
+        let entry = Entry::External("AAAAAAAAAAA".into());
+        for reason in [
+            ProviderError::TransientNetwork,
+            ProviderError::Network,
+            ProviderError::Upstream(503),
+            ProviderError::ExpiredTicket,
+            ProviderError::RateLimited,
+            ProviderError::MediaForbidden,
+            ProviderError::LoginRequired,
+            ProviderError::MediaGone,
+        ] {
+            for speculative in [true, false] {
+                let control = Control::default();
+                assert!(control.begin(1));
+                let mut job = preparation(entry.clone(), move |_| Err(reason));
+                job.speculative = speculative;
+                let result = job.take(&entry, &control);
+                if speculative
+                    && matches!(
+                        reason,
+                        ProviderError::TransientNetwork
+                            | ProviderError::Network
+                            | ProviderError::Upstream(503)
+                            | ProviderError::ExpiredTicket
+                    )
+                {
+                    assert!(matches!(result, Ok(None)));
+                } else {
+                    assert_eq!(
+                        result.err().unwrap().downcast_ref::<ProviderError>(),
+                        Some(&reason)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn changing_queue_cancels_and_reaps_the_previous_preparation() {
         let entry = Entry::External("AAAAAAAAAAA".into());
         let current = Entry::File("fixture".into());
@@ -1517,6 +1584,13 @@ mod tests {
             &current,
             Some(&next)
         ));
+        for error in [
+            ProviderError::MediaGone,
+            ProviderError::ProtectedAudio,
+            ProviderError::CipheredAudio,
+        ] {
+            assert!(!stop_external_queue(&error, 1, &current, Some(&next)));
+        }
         let denied = ProviderError::MediaForbidden;
         assert!(!stop_external_queue(&denied, 1, &current, Some(&next)));
         assert!(stop_external_queue(&denied, 2, &current, Some(&next)));

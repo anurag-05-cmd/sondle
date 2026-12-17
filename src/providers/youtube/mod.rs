@@ -1,4 +1,4 @@
-//! Experimental private Music integration; no verification bypass or helper.
+//! Native Music integration. Only direct, unprotected AAC is supported.
 mod catalog;
 mod protocol;
 mod resolver;
@@ -66,7 +66,10 @@ fn parse_recording(id: &str, value: &serde_json::Value) -> Result<Recording> {
     if meta["videoId"].as_str() != Some(id) {
         return Err(ProviderError::InvalidResponse);
     }
-    if meta["isLive"] == true || meta["isLiveContent"] == true && meta["lengthSeconds"] == "0" {
+    if meta["isLive"] == true
+        || meta["isLiveContent"] == true
+            && (meta["lengthSeconds"] == "0" || meta["lengthSeconds"] == 0)
+    {
         return Err(ProviderError::Unplayable);
     }
     let field = |key: &str| -> Result<String> {
@@ -81,9 +84,10 @@ fn parse_recording(id: &str, value: &serde_json::Value) -> Result<Recording> {
             .filter(|s| !s.is_empty())
             .ok_or(ProviderError::InvalidResponse)
     };
-    let secs = field("lengthSeconds")?
-        .parse::<u64>()
-        .ok()
+    let length = &meta["lengthSeconds"];
+    let secs = length
+        .as_u64()
+        .or_else(|| length.as_str()?.parse().ok())
         .filter(|n| (1..=86400).contains(n))
         .ok_or(ProviderError::InvalidResponse)?;
     let artwork = meta["thumbnail"]["thumbnails"].as_array().and_then(|a| {

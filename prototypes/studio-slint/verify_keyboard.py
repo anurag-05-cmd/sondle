@@ -103,6 +103,19 @@ with tempfile.TemporaryDirectory() as tmp:
         expect(lambda s:s["original"] and s["playing"] and s["position"]>0
                and not s["held"] and not s["deferred"],"Home click did not start the selected track")
         print("home_click_across_refresh=PASS")
+        offer=expect(lambda s:s["update_notice"],"missing signed update notice")
+        # The 1000x700 test window has a 190 px sidebar and an inset transport.
+        height=offer["height"]/offer["scale"]
+        point(785,height-147)
+        user.mouse_event(2,0,0,0,0)
+        user.mouse_event(4,0,0,0,0)
+        expect(lambda s:s["update_offer"] and not s["update_notice"] and s["playing"],
+               "dismissing the update hid the offer or stopped playback")
+        point(42,height-170)
+        user.mouse_event(2,0,0,0,0)
+        user.mouse_event(4,0,0,0,0)
+        expect(lambda s:s["page"]==14 and s["playing"],"sidebar update link did not open release notes")
+        print("update_notice_and_persistent_link=PASS")
     finally:
         proc.terminate()
         proc.wait(timeout=8)

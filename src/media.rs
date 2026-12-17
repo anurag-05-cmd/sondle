@@ -127,17 +127,11 @@ impl Completion {
                 let reader = reader.lock().unwrap();
                 if let Some(kind) = reader.failure.get() {
                     if duration.is_some() {
-                        match kind {
-                            io::ErrorKind::PermissionDenied => {
-                                return Err(reader
-                                    .denial()
-                                    .unwrap_or(veloce::providers::ProviderError::HttpForbidden)
-                                    .into());
-                            }
-                            io::ErrorKind::WouldBlock => {
-                                return Err(veloce::providers::ProviderError::RateLimited.into());
-                            }
-                            _ => {}
+                        if let Some(reason) = reader.denial() {
+                            return Err(reason.into());
+                        }
+                        if *kind == io::ErrorKind::TimedOut {
+                            return Err(veloce::providers::ProviderError::TransientNetwork.into());
                         }
                     }
                     return Err(io::Error::new(*kind, "resumable media read failed").into());
@@ -248,24 +242,24 @@ pub(crate) fn native_open(id: &str, stop: Cancellation) -> crate::Result<Prepare
     eprintln!("playback_provider=innertube");
     let record = recording(id, stop.clone())?;
     record.ticket.ensure_fresh()?;
-    let mut source = record
-        .open_audio(stop)
-        .map_err(|error| match error.kind() {
-            io::ErrorKind::PermissionDenied => record
-                .denial
-                .get()
-                .copied()
-                .unwrap_or(veloce::providers::ProviderError::HttpForbidden),
-            io::ErrorKind::WouldBlock => veloce::providers::ProviderError::RateLimited,
+    let mut source = record.open_audio(stop).map_err(|error| {
+        record.denial.get().copied().unwrap_or(match error.kind() {
             io::ErrorKind::TimedOut => veloce::providers::ProviderError::TransientNetwork,
             _ => veloce::providers::ProviderError::InvalidResponse,
-        })?;
+        })
+    })?;
     let duration = record.song.duration_ms;
     if let Some(expiry) = record.ticket.expires_at {
         let id = id.to_owned();
         source.renew_ticket(expiry, move |stop| {
-            let item = recording(&id, stop.clone())
-                .map_err(|_| io::Error::other("ticket renewal failed"))?;
+            let item = recording(&id, stop.clone()).map_err(|error| {
+                io::Error::other(
+                    error
+                        .downcast_ref::<veloce::providers::ProviderError>()
+                        .copied()
+                        .unwrap_or(veloce::providers::ProviderError::ResolverFailed),
+                )
+            })?;
             if !record.same_audio(&item) {
                 return Err(io::Error::other("recording changed"));
             }

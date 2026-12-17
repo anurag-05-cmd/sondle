@@ -10,6 +10,17 @@ probe = subprocess.run([app, "engine-headless", "yt:wuRe9VnV1js"], stdin=subproc
                        capture_output=True, text=True, timeout=600)
 rows = [json.loads(line) for line in probe.stdout.splitlines() if line.startswith("{")]
 if probe.returncode:
+    # Diagnostic runs distinguish an external refusal from a broken decoder.
+    # The default standalone acceptance check still fails on any incomplete run.
+    reason = next((row.get("provider_error") for row in rows if row.get("event") == "track_error"), None)
+    if sys.argv[2:] == ["--report-provider"] and reason in {
+        "MediaForbidden", "MediaGone", "HttpForbidden", "HttpUnauthorized",
+        "BotVerificationRequired", "LoginRequired", "AgeVerificationRequired",
+        "RateLimited", "Unplayable", "LiveStreamOffline", "TransientNetwork",
+        "Upstream(500)", "Upstream(502)", "Upstream(503)", "Upstream(504)",
+    }:
+        print(f"::warning::Live reference playback unverified ({reason})")
+        raise SystemExit(0)
     # Include only the provider enum. Never print the remote response or URL.
     for line in probe.stderr.splitlines():
         if line.startswith("resolver_result="):

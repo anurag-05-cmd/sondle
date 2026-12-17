@@ -1,13 +1,12 @@
-# Sondle 0.2.1 for Windows x64
+# Sondle 0.2.2 for Windows x64
 
 ## Changelog
 
-- Home keeps your place as covers load. Click a recent recording to play it, or open a mix, album or artist even while recommendations refresh.
-- Track lists, playlist shortcuts and the queue keep their controls in place during artwork updates.
-- A subtle background gradient follows your accent. Original fades to near-black and OLED stays black. Turn gradients off in Settings → Appearance for a flat background.
+- Sondle now shows a notification when a signed update is available. Download it from the notice or use the link above Settings to review the release. Dismissing the notice keeps the link available. Restart and install when you are ready.
+- The player can use a valid AAC stream even when another format in the same response is malformed.
+- Temporary failures while preparing the next song no longer automatically stop the queue. Press Play after an interrupted network transfer to resume from the last played position.
+- Playback now handles servers that return shorter verified byte ranges. Sondle discards unavailable and rate-limited audio links from its cache.
 
 ## Technical details
 
-Artwork requests share a 3 MiB thumbnail budget. Sondle prioritises the current view, skips unused sidebar art and drops stale results after navigation. Home postpones list changes until you release or cancel a press. Playback continues while the list waits.
-
-The update keeps your existing library, playback settings and sign-ins.
+Next-track preparation waits until the final 15 seconds when the duration is known. Authentication, DRM, rate limits and provider refusals are respected. A valid update signature is required before a release is offered. Manual-only and offline preferences remain in effect. Update notifications apply to releases after 0.2.2.

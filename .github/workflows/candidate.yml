@@ -157,6 +157,11 @@
         {
           "name": "Verify range recovery and native engine playback",
           "run": "python ci/test_resumable_transport.py veloce.exe\nif ($LASTEXITCODE) { exit $LASTEXITCODE }\ncurl.exe -q --proto '=https' -fsSL --retry 3 -o baseline.exe https://github.com/anurag-05-cmd/sondle/releases/download/v0.1.2/veloce.exe\nif ($LASTEXITCODE -or (Get-FileHash baseline.exe).Hash -ne '5314b6566095306ba7309e4579bbdc0a7e6af26fac9489fe9e46393795385277') { throw 'Baseline hash mismatch' }\npython ci/test_engine.py veloce.exe baseline.exe"
+        },
+        {
+          "name": "Measure one authorized live playback separately from the offline fixtures",
+          "if": "github.ref == 'refs/heads/release/0.2.2'",
+          "run": "python ci/probe_native.py veloce.exe --report-provider"
         }
       ]
     }

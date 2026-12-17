@@ -80,6 +80,39 @@ impl AudioVersion {
     }
 }
 
+// Match the codec parameter, not a substring of another codec or MIME type.
+fn aac_lc(mime: &str) -> bool {
+    let mut parts = mime.split(';').map(str::trim);
+    if !parts
+        .next()
+        .is_some_and(|m| m.eq_ignore_ascii_case("audio/mp4"))
+    {
+        return false;
+    }
+    parts.filter_map(|p| p.split_once('=')).any(|(key, value)| {
+        let value = value.trim();
+        let codec = value
+            .strip_prefix('"')
+            .and_then(|v| v.strip_suffix('"'))
+            .unwrap_or(value);
+        key.trim().eq_ignore_ascii_case("codecs") && codec.eq_ignore_ascii_case("mp4a.40.2")
+    })
+}
+
+fn expiration(url: &reqwest::Url) -> Result<Option<u64>> {
+    let mut values = url.query_pairs().filter(|(key, _)| key == "expire");
+    let Some((_, first)) = values.next() else {
+        return Ok(None);
+    };
+    if values.next().is_some() {
+        return Err(ProviderError::InvalidResponse);
+    }
+    first
+        .parse()
+        .map(Some)
+        .map_err(|_| ProviderError::InvalidResponse)
+}
+
 // Only accept already-direct, non-DRM AAC URLs. If access is denied or the
 // response contains ciphered-only formats, return a typed failure; do not
 // retry with another identity, forge tokens, or bypass the restriction.
@@ -93,11 +126,9 @@ pub(super) fn select_direct_audio(value: &Value) -> Result<(StreamTicket, Option
     let mut expired = false;
     let mut protected = false;
     let mut ciphered = false;
+    let mut malformed = false;
     for item in formats {
-        if !item["mimeType"]
-            .as_str()
-            .is_some_and(|mime| mime.starts_with("audio/mp4") && mime.contains("mp4a.40.2"))
-        {
+        if !item["mimeType"].as_str().is_some_and(aac_lc) {
             continue;
         }
         if item.get("drmFamilies").is_some() || item.get("licenseInfos").is_some() {
@@ -111,23 +142,21 @@ pub(super) fn select_direct_audio(value: &Value) -> Result<(StreamTicket, Option
         let Some(url) = item["url"].as_str().filter(|url| trusted_media_url(url)) else {
             continue;
         };
-        let bitrate = item["bitrate"].as_u64().unwrap_or(0);
-        if bitrate == 0 || bitrate > 512_000 {
+        let Some(bitrate) = item["bitrate"]
+            .as_u64()
+            .or_else(|| item["averageBitrate"].as_u64())
+            .filter(|rate| (1..=512_000).contains(rate))
+        else {
             continue;
-        }
-        let parsed = reqwest::Url::parse(url).map_err(|_| ProviderError::InvalidResponse)?;
-        let mut expiration = parsed.query_pairs().filter(|(k, _)| k == "expire");
-        let expires_at = match expiration.next() {
-            Some((_, value)) => Some(
-                value
-                    .parse::<u64>()
-                    .map_err(|_| ProviderError::InvalidResponse)?,
-            ),
-            None => None,
         };
-        if expiration.next().is_some() {
-            return Err(ProviderError::InvalidResponse);
-        }
+        let Ok(parsed) = reqwest::Url::parse(url) else {
+            continue;
+        };
+        // A malformed alternative cannot invalidate a different valid stream.
+        let Ok(expires_at) = expiration(&parsed) else {
+            malformed = true;
+            continue;
+        };
         let ticket = StreamTicket {
             url: url.to_owned(),
             bitrate,
@@ -156,6 +185,8 @@ pub(super) fn select_direct_audio(value: &Value) -> Result<(StreamTicket, Option
         ProviderError::ProtectedAudio
     } else if expired {
         ProviderError::ExpiredTicket
+    } else if malformed {
+        ProviderError::InvalidResponse
     } else if ciphered {
         ProviderError::CipheredAudio
     } else {

@@ -261,7 +261,7 @@ impl ResumableReader {
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .timeout(REQUEST_TIMEOUT)
-            .user_agent("Sondle/0.1 (https://github.com/anurag-05-cmd/sondle)")
+            .user_agent("Sondle (https://github.com/anurag-05-cmd/sondle)")
             .default_headers(headers);
         if local {
             builder = builder.no_proxy();
@@ -399,7 +399,14 @@ impl ResumableReader {
                 .as_secs();
             if *expiry <= now.saturating_add(30) {
                 self.cancel.check()?;
-                let (next, until, denial) = renew(&self.cancel)?;
+                let (next, until, denial) = renew(&self.cancel).inspect_err(|error| {
+                    if let Some(reason) = error
+                        .get_ref()
+                        .and_then(|e| e.downcast_ref::<ProviderError>())
+                    {
+                        let _ = self.denial.set(*reason);
+                    }
+                })?;
                 self.denial = denial;
                 if until <= now.saturating_add(30)
                     || next.scheme() != "https"
@@ -537,13 +544,19 @@ async fn fetch_block(
                 },
             ));
         }
+        404 | 410 => {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                ProviderError::MediaGone,
+            ));
+        }
         429 => {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
-                "media rate limited",
+                ProviderError::RateLimited,
             ));
         }
-        500 | 502 | 503 | 504 => return Err(transient("temporary HTTP server error")),
+        408 | 500 | 502 | 503 | 504 => return Err(transient("temporary HTTP server error")),
         _ => return Err(protocol("expected HTTP 206")),
     }
     let headers = response.headers();
@@ -557,7 +570,14 @@ async fn fetch_block(
         .get(CONTENT_RANGE)
         .and_then(|v| parse_range(v.to_str().ok()?))
         .ok_or_else(|| protocol("missing or invalid Content-Range"))?;
-    if total == 0 || actual_start != start || actual_end < start || actual_end != end.min(total - 1)
+    // A CDN may cap a large request at a smaller complete span. Retain all
+    // offset and identity checks, and never accept a truncated response body.
+    // Require at least a prefix-sized range to bound request amplification.
+    if total == 0
+        || actual_start != start
+        || actual_end < start
+        || actual_end > end.min(total - 1)
+        || (actual_end < end.min(total - 1) && actual_end - start < 16 * 1024 - 1)
     {
         return Err(protocol("range offset or length mismatch"));
     }
@@ -759,6 +779,51 @@ mod tests {
         );
         assert_eq!(reader.identity, original);
         assert_eq!(reader.metrics().requests, 1);
+    }
+
+    #[test]
+    fn capped_ranges_continue_at_the_verified_boundary() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/audio", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            for start in [0, 16384, 32768] {
+                let (mut s, _) = listener.accept().unwrap();
+                s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0];
+                    s.read_exact(&mut byte).unwrap();
+                    request.push(byte[0]);
+                    assert!(request.len() < 8192);
+                }
+                let request = String::from_utf8(request).unwrap().to_ascii_lowercase();
+                assert!(request.contains(&format!("range: bytes={start}-")));
+                if start > 0 {
+                    assert!(request.contains("if-range: \"v1\""));
+                }
+                let end = (start + 16383).min(32999);
+                let len = end - start + 1;
+                write!(s, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/33000\r\nContent-Length: {len}\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n").unwrap();
+                s.write_all(&vec![(start / 16384) as u8; len]).unwrap();
+            }
+        });
+        let mut reader = ResumableReader::open(&url, Default::default()).unwrap();
+        let mut body = Vec::new();
+        reader.read_to_end(&mut body).unwrap();
+        assert_eq!(body.len(), 33000);
+        assert!(
+            body.iter()
+                .enumerate()
+                .all(|(i, b)| *b == (i / 16384) as u8)
+        );
+        assert_eq!(reader.metrics().requests, 3);
+        server.join().unwrap();
+        // An expired ticket can encounter a service-level refusal during
+        // renewal. Do not turn it into a generic decoder error or a new GET.
+        reader.renew_ticket(1, |_| Err(io::Error::other(ProviderError::LoginRequired)));
+        assert!(reader.fetch().is_err());
+        assert_eq!(reader.denial(), Some(ProviderError::LoginRequired));
+        assert_eq!(reader.metrics().requests, 3);
     }
 
     #[test]

@@ -370,7 +370,15 @@ impl Updates {
         let (tx, rx) = mpsc::sync_channel(1);
         self.task = Some(rx);
         self.checked = Some(Instant::now());
-        ui.set_update_status("Checking GitHub Releases…".into());
+        ui.set_update_busy(true);
+        ui.set_update_status(
+            if offer.is_some() {
+                "Starting download…"
+            } else {
+                "Checking GitHub Releases…"
+            }
+            .into(),
+        );
         self.bytes.store(0, Ordering::Relaxed);
         let progress = self.bytes.clone();
         std::thread::spawn(move || {
@@ -429,7 +437,7 @@ impl State {
             if KEY.is_some()
                 && u.mode > 0
                 && !u.ready
-                && self.playback.is_none()
+                && (self.playback.is_none() || u.mode == 1 && ui.get_playing())
                 && self.search.is_none()
                 && u.checked
                     .is_none_or(|t| t.elapsed() > Duration::from_secs(86400))
@@ -455,6 +463,7 @@ impl State {
             }
         };
         u.task = None;
+        ui.set_update_busy(false);
         match event {
             Ok(Event::Current) => {
                 ui.set_update_status(concat!("Up to date • ", env!("CARGO_PKG_VERSION")).into())
@@ -474,6 +483,13 @@ impl State {
             }
             Err(e) => ui.set_update_status(e.into()),
         }
+        ui.set_update_version(
+            u.offer
+                .as_ref()
+                .map(|r| r.version.to_string())
+                .unwrap_or_default()
+                .into(),
+        );
         ui.set_update_ready(u.ready);
         ui.set_has_update(u.offer.is_some());
     }

@@ -21,6 +21,8 @@ pub enum ProviderError {
     HttpForbidden,
     /// A single media range was refused, distinct from a player API denial.
     MediaForbidden,
+    /// The provider removed the signed resource or it no longer exists.
+    MediaGone,
     LoginRequired,
     BotVerificationRequired,
     AgeVerificationRequired,

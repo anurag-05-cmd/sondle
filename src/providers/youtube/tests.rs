@@ -245,6 +245,41 @@ fn direct_audio_metadata_and_expiry() {
     ));
 }
 #[test]
+fn malformed_alternatives_do_not_hide_playable_aac() {
+    let id = "AAAAAAAAAAA";
+    for malformed in ["expire=invalid", "expire=42&expire=43"] {
+        let mut data = metadata(id, "180");
+        data["videoDetails"]["lengthSeconds"] = json!(180);
+        let formats = data["streamingData"]["adaptiveFormats"]
+            .as_array_mut()
+            .unwrap();
+        formats[0]["url"] = json!(format!("https://r1.googlevideo.com/a?{malformed}"));
+        formats[1]["mimeType"] = json!("Audio/MP4; codecs = \"MP4A.40.2\"");
+        formats[1]["bitrate"] = Value::Null;
+        formats[1]["averageBitrate"] = json!(128000);
+        let good = formats[1].clone();
+        for unsupported in [
+            "audio/mp4; codecs=mp4a.40.29",
+            "audio/mp4x; codecs=mp4a.40.2",
+        ] {
+            let mut bad = good.clone();
+            bad["mimeType"] = json!(unsupported);
+            bad["bitrate"] = json!(256000);
+            formats.push(bad);
+        }
+        for _ in 0..2 {
+            let item = parse_recording(id, &data).unwrap();
+            assert_eq!(item.ticket.bitrate, 128000);
+            assert_eq!(item.song.duration_ms, Some(180000));
+            data["streamingData"]["adaptiveFormats"]
+                .as_array_mut()
+                .unwrap()
+                .reverse();
+        }
+    }
+}
+
+#[test]
 fn cancelled_request_never_contacts_network() {
     let mut p = LeanProvider::new().unwrap();
     let stop = Cancellation::default();
@@ -276,6 +311,10 @@ fn audio_denial_retires_only_the_refused_ticket_without_replaying() {
         (401, ProviderError::HttpUnauthorized, 0),
         (403, ProviderError::MediaForbidden, 0),
         (403, ProviderError::MediaForbidden, 1),
+        (404, ProviderError::MediaGone, 0),
+        (410, ProviderError::MediaGone, 1),
+        (429, ProviderError::RateLimited, 0),
+        (429, ProviderError::RateLimited, 1),
     ] {
         let id = "AAAAAAAAAAA";
         let mut provider = LeanProvider::new().unwrap();
