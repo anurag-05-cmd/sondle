@@ -2,9 +2,18 @@
 use crate::media::{self, Cancel, Entry};
 use crate::playlist::{Playlist, Repeat};
 use crate::queue::MediaInput;
-use rodio::{Decoder, OutputStreamBuilder, Sink, Source, buffer::SamplesBuffer};
+use rodio::{Decoder, Source};
+#[path = "audio_engine/engine.rs"]
+mod engine;
+#[path = "audio_engine/output.rs"]
+pub(crate) mod output;
+#[path = "audio_engine/pcm.rs"]
+pub(crate) mod pcm;
+use engine::{Phase, play_track};
+use output::Output;
 use serde_json::{Value, json};
 use std::io::{self, Read};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use veloce::providers::ProviderError;
@@ -54,19 +63,19 @@ struct State {
     track: usize,
     cancel: Option<Cancel>,
     decoded_ms: u64,
-    #[cfg(studio_frontend)]
-    played: Arc<std::sync::atomic::AtomicU64>,
+    epoch: u64,
+    anchor_ms: u64,
     pending_seek: Option<u64>,
     indexed_ready: bool,
     seek_failed: bool,
     seek_trace: Trace,
     duration_ms: Option<u64>,
-    phase: &'static str,
-    sink: Option<Arc<Sink>>,
+    phase: Phase,
 }
 
 #[derive(Default)]
 struct Control {
+    clock: Arc<pcm::Clock>,
     accelerated: bool,
     next_trace: Mutex<Trace>,
     state: Mutex<State>,
@@ -76,21 +85,29 @@ struct Control {
     volume: Mutex<Option<f32>>,
     #[cfg(studio_frontend)]
     audio: Mutex<dsp::Profile>,
-    #[cfg(studio_frontend)]
     output: String,
-    #[cfg(studio_frontend)]
     device_lost: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Control {
+    fn output(&self, headless: bool) -> crate::Result<Output> {
+        Output::new(
+            self.clock.clone(),
+            headless,
+            &self.output,
+            self.device_lost.clone(),
+        )
+    }
     fn begin(&self, track: usize) -> bool {
         let mut state = self.state.lock().unwrap();
         if state.action == Action::Quit {
             return false;
         }
+        self.clock.paused.store(false, Ordering::Release);
         *state = State {
             track,
-            phase: "opening",
+            phase: Phase::Resolving,
+            epoch: self.clock.invalidate(),
             ..State::default()
         };
         true
@@ -129,19 +146,6 @@ impl Control {
         );
     }
 
-    fn attach_sink(&self, sink: Arc<Sink>) {
-        let mut state = self.state.lock().unwrap();
-        if state.action != Action::Run {
-            sink.stop();
-        } else if state.paused {
-            sink.pause();
-        }
-        sink.set_volume(self.volume.lock().unwrap().unwrap_or(1.0));
-        #[cfg(studio_frontend)]
-        sink.set_speed(self.audio.lock().unwrap().speed());
-        state.sink = Some(sink);
-    }
-
     fn command(&self, command: &str, id: Option<u64>) {
         let mut state = self.state.lock().unwrap();
         match command {
@@ -155,22 +159,17 @@ impl Control {
                     state.action = Action::Skip;
                 }
                 state.paused = false;
-                if let Some(sink) = &state.sink {
-                    sink.stop();
-                }
+                self.clock.invalidate();
                 if let Some(cancel) = &state.cancel {
                     cancel.cancel();
                 }
             }
             "pause" | "resume" if state.track != 0 && state.action == Action::Run => {
                 state.paused = command == "pause";
-                if let Some(sink) = &state.sink {
-                    if state.paused {
-                        sink.pause();
-                    } else {
-                        sink.play();
-                    }
-                }
+                self.clock.paused.store(
+                    state.paused || state.pending_seek.is_some() || state.phase == Phase::Seeking,
+                    Ordering::Release,
+                );
             }
             "pause" | "resume" | "status" => {}
             _ => {
@@ -181,7 +180,7 @@ impl Control {
         self.emit(
             format!("session_command={command} track={} paused={} action={:?}", state.track, state.paused, state.action),
             json!({"event":"command_ack","id":id,"command":command,"track":state.track,
-                "paused":state.paused,"phase":if state.track == 0 {"idle"} else {state.phase},
+                "paused":state.paused,"phase":if state.track == 0 {"idle"} else {state.phase.label()},
                 "action":format!("{:?}",state.action).to_lowercase(),"decoded_ms":state.decoded_ms}),
         );
         self.changed.notify_all();
@@ -195,7 +194,8 @@ impl Control {
             {
                 token.interrupt_range();
             }
-            state.phase = "seeking";
+            self.clock.paused.store(true, Ordering::Release);
+            state.phase = Phase::Seeking;
             state.seek_failed = false;
             state.seek_trace = Trace::current().or_start("seek_command");
             state.pending_seek = Some(state.duration_ms.map_or(ms, |d| ms.min(d)));
@@ -238,11 +238,11 @@ impl Control {
     fn end(&self) -> Action {
         let mut state = self.state.lock().unwrap();
         state.cancel = None;
-        state.sink = None;
+        self.clock.running.store(false, Ordering::Release);
         state.track = 0;
         // Preserve the last confirmed position and duration for failures.
         // begin() resets both when switching to a different recording.
-        state.phase = "idle";
+        state.phase = Phase::Ended;
         if state.action != Action::Run {
             self.next_trace.lock().unwrap().mark("cancel_done");
         }
@@ -381,376 +381,34 @@ impl Iterator for PlaybackDecoder {
     }
 }
 
-fn play_track(
-    control: &Control,
-    reader: Box<dyn MediaInput>,
-    byte_len: Option<u64>,
-    hint: Option<&str>,
-    completion: &media::Completion,
-    device: Option<&rodio::mixer::Mixer>,
-    mut progress: impl FnMut(u64, Option<u64>),
-) -> crate::Result<Option<Decoded>> {
-    let started = Instant::now();
-    startup::mark("decoder_start");
-    let build = |input: SharedInput| -> crate::Result<Decoder<SharedInput>> {
-        let mut builder = Decoder::builder().with_data(input);
-        if let Some(byte_len) = byte_len {
-            builder = builder.with_byte_len(byte_len).with_seekable(true);
+impl PlaybackDecoder {
+    fn open(
+        reader: Box<dyn MediaInput>,
+        byte_len: Option<u64>,
+        hint: Option<&str>,
+        _completion: &media::Completion,
+    ) -> crate::Result<Self> {
+        if let (Some(len), Some(kind @ ("webm" | "m4a"))) = (byte_len, hint) {
+            return Ok(Self::Indexed(Box::new(IndexedAudio::container(
+                reader,
+                len,
+                kind == "webm",
+            )?)));
         }
-        if let Some(hint) = hint {
-            builder = builder.with_hint(hint);
+        let mut builder = Decoder::builder().with_data(SharedInput::new(reader));
+        if let Some(len) = byte_len {
+            builder = builder.with_byte_len(len).with_seekable(true);
         }
-        Ok(builder.build()?)
-    };
-    let mut source = if let (Some(len), Some("webm")) = (byte_len, hint) {
-        PlaybackDecoder::Indexed(Box::new(IndexedAudio::container(reader, len, true)?))
-    } else if let (Some(len), Some("m4a")) = (byte_len, hint) {
-        startup::mark("progressive");
-        PlaybackDecoder::Indexed(Box::new(IndexedAudio::ranged(reader, len)?))
-    } else if control.gui && byte_len.is_none() {
-        PlaybackDecoder::Indexed(Box::new(IndexedAudio::new(reader)?))
-    } else {
-        PlaybackDecoder::Native(Box::new(build(SharedInput::new(reader, false)?)?))
-    };
-    startup::mark("decoder_ready");
-    control.state.lock().unwrap().indexed_ready = matches!(source, PlaybackDecoder::Indexed(_));
-    let expected = match completion {
-        media::Completion::Http(_, duration) | media::Completion::File(_, duration) => *duration,
-    };
-    let declared_duration = source
-        .total_duration()
-        .map(|d| d.as_secs_f64())
-        .filter(|d| *d > 0.0)
-        .or(expected);
-    control.state.lock().unwrap().duration_ms =
-        declared_duration.map(|seconds| (seconds * 1000.0) as u64);
-    let rate = source.sample_rate();
-    let channels = source.channels();
-    if !(1..=8).contains(&channels) || !(8_000..=192_000).contains(&rate) {
-        return Err("unsupported sample rate or channel count".into());
+        if let Some(kind) = hint {
+            builder = builder.with_hint(kind)
+        }
+        Ok(Self::Native(Box::new(builder.build()?)))
     }
-    // An Opus decode of a 250 ms batch delayed incoming seeks by over
-    // 60 ms even with no network reads. Bound non-interruptible CPU work.
-    let opus = hint == Some("webm");
-    let block = (rate as usize / if opus { 25 } else { 4 }) * usize::from(channels);
-    let (mixer, mut rendered) = rodio::mixer::mixer(channels, rate);
-    let mut sink = Arc::new(Sink::connect_new(device.unwrap_or(&mixer)));
-    startup::mark("sink_ready");
-    if device.is_some() {
-        control.attach_sink(sink.clone());
-    }
-    #[cfg(studio_frontend)]
-    let mut processor = dsp::Processor::new(rate);
-    startup::mark("dsp_ready");
-    let mut seek_trace = None;
-    let mut consumed = (startup::active() && device.is_some())
-        .then(|| Arc::new(std::sync::atomic::AtomicU64::new(0)));
-    let mut count = 0u64;
-    let mut fingerprint = 0xcbf29ce484222325u64;
-    let mut eof = false;
-    let mut first_pcm = true;
-    let mut submitted_since_seek = false;
-    loop {
-        if let Some(stamp) = &consumed {
-            let us = stamp.load(std::sync::atomic::Ordering::Relaxed);
-            if us != 0 {
-                startup::at("output_pull", us);
-                consumed = None;
-            }
-        }
-        if !control.wait_running() {
-            return Ok(None);
-        }
-        let requested = {
-            let mut state = control.state.lock().unwrap();
-            if state.pending_seek.is_some()
-                && let Some(token) = &state.cancel
-            {
-                token.begin_seek();
-            }
-            state.pending_seek.take().map(|ms| (ms, state.seek_trace))
-        };
-        if let Some((ms, trace)) = requested {
-            let prior = {
-                let state = control.state.lock().unwrap();
-                #[cfg(studio_frontend)]
-                let played = state.played.load(std::sync::atomic::Ordering::Relaxed);
-                #[cfg(not(studio_frontend))]
-                let played = state.decoded_ms;
-                if device.is_some() {
-                    played
-                } else {
-                    state.decoded_ms
-                }
-            };
-            let ms =
-                declared_duration.map_or(ms, |d| ms.min(((d * 1000.0) as u64).saturating_sub(50)));
-            let _scope = trace.enter();
-            seek_trace = Some(trace);
-            startup::mark("seek_start");
-            // Flush old audio before seeking, not after a slow network read.
-            // The output stream and decoder stay alive. Only detach an actual
-            // backlog. Sink::clear waits for a paused output to drain.
-            let flush = device.is_some() && !sink.empty();
-            if let Some(mixer) = device.filter(|_| flush) {
-                sink.stop();
-                sink = Arc::new(Sink::connect_new(mixer));
-                control.attach_sink(sink.clone());
-            }
-            startup::mark("seek_flush_done");
-            let landed = match source.seek(ms) {
-                Ok(at) => at,
-                Err(_) if control.state.lock().unwrap().pending_seek.is_some() => continue,
-                Err(_) => {
-                    if control.action() != Action::Run {
-                        return Ok(None);
-                    }
-                    // A demuxer may reject an out-of-index target while the
-                    // previous position is still readable. Restore it in place.
-                    startup::mark("seek_failed");
-                    let mut state = control.state.lock().unwrap();
-                    if state.pending_seek.is_some() {
-                        continue;
-                    }
-                    state.seek_failed = true;
-                    drop(state);
-                    if let media::Completion::Http(reader, _) = completion {
-                        reader.lock().unwrap().restore_after_timeout();
-                    }
-                    match source.seek(prior) {
-                        Ok(at) => at,
-                        Err(_) if control.state.lock().unwrap().pending_seek.is_some() => continue,
-                        Err(_) => return Err(PlaybackFault::Seek.into()),
-                    }
-                }
-            };
-            startup::measure("landed_ms", landed);
-            #[cfg(studio_frontend)]
-            {
-                processor = dsp::Processor::new(rate);
-            }
-            count = landed.saturating_mul(u64::from(rate)) / 1000 * u64::from(channels);
-            let mut state = control.state.lock().unwrap();
-            if state.pending_seek.is_some() {
-                continue;
-            }
-            if state.paused {
-                state.phase = "paused";
-            }
-            state.decoded_ms = count * 1000 / (u64::from(rate) * u64::from(channels));
-            #[cfg(studio_frontend)]
-            {
-                state.played = Arc::new(std::sync::atomic::AtomicU64::new(landed));
-            }
-            eof = false;
-            submitted_since_seek = false;
-            continue;
-        }
-        #[cfg(studio_frontend)]
-        let buffer_blocks = control.audio.lock().unwrap().blocks();
-        #[cfg(not(studio_frontend))]
-        let buffer_blocks = 4;
-        #[cfg(studio_frontend)]
-        if device.is_some() {
-            let target = control.volume.lock().unwrap().unwrap_or(1.);
-            let diff = target - sink.volume();
-            if diff != 0. {
-                sink.set_volume(if diff.abs() < 0.002 {
-                    target
-                } else {
-                    target - diff * 0.65
-                });
-            }
-        }
-        if eof {
-            if device.is_none() || sink.empty() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-            continue;
-        }
-        // Preserve the configured output time budget (six 40 ms chunks
-        // instead of a single 250 ms chunk), including at higher speeds.
-        let buffer_blocks = if opus {
-            buffer_blocks * 6
-        } else {
-            buffer_blocks
-        };
-        if device.is_some() && sink.len() >= buffer_blocks {
-            std::thread::sleep(Duration::from_millis(10));
-            continue;
-        }
-        let frames = if seek_trace.is_some() || (first_pcm && control.gui) {
-            // First 20 ms is sufficient for the mixer. Keep normal blocks
-            // after that, including the real output backpressure policy.
-            (rate as usize / 50) * usize::from(channels)
-        } else {
-            block
-        };
-        let samples: Vec<_> = {
-            let _io = seek_trace.map(Trace::enter);
-            source.by_ref().take(frames).collect()
-        };
-        if !control.wait_running() {
-            return Ok(None);
-        }
-        if let Some(fault) = source.take_failure() {
-            let state = control.state.lock().unwrap();
-            if state.pending_seek.is_some() && state.cancel.as_ref().is_some_and(Cancel::superseded)
-            {
-                continue;
-            }
-            return Err(fault.into());
-        }
-        if samples.is_empty() {
-            if control.state.lock().unwrap().pending_seek.is_some() {
-                continue;
-            }
-            if !submitted_since_seek {
-                return Err(PlaybackFault::PrematureEnd.into());
-            }
-            eof = true;
-            continue;
-        }
-        let len = samples.len();
-        if let Some(trace) = seek_trace {
-            trace.mark("seek_decoded");
-        }
-        if first_pcm {
-            startup::mark("decoded");
-        }
-        for sample in &samples {
-            if !sample.is_finite() {
-                return Err("invalid PCM".into());
-            }
-            // A deterministic regression fingerprint, not a cryptographic digest.
-            fingerprint = (fingerprint ^ u64::from(sample.to_bits())).wrapping_mul(0x100000001b3);
-        }
-        #[cfg(studio_frontend)]
-        let samples = {
-            let mut processed = samples;
-            let profile = *control.audio.lock().unwrap();
-            processor.process(&mut processed, usize::from(channels), rate, profile);
-            processed
-        };
-        let seek_pull;
-        {
-            let mut state = control.state.lock().unwrap();
-            while state.paused && state.action == Action::Run && state.pending_seek.is_none() {
-                state = control.changed.wait(state).unwrap();
-            }
-            if state.action != Action::Run {
-                return Ok(None);
-            }
-            if state.pending_seek.is_some() {
-                count += len as u64;
-                continue;
-            }
-            let buffer = SamplesBuffer::new(channels, rate, samples);
-            #[cfg(studio_frontend)]
-            let buffer = {
-                let clock = state.played.clone();
-                let mut pull = if first_pcm { consumed.clone() } else { None };
-                let base = count * 1000 / (u64::from(rate) * u64::from(channels));
-                buffer
-                    .track_position()
-                    .periodic_access(Duration::from_millis(20), move |audio| {
-                        if let Some(stamp) = pull.take() {
-                            stamp.store(startup::micros(), std::sync::atomic::Ordering::Relaxed);
-                        }
-                        clock.store(
-                            base + audio.get_pos().as_millis() as u64,
-                            std::sync::atomic::Ordering::Relaxed,
-                        );
-                    })
-            };
-            if startup::active()
-                && device.is_some()
-                && !first_pcm
-                && seek_trace.is_none()
-                && sink.empty()
-            {
-                startup::mark("sink_starved");
-            }
-            #[cfg(not(studio_frontend))]
-            if let Some(stamp) = consumed.clone().filter(|_| first_pcm) {
-                let mut stamp = Some(stamp);
-                let traced = buffer.periodic_access(Duration::from_millis(20), move |_| {
-                    if let Some(stamp) = stamp.take() {
-                        stamp.store(startup::micros(), std::sync::atomic::Ordering::Relaxed);
-                    }
-                });
-                sink.append(traced);
-            } else {
-                sink.append(buffer);
-            }
-            #[cfg(studio_frontend)]
-            sink.append(buffer);
-            seek_pull = seek_trace.filter(|_| device.is_none());
-            if let Some(trace) = seek_trace.take() {
-                if let Some(cancel) = &state.cancel {
-                    cancel.end_seek();
-                }
-                trace.mark("seek_submitted");
-            }
-            let first = first_pcm;
-            first_pcm = false;
-            count += len as u64;
-            state.decoded_ms =
-                (count as f64 * 1000.0 / (f64::from(rate) * f64::from(channels))) as u64;
-            state.phase = "playing";
-            submitted_since_seek = true;
-            if first {
-                startup::mark("submitted");
-                if control.gui {
-                    eprintln!(
-                        "audio_decoder_first_pcm_ms={}",
-                        started.elapsed().as_millis()
-                    );
-                }
-                control.emit("session_first_pcm=pass".into(), json!({"event":"first_pcm","track":state.track,"rate":rate,"channels":channels}));
-            }
-        }
-        progress(
-            count * 1000 / (u64::from(rate) * u64::from(channels)),
-            declared_duration.map(|seconds| (seconds * 1000.0) as u64),
-        );
-        if device.is_none() {
-            for i in 0..len {
-                rendered.next().ok_or("headless mixer stopped early")?;
-                if i == 0 && count == len as u64 {
-                    startup::mark("first_mixer_pull");
-                }
-                if i == 0
-                    && let Some(trace) = seek_pull
-                {
-                    trace.mark("seek_mixer_pull");
-                }
-            }
-            let seconds = len as f64 / (f64::from(rate) * f64::from(channels));
-            if !control.accelerated && !control.wait_playback(Duration::from_secs_f64(seconds)) {
-                return Ok(None);
-            }
-        }
-    }
-    if control.action() != Action::Run {
-        return Ok(None);
-    }
-    if count == 0 {
-        return Err("no audio decoded".into());
-    }
-    Ok(Some(Decoded {
-        seconds: count as f64 / (f64::from(rate) * f64::from(channels)),
-        samples: count,
-        fingerprint,
-        declared_duration,
-    }))
 }
-
 fn run_track(
     control: &Control,
     entry: &Entry,
-    device: Option<&rodio::mixer::Mixer>,
+    device: &mut Output,
 ) -> crate::Result<Option<(Decoded, media::Finished)>> {
     run_track_with(control, entry, device, None)
 }
@@ -758,7 +416,7 @@ fn run_track(
 fn run_track_with(
     control: &Control,
     entry: &Entry,
-    device: Option<&rodio::mixer::Mixer>,
+    device: &mut Output,
     mut lookahead: Option<(&Mutex<LiveQueue>, &mut Lookahead)>,
 ) -> crate::Result<Option<(Decoded, media::Finished)>> {
     let started = Instant::now();
@@ -822,6 +480,9 @@ fn run_track_with(
             control.state.lock().unwrap().decoded_ms,
         );
         let finished = completion.finish();
+        if finished.is_err() {
+            control.state.lock().unwrap().phase = Phase::Recoverable;
+        }
         // Only try the same recording's already selected alternate before any PCM.
         // A denied ticket, cancellation, or seek never initiates another request.
         if decoded.is_err()
@@ -882,18 +543,13 @@ fn run_mode(
     accelerated: bool,
 ) -> crate::Result<()> {
     let trace = Trace::start("command");
-    let output = if headless {
-        None
-    } else {
-        Some(OutputStreamBuilder::open_default_stream()?)
-    };
-    let device = output.as_ref().map(|stream| stream.mixer());
     let control = Arc::new(Control {
         structured,
         accelerated,
         next_trace: Mutex::new(trace),
         ..Control::default()
     });
+    let device = &mut control.output(headless)?;
     let input_control = control.clone();
     std::thread::spawn(move || read_commands(input_control));
     let mut completed = 0;
@@ -1118,7 +774,7 @@ impl GuiPlayback {
                         fault.to_string()
                     } else if let Some(io) = error.downcast_ref::<io::Error>() {
                         format!("Media I/O: {:?}", io.kind())
-                    } else if error.is::<rodio::stream::StreamError>() {
+                    } else if error.is::<cpal::DefaultStreamConfigError>() {
                         "Cannot open the audio output device".to_owned()
                     } else {
                         "Could not decode the audio stream".to_owned()
@@ -1129,6 +785,9 @@ impl GuiPlayback {
                     PlaybackPhase::Failed(reason)
                 }
             };
+            if matches!(phase, PlaybackPhase::Failed(_)) {
+                c.state.lock().unwrap().phase = Phase::Terminal;
+            }
             *o.lock().unwrap() = Some(phase);
         });
         Self {
@@ -1194,9 +853,6 @@ impl GuiPlayback {
     pub fn set_audio(&self, profile: dsp::Profile) {
         let profile = profile.bounded();
         *self.control.audio.lock().unwrap() = profile;
-        if let Some(sink) = &self.control.state.lock().unwrap().sink {
-            sink.set_speed(profile.speed());
-        }
     }
     #[cfg(studio_frontend)]
     pub fn lost_device(&self) -> bool {
@@ -1205,14 +861,8 @@ impl GuiPlayback {
             .swap(false, std::sync::atomic::Ordering::Relaxed)
     }
     pub fn set_volume(&self, value: f32) {
-        #[cfg(not(studio_frontend))]
-        let state = self.control.state.lock().unwrap();
         let value = value.clamp(0.0, 1.0);
         *self.control.volume.lock().unwrap() = Some(value);
-        #[cfg(not(studio_frontend))]
-        if let Some(sink) = &state.sink {
-            sink.set_volume(value);
-        }
     }
 
     #[cfg(studio_frontend)]
@@ -1229,11 +879,13 @@ impl GuiPlayback {
                 PlaybackPhase::Opening
             } else if state.paused {
                 PlaybackPhase::Paused
-            } else if state.cancel.as_ref().is_some_and(Cancel::recovering) {
+            } else if matches!(state.phase, Phase::Buffering | Phase::Recoverable)
+                || state.cancel.as_ref().is_some_and(Cancel::recovering)
+            {
                 PlaybackPhase::Recovering
-            } else if state.phase == "seeking" {
+            } else if state.phase == Phase::Seeking {
                 PlaybackPhase::Seeking
-            } else if state.phase == "playing" {
+            } else if matches!(state.phase, Phase::Playing | Phase::Paused) {
                 PlaybackPhase::Playing
             } else {
                 PlaybackPhase::Opening
@@ -1243,14 +895,18 @@ impl GuiPlayback {
             list: queue.list.clone(),
             decoded_ms: state.decoded_ms,
             #[cfg(studio_frontend)]
-            played_ms: state.played.load(std::sync::atomic::Ordering::Relaxed),
+            played_ms: self
+                .control
+                .clock
+                .position(state.epoch)
+                .map_or(state.anchor_ms, |us| us / 1000),
             duration_ms: state.duration_ms,
             phase,
             skipped: queue.skipped,
             #[cfg(studio_frontend)]
             seek_pending: queue.deferred_seek.is_some()
                 || state.pending_seek.is_some()
-                || state.phase == "seeking",
+                || state.phase == Phase::Seeking,
             #[cfg(studio_frontend)]
             seek_failed: state.seek_failed,
         }
@@ -1465,32 +1121,6 @@ fn stop_external_queue(
     )
 }
 
-#[cfg(studio_frontend)]
-fn studio_output(control: &Control) -> crate::Result<rodio::OutputStream> {
-    use cpal::traits::{DeviceTrait, HostTrait};
-    let lost = control.device_lost.clone();
-    let callback = move |_: cpal::StreamError| {
-        lost.store(true, std::sync::atomic::Ordering::Relaxed);
-    };
-    let host = cpal::default_host();
-    if !control.output.is_empty()
-        && let Ok(mut devices) = host.output_devices()
-        && let Some(device) = devices.find(|d| d.name().is_ok_and(|name| name == control.output))
-        && let Ok(stream) = OutputStreamBuilder::from_device(device).and_then(|b| {
-            b.with_error_callback(callback.clone())
-                .open_stream_or_fallback()
-        })
-    {
-        return Ok(stream);
-    }
-    if let Ok(stream) = OutputStreamBuilder::from_default_device()
-        .and_then(|b| b.with_error_callback(callback).open_stream_or_fallback())
-    {
-        return Ok(stream);
-    }
-    Ok(OutputStreamBuilder::open_default_stream()?)
-}
-
 fn run_gui_queue(
     control: &Control,
     queue: &Mutex<LiveQueue>,
@@ -1503,16 +1133,7 @@ fn run_gui_queue(
         lookahead.native = Preparation::launch(entry, Some(initial_trace));
     }
     initial_trace.mark("device_start");
-    let output = if headless {
-        None
-    } else {
-        #[cfg(studio_frontend)]
-        let stream = studio_output(control)?;
-        #[cfg(not(studio_frontend))]
-        let stream = OutputStreamBuilder::open_default_stream()?;
-        Some(stream)
-    };
-    let device = output.as_ref().map(|stream| stream.mixer());
+    let device = &mut control.output(headless)?;
     initial_trace.mark("device_ready");
     let mut consecutive_failures = 0;
     loop {
@@ -1540,7 +1161,7 @@ fn run_gui_queue(
         let (during_seek, pending) = {
             let state = control.state.lock().unwrap();
             (
-                state.phase == "seeking" || state.pending_seek.is_some() || state.seek_failed,
+                state.phase == Phase::Seeking || state.pending_seek.is_some() || state.seek_failed,
                 state.pending_seek,
             )
         };
@@ -1576,7 +1197,13 @@ fn run_gui_queue(
                                     q.list.upcoming.front().map(|i| &i.entry),
                                 )
                             });
-                    if !q.skip_failed
+                    let transport_failure = failure.as_ref().err().is_some_and(|e| {
+                        e.is::<io::Error>()
+                            || e.is::<PlaybackFault>()
+                            || e.is::<cpal::DefaultStreamConfigError>()
+                    });
+                    if transport_failure
+                        || !q.skip_failed
                         || during_seek
                         || service_failure
                         || consecutive_failures >= 3
@@ -1628,7 +1255,7 @@ pub fn queue_probe(entries: Vec<Entry>, script: &str, headless: bool) -> crate::
             ready.byte_len,
             ready.hint,
             &ready.completion,
-            None,
+            &mut control.output(true)?,
             |_, _| control.command("quit", None),
         )?;
         return Ok(());
@@ -1663,7 +1290,7 @@ pub fn queue_probe(entries: Vec<Entry>, script: &str, headless: bool) -> crate::
                         PlaybackPhase::Failed(e) => return Err(e.into()),
                         PlaybackPhase::Paused if step == "paused" => {
                             let state = queue.control.state.lock().unwrap();
-                            if state.pending_seek.is_none() && state.phase != "seeking" {
+                            if state.pending_seek.is_none() && state.phase != Phase::Seeking {
                                 break;
                             }
                         }
@@ -1703,7 +1330,9 @@ pub fn queue_probe(entries: Vec<Entry>, script: &str, headless: bool) -> crate::
 
 /// Deterministic fragmented MP4 seek probe. No sound device or network.
 pub fn indexed_seek_smoke(path: &std::ffi::OsStr) -> crate::Result<()> {
-    let mut audio = IndexedAudio::new(Box::new(std::fs::File::open(path)?))?;
+    let file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    let mut audio = IndexedAudio::container(Box::new(file), len, false)?;
     let per_second = audio.rate() as usize * usize::from(audio.channels());
     let decoded = audio.by_ref().take(per_second * 2).count();
     if decoded != per_second * 2 {
@@ -1906,7 +1535,7 @@ mod tests {
         assert!(control.wait_running());
         let state = control.state.lock().unwrap();
         assert_eq!(state.pending_seek, Some(4000));
-        assert_eq!(state.phase, "seeking");
+        assert_eq!(state.phase, Phase::Seeking);
         assert!(state.paused);
     }
 

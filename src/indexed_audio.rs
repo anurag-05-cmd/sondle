@@ -1,9 +1,6 @@
 //! Indexed AAC/fMP4 playback using the existing Symphonia demuxer.
 //! Probe incrementally, then enable cached random access without a fake length.
-use super::{
-    seek_cache::{DiskReplay, SharedInput},
-    segment_index::Index,
-};
+use super::{seek_cache::SharedInput, segment_index::Index};
 use crate::queue::MediaInput;
 use std::io;
 use std::io::{Read, Seek};
@@ -85,15 +82,12 @@ pub(super) struct IndexedAudio {
 }
 
 impl IndexedAudio {
-    pub(super) fn ranged(input: Box<dyn MediaInput>, len: u64) -> crate::Result<Self> {
-        Self::container(input, len, false)
-    }
     pub(super) fn container(
         input: Box<dyn MediaInput>,
         len: u64,
         webm: bool,
     ) -> crate::Result<Self> {
-        let mut shared = SharedInput::new(input, false)?;
+        let mut shared = SharedInput::new(input);
         let access = if webm {
             Access::Webm {
                 input: shared.clone(),
@@ -118,14 +112,6 @@ impl IndexedAudio {
         };
         let format = Self::range_format(Box::new(shared), len, webm, false)?;
         Self::probe(format, access)
-    }
-
-    pub(super) fn new(input: Box<dyn MediaInput>) -> crate::Result<Self> {
-        let replay = DiskReplay::new(input)?;
-        let ready = replay.index_switch();
-        let format = Self::format(Box::new(replay), false)?;
-        ready.store(true, Ordering::Release);
-        Self::probe(format, Access::Sequential)
     }
 
     fn range_format(

@@ -1,0 +1,154 @@
+//! One process runtime, two pooled clients (loopback never uses a proxy).
+//! A ByteSource can own one read-ahead and one urgent request at most.
+use super::*;
+use tokio::{runtime::Runtime, sync::Semaphore, task::JoinHandle};
+pub(crate) fn runtime() -> io::Result<&'static Runtime> {
+    static RT: OnceLock<io::Result<Runtime>> = OnceLock::new();
+    RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .max_blocking_threads(4)
+            .thread_stack_size(1024 * 1024)
+            .thread_name("sondle-media")
+            .enable_all()
+            .build()
+    })
+    .as_ref()
+    .map_err(|e| io::Error::other(e.to_string()))
+}
+pub fn client(local: bool) -> io::Result<reqwest::Client> {
+    static POOL: [OnceLock<Result<reqwest::Client, reqwest::Error>>; 2] =
+        [const { OnceLock::new() }; 2];
+    POOL[local as usize]
+        .get_or_init(|| {
+            let mut b = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
+                .connect_timeout(Duration::from_secs(3))
+                .read_timeout(Duration::from_secs(4))
+                .timeout(REQUEST_TIMEOUT)
+                .pool_max_idle_per_host(2)
+                .pool_idle_timeout(Duration::from_secs(45))
+                .user_agent("Sondle (https://github.com/anurag-05-cmd/sondle)");
+            if local {
+                b = b.no_proxy()
+            }
+            b.build()
+        })
+        .as_ref()
+        .cloned()
+        .map_err(|_| protocol("HTTP initialization"))
+}
+type Identity = (u64, reqwest::header::HeaderValue);
+pub struct Reply {
+    pub data: Vec<u8>,
+    pub identity: Option<Identity>,
+    pub metrics: Metrics,
+    pub result: io::Result<bool>,
+}
+pub struct Flight {
+    pub start: u64,
+    pub end: u64,
+    task: JoinHandle<Reply>,
+}
+impl Drop for Flight {
+    fn drop(&mut self) {
+        self.task.abort()
+    }
+}
+impl Flight {
+    pub fn ready(&self) -> bool {
+        self.task.is_finished()
+    }
+    pub fn wait(&mut self, cancel: &Cancellation) -> io::Result<Reply> {
+        runtime()?.block_on(cancel.poll_transfer(
+            async {
+                (&mut self.task)
+                    .await
+                    .map_err(|_| io::Error::other("media task stopped"))
+            },
+            true,
+        ))
+    }
+}
+impl ResumableReader {
+    pub(super) fn schedule(&self, start: u64, ahead: bool) -> io::Result<Flight> {
+        static ALL: Semaphore = Semaphore::const_new(3);
+        static BACKGROUND: Semaphore = Semaphore::const_new(2);
+        let cancel = self.cancel.clone();
+        let background = ahead || cancel.background();
+        let client = self.client.clone();
+        let url = self.url.clone();
+        let headers = self.headers.clone();
+        let mut identity = self.identity.clone();
+        let version = self.expected.clone();
+        let mut next = self.cache.next(start);
+        if cancel.0.seeking.load(Ordering::Acquire) {
+            next = Some(next.unwrap_or(u64::MAX).min(start.saturating_add(BLOCK)));
+        }
+        let block = if commons(&url) {
+            COMMONS_BLOCK
+        } else if identity.is_none() && version.is_some() {
+            16384
+        } else if (ahead || version.is_some()) && start != 0 && self.metrics.retries == 0 {
+            256 * 1024
+        } else {
+            BLOCK
+        };
+        let end = start
+            .saturating_add(block)
+            .min(next.unwrap_or(u64::MAX))
+            .min(identity.as_ref().map_or(u64::MAX, |v| v.0));
+        if end <= start {
+            return Err(protocol("empty transfer"));
+        }
+        let denial = self.denial.clone();
+        let trace = crate::startup::Trace::current();
+        let task = runtime()?.spawn(async move {
+            let mut metrics = Metrics::default();
+            let mut data = Vec::new();
+            let result = cancel
+                .run(async {
+                    let _bg = if background {
+                        Some(BACKGROUND.acquire().await.unwrap())
+                    } else {
+                        None
+                    };
+                    let _slot = ALL.acquire().await.unwrap();
+                    if let Some(error) = denial.get() {
+                        return Err(io::Error::new(io::ErrorKind::PermissionDenied, *error));
+                    }
+                    let request = fetch_block(
+                        &client,
+                        &url,
+                        &headers,
+                        (start, end - 1),
+                        version.as_ref(),
+                        &mut identity,
+                        &mut data,
+                        &mut metrics,
+                    );
+                    let mut future = std::pin::pin!(request);
+                    // Restore trace context per poll. Never carry thread-local state across an await.
+                    poll_fn(|cx| {
+                        let _scope = trace.enter();
+                        future.as_mut().poll(cx)
+                    })
+                    .await
+                })
+                .await;
+            if let Err(e) = &result
+                && let Some(reason) = e.get_ref().and_then(|e| e.downcast_ref::<ProviderError>())
+            {
+                let _ = denial.set(*reason);
+            }
+            Reply {
+                data,
+                identity,
+                metrics,
+                result,
+            }
+        });
+        Ok(Flight { start, end, task })
+    }
+}

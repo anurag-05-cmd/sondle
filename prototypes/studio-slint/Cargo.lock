@@ -4555,6 +4555,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "rtrb"
+version = "0.3.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "342e1478a6e1c839e7405033eabfdc954d4d5dabd39f34e83420a43a95acfb04"
+
+[[package]]
 name = "rusqlite"
 version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6057,12 +6063,14 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 name = "veloce"
 version = "0.1.0"
 dependencies = [
+ "cpal",
  "getrandom 0.3.4",
  "httpdate",
  "image",
  "opus-decoder",
  "reqwest",
  "rodio",
+ "rtrb",
  "rustypipe",
  "serde_json",
  "symphonia",
@@ -6086,6 +6094,7 @@ dependencies = [
  "resvg 0.47.0",
  "rfd",
  "rodio",
+ "rtrb",
  "rusqlite",
  "semver",
  "serde",

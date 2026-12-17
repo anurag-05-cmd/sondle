@@ -618,57 +618,68 @@ fn render_source(
     stop_after_first: bool,
     first_pcm: impl FnOnce(),
 ) -> Result<f64> {
-    use rodio::{Sink, buffer::SamplesBuffer};
-
-    let mut first_pcm = Some(first_pcm);
+    let mut first = Some(first_pcm);
     let channels = source.channels();
     let rate = source.sample_rate();
-    if !(1..=8).contains(&channels) || !(8_000..=192_000).contains(&rate) {
-        return Err("unsupported sample rate or channel count".into());
+    if !(1..=8).contains(&channels) || !(8000..=192000).contains(&rate) {
+        return Err("unsupported PCM layout".into());
     }
-    let samples_per_block = (rate as usize / 4) * usize::from(channels);
     #[cfg(windows)]
-    let output = if profile {
+    let mut device = if profile {
         None
     } else {
-        Some(rodio::OutputStreamBuilder::open_default_stream()?)
+        Some(session::output::Output::new(
+            Default::default(),
+            false,
+            "",
+            Default::default(),
+        )?)
     };
     #[cfg(not(windows))]
     if !profile {
         return Err("audio output requires Windows".into());
     }
-
-    let (mixer, mut rendered) = rodio::mixer::mixer(channels, rate);
     #[cfg(windows)]
-    let mixer = output
-        .as_ref()
-        .map(|device| device.mixer().clone())
-        .unwrap_or(mixer);
-    let sink = Sink::connect_new(&mixer);
-    let mut count = 0_u64;
-    let mut peak = 0_f32;
+    let (mut convert, mut stereo) = (session::output::Resampler::default(), Vec::new());
+    let mut input = Vec::with_capacity(512 * channels as usize);
+    let mut count = 0u64;
+    let mut peak = 0f32;
     loop {
-        while !profile && sink.len() >= 4 {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        let samples: Vec<_> = source.by_ref().take(samples_per_block).collect();
-        if samples.is_empty() {
+        input.clear();
+        input.extend(source.by_ref().take(512 * channels as usize));
+        if input.is_empty() {
             break;
         }
-        let len = samples.len();
-        sink.append(SamplesBuffer::new(channels, rate, samples));
-        count += len as u64;
-        if profile {
-            for _ in 0..len {
-                let sample = rendered.next().ok_or("mixer stopped early")?;
-                if !sample.is_finite() {
-                    return Err("invalid PCM".into());
+        for &x in &input {
+            if !x.is_finite() {
+                return Err("invalid PCM".into());
+            }
+            peak = peak.max(x.abs())
+        }
+        #[cfg(windows)]
+        if let Some(out) = &mut device {
+            use session::pcm::{Block, FRAMES};
+            convert.convert(
+                &input,
+                channels as usize,
+                rate as f64 / out.rate as f64,
+                1.,
+                &mut stereo,
+            );
+            for chunk in stereo.chunks(FRAMES) {
+                while out.depth() >= 20 {
+                    out.check()?;
+                    std::thread::sleep(std::time::Duration::from_millis(4))
                 }
-                peak = peak.max(sample.abs());
+                let mut block = Block::new(0, 0);
+                block.len = chunk.len();
+                block.data[..chunk.len()].copy_from_slice(chunk);
+                out.push(block);
             }
         }
-        if let Some(first) = first_pcm.take() {
-            first();
+        count += input.len() as u64;
+        if let Some(f) = first.take() {
+            f()
         }
         if stop_after_first {
             break;
@@ -679,10 +690,15 @@ fn render_source(
     }
     if profile {
         println!("rate={rate} channels={channels} samples={count} peak={peak:.6}");
-    } else {
-        sink.sleep_until_end();
     }
-    Ok(count as f64 / (f64::from(rate) * f64::from(channels)))
+    #[cfg(windows)]
+    if let Some(out) = device {
+        while out.depth() > 0 {
+            out.check()?;
+            std::thread::sleep(std::time::Duration::from_millis(4))
+        }
+    }
+    Ok(count as f64 / (rate as f64 * channels as f64))
 }
 
 fn validate_duration(expected: f64, decoded: f64) -> Result<()> {

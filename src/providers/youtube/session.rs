@@ -45,7 +45,7 @@ fn visitor_data(reply: &Value) -> Result<String> {
 const HOME: &str = "https://music.youtube.com/";
 
 pub(super) struct Session {
-    runtime: tokio::runtime::Runtime,
+    runtime: &'static tokio::runtime::Runtime,
     client: Client,
     pub requests: u64,
     pub bytes: u64,
@@ -69,10 +69,7 @@ impl Session {
             .build()
             .map_err(|_| ProviderError::Network)?;
         Ok(Self {
-            runtime: tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|_| ProviderError::Network)?,
+            runtime: crate::transport::runtime().map_err(|_| ProviderError::Network)?,
             requests: 0,
             bytes: 0,
             stop: Cancellation::default(),
