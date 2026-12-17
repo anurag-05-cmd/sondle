@@ -140,7 +140,7 @@ impl Completion {
                 (
                     *duration,
                     serde_json::json!({
-                        "requests": m.requests, "retries": m.retries,"received_bytes":m.received_bytes,
+                        "requests": m.requests, "retries": m.retries, "cache_hits":m.cache_hits, "at_end":reader.at_end(),"received_bytes":m.received_bytes,
                         "verified_blocks": m.verified_blocks, "discarded_bytes": m.discarded_bytes,
                         "peak_block_bytes": m.peak_block_bytes,
                     }),
@@ -242,6 +242,13 @@ pub(crate) fn native_open(id: &str, stop: Cancellation) -> crate::Result<Prepare
     eprintln!("playback_provider=innertube");
     let record = recording(id, stop.clone())?;
     record.ticket.ensure_fresh()?;
+    veloce::startup::mark("format_aac_lc");
+    veloce::startup::measure("audio_bitrate", record.ticket.bitrate);
+    if let Some(until) = record.ticket.expires_at
+        && let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+    {
+        veloce::startup::measure("ticket_remaining_s", until.saturating_sub(now.as_secs()));
+    }
     let mut source = record.open_audio(stop).map_err(|error| {
         record.denial.get().copied().unwrap_or(match error.kind() {
             io::ErrorKind::TimedOut => veloce::providers::ProviderError::TransientNetwork,

@@ -53,7 +53,7 @@ pub(super) struct IndexedAudio {
     spec: SignalSpec,
     offset: usize,
     duration: Option<Duration>,
-    failure: Option<String>,
+    failure: Option<super::PlaybackFault>,
 }
 
 impl IndexedAudio {
@@ -160,7 +160,7 @@ impl IndexedAudio {
         self.duration
     }
 
-    pub(super) fn take_failure(&mut self) -> Option<String> {
+    pub(super) fn take_failure(&mut self) -> Option<super::PlaybackFault> {
         self.failure.take()
     }
 
@@ -184,8 +184,15 @@ impl IndexedAudio {
         let requested_secs = ms as f64 / 1000.0;
         let skip = ((requested_secs - actual_secs).max(0.0) * f64::from(self.rate())) as usize;
         let channels = usize::from(self.channels());
-        let frames = skip.min(self.buffer.samples().len() / channels);
-        self.offset = frames * channels;
+        let mut frames = 0;
+        while frames < skip {
+            let consumed = (skip - frames).min(self.buffer.samples().len() / channels);
+            self.offset = consumed * channels;
+            frames += consumed;
+            if frames < skip && !self.packet()? {
+                return Err("seek past end of media".into());
+            }
+        }
         Ok(((actual_secs + frames as f64 / f64::from(self.rate())) * 1000.0).round() as u64)
     }
 }
@@ -199,7 +206,7 @@ impl Iterator for IndexedAudio {
                 Ok(true) => {}
                 Ok(false) => return None,
                 Err(error) => {
-                    self.failure = Some(error.to_string());
+                    self.failure = Some(super::PlaybackFault::Decode(error));
                     return None;
                 }
             }

@@ -14,7 +14,8 @@ pub(super) fn browser(url: &str) -> bool {
         || !matches!(
             parsed.host_str(),
             Some(
-                "github.com"
+                "www.youtube.com"
+                    | "github.com"
                     | "dash.cloudflare.com"
                     | "accounts.google.com"
                     | "console.cloud.google.com"

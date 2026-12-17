@@ -41,6 +41,7 @@ struct State {
     played: Arc<std::sync::atomic::AtomicU64>,
     pending_seek: Option<u64>,
     indexed_ready: bool,
+    seek_failed: bool,
     seek_trace: Trace,
     duration_ms: Option<u64>,
     phase: &'static str,
@@ -49,6 +50,7 @@ struct State {
 
 #[derive(Default)]
 struct Control {
+    accelerated: bool,
     next_trace: Mutex<Trace>,
     state: Mutex<State>,
     changed: Condvar,
@@ -177,6 +179,7 @@ impl Control {
                 token.interrupt_range();
             }
             state.phase = "seeking";
+            state.seek_failed = false;
             state.seek_trace = Trace::current().or_start("seek_command");
             state.pending_seek = Some(state.duration_ms.map_or(ms, |d| ms.min(d)));
             self.changed.notify_all();
@@ -220,8 +223,8 @@ impl Control {
         state.cancel = None;
         state.sink = None;
         state.track = 0;
-        state.decoded_ms = 0;
-        state.duration_ms = None;
+        // Preserve the last confirmed position and duration for failures.
+        // begin() resets both when switching to a different recording.
         state.phase = "idle";
         if state.action != Action::Run {
             self.next_trace.lock().unwrap().mark("cancel_done");
@@ -274,6 +277,30 @@ fn read_commands(control: Arc<Control>) {
     // EOF leaves the queue running; a process without stdin is still usable.
 }
 
+#[derive(Debug)]
+enum PlaybackFault {
+    PrematureEnd,
+    Seek,
+    Decode(Box<dyn std::error::Error>),
+}
+impl std::fmt::Display for PlaybackFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::PrematureEnd => "Audio ended early. Press Play to retry.",
+            Self::Seek => "Could not seek. Press Play to resume.",
+            Self::Decode(_) => "Audio decoding failed. Press Play to retry.",
+        })
+    }
+}
+impl std::error::Error for PlaybackFault {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Decode(error) => Some(error.as_ref()),
+            _ => None,
+        }
+    }
+}
+
 struct Decoded {
     seconds: f64,
     samples: u64,
@@ -318,7 +345,7 @@ impl PlaybackDecoder {
         }
     }
 
-    fn take_failure(&mut self) -> Option<String> {
+    fn take_failure(&mut self) -> Option<PlaybackFault> {
         match self {
             Self::Native(_) => None,
             Self::Indexed(s) => s.take_failure(),
@@ -342,7 +369,7 @@ fn play_track(
     reader: Box<dyn MediaInput>,
     byte_len: Option<u64>,
     hint: Option<&str>,
-    expected: Option<f64>,
+    completion: &media::Completion,
     device: Option<&rodio::mixer::Mixer>,
     mut progress: impl FnMut(u64, Option<u64>),
 ) -> crate::Result<Option<Decoded>> {
@@ -368,6 +395,10 @@ fn play_track(
     };
     startup::mark("decoder_ready");
     control.state.lock().unwrap().indexed_ready = matches!(source, PlaybackDecoder::Indexed(_));
+    let expected = match completion {
+        media::Completion::Http(_, duration) => *duration,
+        _ => None,
+    };
     let declared_duration = source
         .total_duration()
         .map(|d| d.as_secs_f64())
@@ -397,6 +428,7 @@ fn play_track(
     let mut fingerprint = 0xcbf29ce484222325u64;
     let mut eof = false;
     let mut first_pcm = true;
+    let mut submitted_since_seek = false;
     loop {
         if let Some(stamp) = &consumed {
             let us = stamp.load(std::sync::atomic::Ordering::Relaxed);
@@ -418,6 +450,20 @@ fn play_track(
             state.pending_seek.take().map(|ms| (ms, state.seek_trace))
         };
         if let Some((ms, trace)) = requested {
+            let prior = {
+                let state = control.state.lock().unwrap();
+                #[cfg(studio_frontend)]
+                let played = state.played.load(std::sync::atomic::Ordering::Relaxed);
+                #[cfg(not(studio_frontend))]
+                let played = state.decoded_ms;
+                if device.is_some() {
+                    played
+                } else {
+                    state.decoded_ms
+                }
+            };
+            let ms =
+                declared_duration.map_or(ms, |d| ms.min(((d * 1000.0) as u64).saturating_sub(50)));
             let _scope = trace.enter();
             seek_trace = Some(trace);
             startup::mark("seek_start");
@@ -433,7 +479,28 @@ fn play_track(
             let landed = match source.seek(ms) {
                 Ok(at) => at,
                 Err(_) if control.state.lock().unwrap().pending_seek.is_some() => continue,
-                Err(e) => return Err(e),
+                Err(_) => {
+                    if control.action() != Action::Run {
+                        return Ok(None);
+                    }
+                    // A demuxer may reject an out-of-index target while the
+                    // previous position is still readable. Restore it in place.
+                    startup::mark("seek_failed");
+                    let mut state = control.state.lock().unwrap();
+                    if state.pending_seek.is_some() {
+                        continue;
+                    }
+                    state.seek_failed = true;
+                    drop(state);
+                    if let media::Completion::Http(reader, _) = completion {
+                        reader.lock().unwrap().restore_after_timeout();
+                    }
+                    match source.seek(prior) {
+                        Ok(at) => at,
+                        Err(_) if control.state.lock().unwrap().pending_seek.is_some() => continue,
+                        Err(_) => return Err(PlaybackFault::Seek.into()),
+                    }
+                }
             };
             startup::measure("landed_ms", landed);
             #[cfg(studio_frontend)]
@@ -442,12 +509,19 @@ fn play_track(
             }
             count = landed.saturating_mul(u64::from(rate)) / 1000 * u64::from(channels);
             let mut state = control.state.lock().unwrap();
+            if state.pending_seek.is_some() {
+                continue;
+            }
+            if state.paused {
+                state.phase = "paused";
+            }
             state.decoded_ms = count * 1000 / (u64::from(rate) * u64::from(channels));
             #[cfg(studio_frontend)]
             {
                 state.played = Arc::new(std::sync::atomic::AtomicU64::new(landed));
             }
             eof = false;
+            submitted_since_seek = false;
             continue;
         }
         #[cfg(studio_frontend)]
@@ -486,15 +560,21 @@ fn play_track(
         if !control.wait_running() {
             return Ok(None);
         }
-        if let Some(error) = source.take_failure() {
+        if let Some(fault) = source.take_failure() {
             let state = control.state.lock().unwrap();
             if state.pending_seek.is_some() && state.cancel.as_ref().is_some_and(Cancel::superseded)
             {
                 continue;
             }
-            return Err(error.into());
+            return Err(fault.into());
         }
         if samples.is_empty() {
+            if control.state.lock().unwrap().pending_seek.is_some() {
+                continue;
+            }
+            if !submitted_since_seek {
+                return Err(PlaybackFault::PrematureEnd.into());
+            }
             eof = true;
             continue;
         }
@@ -579,6 +659,7 @@ fn play_track(
             state.decoded_ms =
                 (count as f64 * 1000.0 / (f64::from(rate) * f64::from(channels))) as u64;
             state.phase = "playing";
+            submitted_since_seek = true;
             if first {
                 startup::mark("submitted");
                 if control.gui {
@@ -604,7 +685,7 @@ fn play_track(
                 }
             }
             let seconds = len as f64 / (f64::from(rate) * f64::from(channels));
-            if !control.wait_playback(Duration::from_secs_f64(seconds)) {
+            if !control.accelerated && !control.wait_playback(Duration::from_secs_f64(seconds)) {
                 return Ok(None);
             }
         }
@@ -667,10 +748,7 @@ fn run_track_with(
         reader,
         byte_len,
         hint,
-        match &completion {
-            media::Completion::Http(_, expected) => *expected,
-            _ => None,
-        },
+        &completion,
         device,
         |position, duration| {
             if (control.gui || control.structured) && first_submission.is_none() {
@@ -696,8 +774,16 @@ fn run_track_with(
     let Some(decoded) = decoded? else {
         return Ok(None);
     };
+    if hint == Some("m4a")
+        && finished.expected_duration.is_none()
+        && decoded.declared_duration.is_none()
+        && finished.metrics["at_end"] != true
+    {
+        return Err(PlaybackFault::PrematureEnd.into());
+    }
     if let Some(duration) = finished.expected_duration.or(decoded.declared_duration) {
-        crate::validate_duration(duration, decoded.seconds)?;
+        crate::validate_duration(duration, decoded.seconds)
+            .map_err(|_| PlaybackFault::PrematureEnd)?;
     }
     Ok(Some((decoded, finished)))
 }
@@ -708,6 +794,27 @@ pub fn run(ids: &[String], headless: bool) -> crate::Result<()> {
 }
 
 pub fn run_entries(entries: &[Entry], headless: bool, structured: bool) -> crate::Result<()> {
+    run_mode(entries, headless, structured, false)
+}
+
+pub fn run_fixture(entries: &[Entry]) -> crate::Result<()> {
+    if !entries.iter().all(|entry| match entry {
+        Entry::File(_) => true,
+        Entry::Http(url) => reqwest::Url::parse(url)
+            .is_ok_and(|u| u.scheme() == "http" && u.host_str() == Some("127.0.0.1")),
+        Entry::External(_) => false,
+    }) {
+        return Err("Only local fixtures can run accelerated".into());
+    }
+    run_mode(entries, true, true, true)
+}
+
+fn run_mode(
+    entries: &[Entry],
+    headless: bool,
+    structured: bool,
+    accelerated: bool,
+) -> crate::Result<()> {
     let trace = Trace::start("command");
     let output = if headless {
         None
@@ -717,6 +824,7 @@ pub fn run_entries(entries: &[Entry], headless: bool, structured: bool) -> crate
     let device = output.as_ref().map(|stream| stream.mixer());
     let control = Arc::new(Control {
         structured,
+        accelerated,
         next_trace: Mutex::new(trace),
         ..Control::default()
     });
@@ -839,12 +947,17 @@ pub struct PlaybackSnapshot {
     pub duration_ms: Option<u64>,
     pub phase: PlaybackPhase,
     pub skipped: u64,
+    #[cfg(studio_frontend)]
+    pub seek_pending: bool,
+    #[cfg(studio_frontend)]
+    pub seek_failed: bool,
 }
 
 struct LiveQueue {
     list: Arc<Playlist>,
     deferred_seek: Option<(Entry, u64)>,
     accepting: bool,
+    skip_failed: bool,
     skipped: u64,
 }
 
@@ -870,6 +983,8 @@ impl GuiPlayback {
             #[cfg(studio_frontend)]
             dsp::Profile::default(),
             #[cfg(studio_frontend)]
+            false,
+            #[cfg(studio_frontend)]
             String::new(),
         )
     }
@@ -879,6 +994,7 @@ impl GuiPlayback {
         headless: bool,
         position_ms: u64,
         #[cfg(studio_frontend)] profile: dsp::Profile,
+        #[cfg(studio_frontend)] skip_failed: bool,
         #[cfg(studio_frontend)] output: String,
     ) -> Self {
         if list.current.is_none() {
@@ -892,8 +1008,13 @@ impl GuiPlayback {
             deferred_seek: None,
             list: Arc::new(list),
             accepting: true,
+            skip_failed: false,
             skipped: 0,
         }));
+        #[cfg(studio_frontend)]
+        {
+            queue.lock().unwrap().skip_failed = skip_failed;
+        }
         let control = Arc::new(Control {
             gui: true,
             next_trace: Mutex::new(Trace::current().or_start("dispatch")),
@@ -919,6 +1040,8 @@ impl GuiPlayback {
                         error.downcast_ref::<veloce::providers::ProviderError>()
                     {
                         format!("{provider:?}")
+                    } else if let Some(fault) = error.downcast_ref::<PlaybackFault>() {
+                        fault.to_string()
                     } else if let Some(io) = error.downcast_ref::<io::Error>() {
                         format!("Media I/O: {:?}", io.kind())
                     } else if error.is::<rodio::stream::StreamError>() {
@@ -926,6 +1049,9 @@ impl GuiPlayback {
                     } else {
                         "Could not decode the audio stream".to_owned()
                     };
+                    if std::env::var_os("SONDLE_PLAYBACK_TRACE").is_some() {
+                        eprintln!("playback_failure={reason}");
+                    }
                     PlaybackPhase::Failed(reason)
                 }
             };
@@ -1015,6 +1141,10 @@ impl GuiPlayback {
         }
     }
 
+    #[cfg(studio_frontend)]
+    pub fn set_skip_failed(&self, enabled: bool) {
+        self.queue.lock().unwrap().skip_failed = enabled;
+    }
     pub fn snapshot(&self) -> PlaybackSnapshot {
         let queue = self.queue.lock().unwrap();
         let state = self.control.state.lock().unwrap();
@@ -1043,6 +1173,12 @@ impl GuiPlayback {
             duration_ms: state.duration_ms,
             phase,
             skipped: queue.skipped,
+            #[cfg(studio_frontend)]
+            seek_pending: queue.deferred_seek.is_some()
+                || state.pending_seek.is_some()
+                || state.phase == "seeking",
+            #[cfg(studio_frontend)]
+            seek_failed: state.seek_failed,
         }
     }
 }
@@ -1321,6 +1457,14 @@ fn run_gui_queue(
         let result = run_track_with(control, &entry, device, Some((queue, &mut lookahead)));
         startup::mark("track_end");
         let mut q = queue.lock().unwrap();
+        let (during_seek, pending) = {
+            let state = control.state.lock().unwrap();
+            startup::measure("playback_position_ms", state.decoded_ms);
+            (
+                state.phase == "seeking" || state.pending_seek.is_some() || state.seek_failed,
+                state.pending_seek,
+            )
+        };
         match control.end() {
             Action::Quit => break,
             Action::Skip => {
@@ -1330,6 +1474,10 @@ fn run_gui_queue(
             Action::Run => match result {
                 Ok(Some(_)) => {
                     consecutive_failures = 0;
+                    if let Some(target) = pending {
+                        q.deferred_seek = Some((entry, target));
+                        continue;
+                    }
                     Arc::make_mut(&mut q.list).advance(true);
                 }
                 failure => {
@@ -1349,7 +1497,12 @@ fn run_gui_queue(
                                     q.list.upcoming.front().map(|i| &i.entry),
                                 )
                             });
-                    if service_failure || consecutive_failures >= 3 || q.list.upcoming.is_empty() {
+                    if !q.skip_failed
+                        || during_seek
+                        || service_failure
+                        || consecutive_failures >= 3
+                        || q.list.upcoming.is_empty()
+                    {
                         // Reject edits under the same lock as the terminal
                         // decision so a racing selection can start a new worker.
                         q.accepting = false;
@@ -1370,12 +1523,16 @@ fn run_gui_queue(
 
 /// Reproduce desktop queue changes without a renderer or profile.
 pub fn queue_probe(entries: Vec<Entry>, script: &str, headless: bool) -> crate::Result<()> {
+    let selection = entries.first().cloned();
+    let queued = entries.len().saturating_sub(1);
     let queue = GuiPlayback::start_at(Playlist::from_entries(entries), 0.02, headless, 0);
     for step in script.split(',') {
         match step {
             "next" => queue.command(PlaybackCommand::Next),
             "prev" => queue.command(PlaybackCommand::Previous),
-            "ready" | "end" => {
+            "pause" => queue.command(PlaybackCommand::Pause),
+            "resume" => queue.command(PlaybackCommand::Resume),
+            "ready" | "end" | "failed" | "paused" => {
                 let since = Instant::now();
                 loop {
                     let s = queue.snapshot();
@@ -1383,7 +1540,23 @@ pub fn queue_probe(entries: Vec<Entry>, script: &str, headless: bool) -> crate::
                         return Err("queue skipped a track".into());
                     }
                     match s.phase {
+                        PlaybackPhase::Failed(e) if step == "failed" => {
+                            if s.list.current.as_ref().map(|i| &i.entry) != selection.as_ref()
+                                || s.list.upcoming.len() != queued
+                                || !s.list.history.is_empty()
+                            {
+                                return Err("failed track changed queue".into());
+                            }
+                            println!("failure_preserved position={} reason={e}", s.decoded_ms);
+                            break;
+                        }
                         PlaybackPhase::Failed(e) => return Err(e.into()),
+                        PlaybackPhase::Paused if step == "paused" => {
+                            let state = queue.control.state.lock().unwrap();
+                            if state.pending_seek.is_none() && state.phase != "seeking" {
+                                break;
+                            }
+                        }
                         PlaybackPhase::Finished if step == "end" && s.skipped == 0 => break,
                         PlaybackPhase::Finished => {
                             return Err("queue ended early or skipped a track".into());
@@ -1391,7 +1564,7 @@ pub fn queue_probe(entries: Vec<Entry>, script: &str, headless: bool) -> crate::
                         PlaybackPhase::Playing if step == "ready" => break,
                         _ => {}
                     }
-                    if step == "ready" && since.elapsed() > Duration::from_secs(60) {
+                    if step != "end" && since.elapsed() > Duration::from_secs(60) {
                         return Err("queue startup timeout".into());
                     }
                     std::thread::sleep(Duration::from_millis(5));
@@ -1515,6 +1688,7 @@ mod tests {
             deferred_seek: None,
             list: Arc::new(list),
             accepting: true,
+            skip_failed: false,
             skipped: 0,
         });
         let job = preparation(entry.clone(), |stop| {

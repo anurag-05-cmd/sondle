@@ -83,7 +83,7 @@ fn playback_message(reason: &str) -> &str {
         "LiveStreamOffline" => "This live stream is offline.",
         "ResolverTimeout" => "Audio provider timed out",
         "MediaGone" => "This audio link is no longer available. Select the song again.",
-        "MediaForbidden" => "YouTube refused this audio link (403). Select a different recording.",
+        "MediaForbidden" => "YouTube refused this audio (403).",
         "HttpForbidden" => "YouTube denied access (403). Try another recording.",
         "HttpUnauthorized" => "YouTube needs authentication (401).",
         "BotVerificationRequired" => "YouTube requires verification",
@@ -351,6 +351,7 @@ struct State {
     cover_job: Option<(String, mpsc::Receiver<Option<String>>)>,
     deferred_render: bool,
     autoplay: bool,
+    skip_failed: bool,
     autoplay_seen: HashSet<Entry>,
     shelf_groups: Vec<Group>,
     menu_group: Option<Group>,
@@ -378,7 +379,7 @@ struct State {
     search_suggestions: Vec<String>,
     search_status: String,
     notice_until: Option<Instant>,
-    seek_pending: Option<(u64, Instant)>,
+    seek_pending: Option<u64>,
     library_path: Option<PathBuf>,
     library_blocked: bool,
     session_blocked: bool,
@@ -439,6 +440,7 @@ impl State {
             cover_job: None,
             deferred_render: false,
             autoplay: !fixture,
+            skip_failed: false,
             autoplay_seen: HashSet::new(),
             shelf_groups: Vec::new(),
             menu_group: None,
@@ -557,6 +559,7 @@ impl State {
         {
             self.ui_zoom = zoom as i32;
         }
+        self.skip_failed = v["skip_failed"].as_bool().unwrap_or(false);
         self.autoplay = v["autoplay"].as_bool().unwrap_or(!self.fixture);
         self.taste.hits = read_items(&v["search_matches"], 40);
         // Replay a small validated set at startup. Only look up new albums on a
@@ -626,7 +629,7 @@ impl State {
             "audio":self.audio.document(),
             "ui_zoom": self.ui_zoom,
             "appearance": self.appearance,
-            "autoplay": self.autoplay,
+            "autoplay": self.autoplay, "skip_failed": self.skip_failed,
             "update_mode":self.updates.mode,"preview_channel":self.updates.preview,
             "history_disabled":self.history_log.disabled,"discord":self.presence.enabled,
             "cloud":self.cloud.metadata,"sync_history":self.cloud.history,
@@ -737,7 +740,7 @@ impl State {
         if self.list.current.is_none() {
             return 0;
         }
-        if let Some((target, _)) = self.seek_pending {
+        if let Some(target) = self.seek_pending {
             return target;
         }
         self.snapshot
@@ -889,6 +892,7 @@ impl State {
             self.fixture,
             self.resume_ms,
             self.audio.profile,
+            self.skip_failed,
             self.audio.output.clone(),
         ));
         self.snapshot = None;
@@ -995,7 +999,7 @@ impl State {
         let target = self.duration().map_or(target, |d| target.min(d));
         if let Some(playback) = &self.playback {
             playback.command(PlaybackCommand::Seek(target));
-            self.seek_pending = Some((target, Instant::now()));
+            self.seek_pending = Some(target);
             self.snapshot = Some(playback.snapshot());
         } else if self.list.current.is_some() {
             self.resume_ms = target;
@@ -2475,6 +2479,7 @@ impl State {
         ui.set_can_undo_queue(self.cleared.is_some());
         ui.set_queue_count(self.list.upcoming.len() as i32);
         ui.set_autoplay(self.autoplay);
+        ui.set_skip_failed(self.skip_failed);
         ui.set_like_count(self.likes.len() as i32);
         ui.set_can_back(!self.back_pages.is_empty());
         ui.set_can_forward(!self.forward_pages.is_empty());
@@ -2915,6 +2920,16 @@ impl State {
             None => "Ready",
         };
         ui.set_status(status.into());
+        let failed = matches!(phase, Some(PlaybackPhase::Failed(_)));
+        ui.set_playback_failed(failed);
+        ui.set_can_open_provider(
+            failed
+                && !self.downloads.offline
+                && matches!(
+                    self.list.current.as_ref().map(|i| &i.entry),
+                    Some(Entry::External(_))
+                ),
+        );
         ui.set_playing(
             self.playback.is_some()
                 && !matches!(
@@ -2939,14 +2954,6 @@ impl State {
         if current.duration != duration {
             current.duration = duration;
             ui.set_current(current);
-        }
-        if self.seek_pending.is_some_and(|(target, when)| {
-            self.snapshot
-                .as_ref()
-                .is_some_and(|s| s.decoded_ms.abs_diff(target) < 750)
-                || when.elapsed() > Duration::from_secs(2)
-        }) {
-            self.seek_pending = None;
         }
         if !ui.get_seeking() && self.seek_pending.is_none() {
             ui.set_elapsed(clock(ms));
@@ -3002,22 +3009,23 @@ impl State {
             if history_changed {
                 self.save(ui);
             }
+            if self.seek_pending.is_some() && !snapshot.seek_pending {
+                self.seek_pending = None;
+                if snapshot.seek_failed {
+                    ui.set_notice("Seek failed. Returned to your previous position.".into());
+                    self.notice_until = Some(Instant::now() + Duration::from_secs(5));
+                }
+            }
             let finished = matches!(snapshot.phase, PlaybackPhase::Finished);
             let terminal = finished || matches!(snapshot.phase, PlaybackPhase::Failed(_));
             if let PlaybackPhase::Failed(reason) = &snapshot.phase {
                 ui.set_notice(playback_message(reason).into());
                 self.notice_until = Some(Instant::now() + Duration::from_secs(7));
                 self.seek_pending = None;
-                // Resume only interrupted transfers. A bad seek or decoder
-                // failure must not send the next Play back to the same error.
-                self.resume_ms = if matches!(
-                    reason.as_str(),
-                    "TransientNetwork" | "Network" | "Media I/O: TimedOut" | "ExpiredTicket"
-                ) {
-                    snapshot.played_ms.max(self.resume_ms)
-                } else {
-                    0
-                };
+                // Keep the audible position, including after a refused seek.
+                if snapshot.played_ms != 0 {
+                    self.resume_ms = snapshot.played_ms;
+                }
             } else if snapshot.decoded_ms > 0 {
                 self.resume_ms = 0;
             }
@@ -3553,6 +3561,26 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
             s.play_item(item);
             s.save(&w);
         }
+    });
+    action!(on_open_provider, |s, w| {
+        if !s.downloads.offline
+            && w.get_can_open_provider()
+            && let Some(Entry::External(id)) = s.list.current.as_ref().map(|item| &item.entry)
+            && catalog::valid_id(id)
+            && !accounts::browser(&format!(
+                "https://www.youtube.com/watch?v={id}&t={}s",
+                s.position_ms() / 1000
+            ))
+        {
+            s.notice(&w, "Could not open your browser");
+        }
+    });
+    action!(on_toggle_skip_failed, |s, w| {
+        s.skip_failed = !s.skip_failed;
+        if let Some(player) = &s.playback {
+            player.set_skip_failed(s.skip_failed);
+        }
+        s.save(&w);
     });
     action!(on_toggle_autoplay, |s, w| {
         s.autoplay = !s.autoplay;
@@ -4416,6 +4444,9 @@ pub fn transition_smoke(path: OsString, headless: bool) -> crate::Result<()> {
     {
         let mut s = state.borrow_mut();
         s.fixture = headless;
+        // This existing smoke checks the opt-in skip policy. Default stop
+        // behavior is independently exercised by the playback fault suite.
+        s.skip_failed = true;
         s.playlists.push(SavedList {
             name: "Transitions".into(),
             description: String::new(),

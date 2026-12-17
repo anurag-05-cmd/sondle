@@ -165,7 +165,8 @@ fn run() -> Result<()> {
         return gui::engine_smoke(entries);
     }
     #[cfg(windows)]
-    if let Some(mode @ ("engine" | "engine-headless")) = command.as_deref().and_then(OsStr::to_str)
+    if let Some(mode @ ("engine" | "engine-headless" | "fixture-fast")) =
+        command.as_deref().and_then(OsStr::to_str)
     {
         let entries = args
             .take(33)
@@ -173,6 +174,9 @@ fn run() -> Result<()> {
             .collect::<Result<Vec<_>>>()?;
         if entries.is_empty() || entries.len() > 32 {
             return Err("engine requires 1-32 media sources".into());
+        }
+        if mode == "fixture-fast" {
+            return session::run_fixture(&entries);
         }
         return session::run_entries(&entries, mode == "engine-headless", true);
     }

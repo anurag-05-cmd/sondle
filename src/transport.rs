@@ -294,6 +294,10 @@ impl ResumableReader {
         Ok(reader)
     }
 
+    pub fn at_end(&self) -> bool {
+        self.offset == self.byte_len()
+    }
+
     pub fn byte_len(&self) -> u64 {
         self.identity.as_ref().expect("validated identity").0
     }
@@ -345,18 +349,30 @@ impl ResumableReader {
     ) {
         self.renewal = Some((expiry, Box::new(renew)));
     }
+    // Only a seek rollback may restart a timed-out transfer. Preserve all
+    // denial and representation errors and the session-wide retry budget.
+    pub fn restore_after_timeout(&mut self) {
+        if self.denial().is_none()
+            && self.failure.get() == Some(&io::ErrorKind::TimedOut)
+            && let Some(failure) = Arc::get_mut(&mut self.failure)
+        {
+            failure.take();
+            self.cancel.0.recovering.store(false, Ordering::Release);
+        }
+    }
+
     fn rotate_block(&mut self) {
         let old = std::mem::take(self.pending.get_mut());
         self.pending.set_position(0);
         if self.retain && !old.is_empty() {
             self.history.push_back((self.block_start, old));
-            while self.history.len() > 24
+            while self.history.len() > 128
                 || self
                     .history
                     .iter()
                     .map(|(_, b)| b.capacity())
                     .sum::<usize>()
-                    > 2 * 1024 * 1024
+                    > 6 * 1024 * 1024
             {
                 // Preserve the initialization segment when possible.
                 let index = usize::from(self.history.len() > 1 && self.history[0].0 == 0);
@@ -397,6 +413,7 @@ impl ResumableReader {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_err(|_| protocol("clock unavailable"))?
                 .as_secs();
+            crate::startup::measure("ticket_remaining_s", expiry.saturating_sub(now));
             if *expiry <= now.saturating_add(30) {
                 self.cancel.check()?;
                 let (next, until, denial) = renew(&self.cancel).inspect_err(|error| {
@@ -524,6 +541,8 @@ async fn fetch_block(
         request = request.header(IF_RANGE, tag.clone());
     }
     crate::startup::measure("range_start", start);
+    crate::startup::measure("range_end", end);
+    crate::startup::measure("received_bytes", metrics.received_bytes);
     let mut response = request.send().await.map_err(|error| {
         if error.is_timeout() || error.is_connect() || error.is_request() {
             transient("transient media request failure")
