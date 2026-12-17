@@ -1715,6 +1715,9 @@ impl State {
                     add(2, "Add to queue");
                 }
             }
+            if !self.library_blocked && self.downloads.eligible(&item.entry).is_some() {
+                add(14, "Download");
+            }
             add(3, "Add to playlist");
             add(
                 4,
@@ -2415,6 +2418,12 @@ impl State {
         let page = ui.get_page();
         self.library_page = self.library_page.min(self.page_count(page) - 1);
         let current_item = self.list.current.clone();
+        ui.set_can_download_current(
+            !self.library_blocked
+                && current_item
+                    .as_ref()
+                    .is_some_and(|item| self.downloads.eligible(&item.entry).is_some()),
+        );
         let current = current_item.as_ref().map_or_else(
             || Track {
                 id: -1,
@@ -3249,7 +3258,15 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
         w.set_actions(ModelRc::new(VecModel::from(rows)));
     });
     action!(on_extra_action, |s, w, id, action| {
-        if action == 13
+        if action == 14 {
+            if !s.fixture
+                && !s.library_blocked
+                && let Some(index) = s.item(id).and_then(|i| s.downloads.eligible(&i.entry))
+            {
+                w.set_downloads_open(true);
+                s.downloads_action(&w, 6, index as i32);
+            }
+        } else if action == 13
             && !s.downloads.offline
             && let Some(seed) = s.item(id)
             && s.taste.music(&seed)
@@ -4283,8 +4300,26 @@ pub fn snapshots(folder: OsString) -> crate::Result<()> {
                 .load(&std::env::temp_dir(), &serde_json::Value::Null);
             window.set_downloads_open(true);
             state.borrow_mut().poll_downloads(&window);
+            assert_eq!(window.get_offline_tracks().row_count(), 0);
             save("Downloads.png")?;
+            // Eligibility and layout can be probed without starting a transfer.
+            let eligible = discovery::open_music()?
+                .pop()
+                .ok_or("empty open catalogue")?;
+            {
+                let mut app = state.borrow_mut();
+                app.list.current = Some(eligible);
+                app.render(&window);
+            }
             window.set_downloads_open(false);
+            window.invoke_navigate(11);
+            assert!(window.get_can_download_current());
+            save("Eligible.png")?;
+            window.set_playback_failed(true);
+            window.set_status("Audio ended early. Press Play to retry.".into());
+            save("Interrupted.png")?;
+            window.set_playback_failed(false);
+            window.invoke_navigate(0);
             window.set_backup_open(true);
             save("Backup.png")?;
             window.set_backup_open(false);
@@ -4722,6 +4757,10 @@ pub fn smoke(path: OsString) -> crate::Result<()> {
             .iter()
             .all(|i| matches!(i.entry, Entry::Http(_)))
     );
+    let open_track = ui.get_songs().row_data(0).unwrap();
+    ui.invoke_prepare_actions(open_track.id, 0);
+    let actions = ui.get_actions();
+    assert!((0..actions.row_count()).any(|i| actions.row_data(i).unwrap().action == 14));
     ui.set_query("fixture".into());
     ui.invoke_search_kind(0);
     ui.set_query("fixture".into());

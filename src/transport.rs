@@ -318,6 +318,11 @@ impl ResumableReader {
             })
     }
 
+    /// A sequential file copy never needs previous blocks for seeking.
+    pub fn disable_history(&mut self) {
+        self.retain = false;
+        self.history.clear();
+    }
     pub fn metrics(&self) -> Metrics {
         self.metrics
     }

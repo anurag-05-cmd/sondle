@@ -1,0 +1,41 @@
+name: Optional paced playback endurance
+on:
+  workflow_dispatch:
+    inputs:
+      candidate:
+        description: Successful Windows candidate run ID
+        type: string
+        required: true
+permissions:
+  contents: read
+  actions: read
+jobs:
+  pace:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Require trusted candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.candidate }}
+        run: |
+          if ($env:RUN_ID -notmatch '^[0-9]+$') { throw 'Invalid ID' }
+          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:RUN_ID" | ConvertFrom-Json
+          if ($run.path -ne '.github/workflows/candidate.yml' -or
+              $run.head_repository.full_name -ne $env:GITHUB_REPOSITORY -or
+              $run.event -ne 'push' -or $run.head_branch -notlike 'release/*' -or
+              $run.conclusion -ne 'success') { throw 'Untrusted candidate' }
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: veloce.exe
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate }}
+          path: candidate
+      - run: python ci/soak_ranges.py candidate/veloce.exe paced.jsonl --fragments 540
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: paced-results
+          path: paced.jsonl

@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 import http.server
 import io
 import math
+import os
 from pathlib import Path
 import random
 import re
@@ -91,6 +92,8 @@ def stress(binary, server):
         server.requests.clear()
         queue("ready,seek=96000,failed", path, "/never")
         assert all(p == path for p, _ in server.requests) and any(n >= 1048576 for _, n in server.requests)
+    # Cross the same 1 MiB boundary with ordinary paced reads after a successful seek.
+    queue("ready,seek=57000,ready,failed", "/403", "/never")
     server.retried = False
     queue("ready,seek=96000,ready,100", "/once")
     assert server.retried
@@ -99,6 +102,11 @@ def stress(binary, server):
     assert not any(p == "/never" for p, _ in server.requests)
     print("Faults retained selection and queue, transient 503 recovered", flush=True)
     queue("ready,pause,seek=94000,paused,resume,ready,100", "/aac")
+    server.requests.clear()
+    replay = queue("ready,seek=96000,ready,seek=20000,ready,seek=96000,ready,100", "/wav")
+    seeks = [o for o in replay if "seek_submitted" in o]
+    assert len(seeks) == 3 and seeks[-1]["ranges"] == 0, seeks
+    print("Replayed 96s seek", seeks[-1]["seek_mixer_pull"], "ms without another request", flush=True)
     rng = random.Random(20261217)
     latencies = []
     for batch in range(10):
@@ -122,11 +130,12 @@ def stress(binary, server):
     print("510 rapid switches, scrub and cancellation passed", flush=True)
     server.delay = .05
     with ThreadPoolExecutor(max_workers=2) as pool:
-        continuous = pool.submit(queue, "ready,66000,ready,100", "/aac")
+        continuous = pool.submit(queue, "ready,68000,past=61000,100", "/aac")
+        os.environ.update(SLINT_BACKEND="winit-software", SONDLE_CAPTURE_SIZE="1280")
         check("studio-snapshots", "stress-render")
         ops = continuous.result()
     assert len([o for o in ops if "submitted" in o]) == 1
-    print("66s paced AAC with concurrent desktop rendering; peak sampled tree bytes", max(peaks))
+    print("68s paced AAC with concurrent desktop rendering; peak sampled tree bytes", max(peaks))
 
 
 if __name__ == "__main__":

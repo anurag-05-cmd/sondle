@@ -125,6 +125,9 @@ impl Completion {
             }
             Self::Http(reader, duration) => {
                 let reader = reader.lock().unwrap();
+                let m = reader.metrics();
+                veloce::startup::measure("received_bytes", m.received_bytes);
+                veloce::startup::measure("verified_blocks", m.verified_blocks);
                 if let Some(kind) = reader.failure.get() {
                     if duration.is_some() {
                         if let Some(reason) = reader.denial() {
@@ -136,7 +139,6 @@ impl Completion {
                     }
                     return Err(io::Error::new(*kind, "resumable media read failed").into());
                 }
-                let m = reader.metrics();
                 (
                     *duration,
                     serde_json::json!({
@@ -214,7 +216,23 @@ pub(crate) fn recording(
         return Err("Offline Mode".into());
     }
     veloce::startup::mark("resolver_wait");
-    let mut guard = POOL.lock().map_err(|_| "Native resolver unavailable")?;
+    // A cancelled speculative worker must not block its owner's join behind
+    // another request (including an unrelated ticket refresh).
+    let mut guard = loop {
+        stop.check()?;
+        if OFFLINE.load(Ordering::Acquire) {
+            return Err("Offline Mode".into());
+        }
+        match POOL.try_lock() {
+            Ok(guard) => break guard,
+            Err(std::sync::TryLockError::WouldBlock) => {
+                std::thread::sleep(std::time::Duration::from_millis(10))
+            }
+            Err(std::sync::TryLockError::Poisoned(_)) => {
+                return Err("Native resolver unavailable".into());
+            }
+        }
+    };
     veloce::startup::mark("resolver_acquired");
     stop.check()?;
     if guard.is_none() {

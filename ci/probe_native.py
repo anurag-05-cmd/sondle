@@ -1,5 +1,6 @@
 """One authorized reference, no access retries or disclosure of signed media URLs."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -7,7 +8,18 @@ import sys
 # Big Buck Bunny, (c) 2008 Blender Foundation, https://peach.blender.org/about/
 app = Path(sys.argv[1]).resolve(strict=True)
 probe = subprocess.run([app, "engine-headless", "yt:wuRe9VnV1js"], stdin=subprocess.DEVNULL,
-                       capture_output=True, text=True, timeout=600)
+                       env=dict(os.environ, SONDLE_PLAYBACK_TRACE="1"),
+                       capture_output=True, text=True, timeout=660)
+# Only numeric timing, byte counts and typed statuses may leave this process.
+metrics = {}
+for line in probe.stderr.splitlines():
+    if line.startswith("playback_trace="):
+        event = json.loads(line.partition("=")[2])
+        if event["stage"] in {"format_aac_lc", "audio_bitrate", "ticket_remaining_s", "range_start",
+                              "range_end", "range_headers", "received_bytes", "verified_blocks",
+                              "playback_position_ms"}:
+            metrics[event["stage"]] = int(event["value"])
+print("Last media telemetry", metrics or "no media ticket", flush=True)
 rows = [json.loads(line) for line in probe.stdout.splitlines() if line.startswith("{")]
 if probe.returncode:
     # Diagnostic runs distinguish an external refusal from a broken decoder.

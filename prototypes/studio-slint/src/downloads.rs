@@ -4,7 +4,7 @@ use super::{Entry, Item, ModelRc, OfflineTrack, PlaybackPhase, State, Studio, Ve
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fs::{self, File},
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -43,7 +43,10 @@ fn sources() -> &'static [Source] {
             .into_iter()
             .filter(|s| {
                 s.license == "CC0-1.0"
-                    && matches!(s.id.as_str(), "piano" | "bitpop" | "bach24")
+                    && (1..=64).contains(&s.id.len())
+                    && s.id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
                     && s.url
                         .starts_with("https://upload.wikimedia.org/wikipedia/commons/")
                     && s.url.ends_with(".wav")
@@ -162,6 +165,9 @@ pub(super) struct Downloads {
     folder: PathBuf,
     limit: u64,
     files: BTreeMap<String, CopyInfo>,
+    // Keep stable catalogue IDs for interrupted requests. Never auto-resume
+    // after restart or store a media URL from the user's library.
+    requested: BTreeSet<String>,
     queue: VecDeque<usize>,
     task: Option<Task>,
     showing: bool,
@@ -183,18 +189,29 @@ impl Downloads {
             .filter(|n| matches!(n, 16 | 32 | 64 | 128))
             .unwrap_or(64);
         self.offline = v["offline"].as_bool().unwrap_or(false);
+        if let Some(ids) = v["requested"].as_array() {
+            for id in ids.iter().take(sources().len()).filter_map(|v| v.as_str()) {
+                if sources().iter().any(|s| s.id == id) {
+                    self.requested.insert(id.to_owned());
+                }
+            }
+        }
         for s in sources() {
             if let Ok(info) = serde_json::from_value::<CopyInfo>(v["files"][&s.id].clone())
                 && info.bytes <= 128 * MIB
-                && self.present(s, &info)
             {
-                self.files.insert(s.id.clone(), info);
+                if self.present(s, &info) {
+                    self.files.insert(s.id.clone(), info);
+                    self.requested.remove(&s.id);
+                } else {
+                    self.requested.insert(s.id.clone());
+                }
             }
         }
         crate::media::OFFLINE.store(self.offline, Ordering::Release);
     }
     pub fn save(&self) -> serde_json::Value {
-        serde_json::json!({"folder":self.folder,"limit":self.limit,"files":self.files,"offline":self.offline})
+        serde_json::json!({"folder":self.folder,"limit":self.limit,"files":self.files,"requested":self.requested,"offline":self.offline})
     }
     fn path(&self, s: &Source) -> PathBuf {
         self.folder.join(format!("Sondle-{}.wav", s.id))
@@ -221,11 +238,27 @@ impl Downloads {
             item.subtitle.clone_from(&s.artist);
         }
     }
+    pub(super) fn eligible(&self, entry: &Entry) -> Option<usize> {
+        let Entry::Http(url) = entry else {
+            return None;
+        };
+        if self.offline {
+            return None;
+        }
+        sources()
+            .iter()
+            .position(|s| &s.url == url && !self.files.contains_key(&s.id))
+            .filter(|i| !self.queue.contains(i) && self.task.as_ref().is_none_or(|t| t.index != *i))
+    }
     fn display(&mut self, w: &Studio) {
         let mut rows = Vec::new();
         for (i, s) in sources().iter().enumerate() {
             let ready = self.files.contains_key(&s.id);
+            if !ready && !self.requested.contains(&s.id) {
+                continue;
+            }
             rows.push(OfflineTrack {
+                source_index: i as i32,
                 title: s.title.as_str().into(),
                 artist: s.artist.as_str().into(),
                 ready,
@@ -258,8 +291,9 @@ impl Downloads {
             && !self.queue.contains(&i)
             && self.task.as_ref().is_none_or(|j| j.index != i)
         {
+            self.requested.insert(sources()[i].id.clone());
             self.queue.push_back(i);
-            self.status = "Waiting for playback to settle…".into();
+            self.status = "Queued. Playback takes priority.".into();
         }
     }
     fn launch(&mut self, index: usize, remove: bool) {
@@ -294,8 +328,9 @@ impl Downloads {
                     }
                     return Ok(None);
                 }
-                let reader = ResumableReader::open(&s.url, state.cancel.clone())
+                let mut reader = ResumableReader::open(&s.url, state.cancel.clone())
                     .map_err(|_| "Recording unavailable. Select Download to retry.")?;
+                reader.disable_history();
                 let total = reader.byte_len();
                 stage(reader, total, remaining, &path, &state).map(Some)
             })();
@@ -342,11 +377,6 @@ impl State {
                     "Online Mode on."
                 }
                 .into();
-            }
-            1 => {
-                for i in 0..sources().len() {
-                    d.enqueue(i)
-                }
             }
             2 => {
                 d.paused = !d.paused;
@@ -395,14 +425,30 @@ impl State {
                 d.status =
                     "Remove existing downloads and clear the queue before changing folders.".into()
             }
-            6..=8 if (index as usize) < sources().len() => {
+            6..=9 if (index as usize) < sources().len() => {
                 let i = index as usize;
                 let s = &sources()[i];
                 match action {
                     6 => d.enqueue(i),
+                    9 if !d.files.contains_key(&s.id) => {
+                        if let Some(task) = d.task.as_ref().filter(|t| t.index == i) {
+                            task.progress.cancel.cancel();
+                            d.status = "Cancelling…".into();
+                        } else if d.queue.contains(&i) {
+                            d.queue.retain(|n| *n != i);
+                            d.status = "Cancelled.".into();
+                        } else {
+                            d.requested.remove(&s.id);
+                            d.status.clear();
+                        }
+                        if d.queue.is_empty() && d.task.is_none() {
+                            d.paused = false;
+                        }
+                    }
                     7 if d.files.contains_key(&s.id) => {
                         if !d.present(s, &d.files[&s.id]) {
                             d.files.remove(&s.id);
+                            d.requested.insert(s.id.clone());
                             d.status="File missing or changed. Check the folder before downloading again.".into();
                         } else {
                             let item = Item {
@@ -430,7 +476,7 @@ impl State {
             }
             _ => d.status = "Finish or cancel downloads first.".into(),
         }
-        if matches!(action, 0 | 4 | 5 | 7) && self.save_library().is_err() {
+        if matches!(action, 0 | 4..=7 | 9) && self.save_library().is_err() {
             self.downloads.status = "Could not save download preferences.".into()
         }
         self.downloads.display(w);
@@ -469,6 +515,7 @@ impl State {
             if let Some(result) = result {
                 match result {
                     Ok(Some(info)) => {
+                        d.requested.remove(&source.id);
                         d.files.insert(source.id.clone(), info);
                         d.status = format!("{} is available offline.", source.title)
                     }
@@ -495,6 +542,12 @@ impl State {
                 if visible {
                     self.downloads.display(w)
                 }
+                w.set_can_download_current(
+                    self.list
+                        .current
+                        .as_ref()
+                        .is_some_and(|item| self.downloads.eligible(&item.entry).is_some()),
+                );
                 return;
             }
             let total = task.progress.total.load(Ordering::Relaxed);
@@ -560,14 +613,37 @@ mod tests {
     use super::*;
     #[test]
     fn entitlement_is_limited_to_reviewed_recordings() {
-        assert_eq!(sources().len(), 3);
+        assert!(!sources().is_empty());
         assert!(sources().iter().all(|s| s.license == "CC0-1.0"));
+        let mut library = Downloads::default();
+        let last = sources().len() - 1;
+        let item = Entry::Http(sources()[last].url.clone());
+        assert_eq!(library.eligible(&item), Some(last));
+        assert_eq!(
+            library.eligible(&Entry::External("AAAAAAAAAAA".into())),
+            None
+        );
+        assert_eq!(
+            library.eligible(&Entry::Http(format!("{}?foreign", sources()[last].url))),
+            None
+        );
+        library.enqueue(last);
+        library.enqueue(last);
+        assert_eq!(library.queue.len(), 1);
+        assert_eq!(library.eligible(&item), None);
+        assert_eq!(library.save()["requested"][0], sources()[last].id);
+        assert!(!library.save().to_string().contains("https://"));
+        library.queue.clear();
+        assert_eq!(library.eligible(&item), Some(last));
+        library.offline = true;
+        assert_eq!(library.eligible(&item), None);
     }
     #[test]
     fn bounded_verified_publication() {
         let folder = std::env::temp_dir().join(format!("sondle-copy-{}", std::process::id()));
         fs::create_dir(&folder).unwrap();
-        let path = folder.join("copy.wav");
+        let source = &sources()[sources().len() - 1];
+        let path = folder.join(format!("Sondle-{}.wav", source.id));
         let mut body = [0u8; 64];
         body[..4].copy_from_slice(b"RIFF");
         body[8..12].copy_from_slice(b"WAVE");
@@ -578,6 +654,21 @@ mod tests {
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
         let a = stage(&body[..], 64, 64, &path, &p).unwrap();
         assert!(verify(&path, &a));
+        let mut prior = Downloads {
+            folder: folder.clone(),
+            limit: 64,
+            ..Default::default()
+        };
+        prior.files.insert(source.id.clone(), a.clone());
+        let mut data = prior.save();
+        data.as_object_mut().unwrap().remove("requested");
+        let mut loaded = Downloads::default();
+        loaded.load(&folder, &data);
+        let mut item = Item::from(Entry::Http(source.url.clone()));
+        assert_eq!(loaded.eligible(&item.entry), None);
+        loaded.local(&mut item);
+        assert_eq!(item.entry, Entry::File(path.clone().into_os_string()));
+        assert_eq!(loaded.used(), 64);
         assert!(stage(&body[..], 64, 64, &path, &p).is_err());
         body[12] = 1;
         fs::write(&path, body).unwrap();

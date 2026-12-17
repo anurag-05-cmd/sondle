@@ -2,7 +2,7 @@ import { DeckTabs, KeyTarget, Label, Cover, IconButton, Nav, Primary, Range } fr
 import { Appearance } from "appearance.slint";
 import { Theme } from "theme.slint";
 // Sondle desktop. Logical dimensions are shared with the keyboard and drag probes.
-export struct OfflineTrack { title: string, artist: string, ready: bool, queued: bool, confirm: bool }
+export struct OfflineTrack { source-index: int, title: string, artist: string, ready: bool, queued: bool, confirm: bool }
 export struct ChoiceRow { label: string, action: int }
 export struct Track { id: int, title: string, artist: string, album: string, duration: string, seconds: int, art: int, queued: bool, liked: bool, cover: image, has-cover: bool }
 export struct Collection { id: int, badge: string, title: string, subtitle: string, art: int, cover: image, has-cover: bool }
@@ -375,6 +375,7 @@ export component Studio inherits Window {
     in-out property <bool> confirm-deletion;
     in-out property <bool> downloads-open;
     in property <bool> offline-mode;
+    in property <bool> can-download-current;
     in property <[OfflineTrack]> offline-tracks;
     in property <bool> download-busy;
     in property <bool> download-paused;
@@ -904,7 +905,8 @@ export component Studio inherits Window {
                 }
                 if root.current.id >= 0: HorizontalLayout {
                     x: (parent.width - self.width)/2; y: parent.lead + parent.edge + 92px * Theme.ui-scale;
-                    spacing: 14px * Theme.ui-scale; height: 36px * Theme.ui-scale; width: 178px * Theme.ui-scale;
+                    spacing: 14px * Theme.ui-scale; height: 36px * Theme.ui-scale; width: (root.can-download-current ? 226px : 178px) * Theme.ui-scale;
+                    if root.can-download-current: IconButton { label: "Download"; glyph: @image-url("assets/down.svg"); clicked => { root.extra-action(root.current.id,14); } }
                     IconButton { label: root.liked ? "Unlike song" : "Like song"; glyph: @image-url("assets/heart.svg"); heart: true; active: root.liked; clicked => { root.toggle-like(); } }
                     IconButton { label: "Add to playlist"; glyph: @image-url("assets/plus.svg"); clicked => { root.choose-playlist(root.current.id); } }
                     IconButton { label: "Show lyrics"; glyph: @image-url("assets/wave.svg"); active: root.show-lyrics; clicked => { root.lyric-action(-1); } }
@@ -1400,7 +1402,7 @@ export component Studio inherits Window {
         x: 0px; y: 0px; width: parent.width; height: parent.height; background: #00000088;
         TouchArea { clicked => { root.downloads-open = false; } }
         Rectangle {
-            width: min(590px * Theme.ui-scale, parent.width - 32px); height: min(530px * Theme.ui-scale, parent.height - 32px);
+            width: min(590px * Theme.ui-scale, parent.width - 32px); height: min((356px + min(root.offline-tracks.length, 3)*61px) * Theme.ui-scale, parent.height - 32px);
             x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
             background: Theme.rail; border-radius: 14px; border-width: 1px; border-color: Theme.line;
             TouchArea {}
@@ -1412,17 +1414,18 @@ export component Studio inherits Window {
                 Nav { x: 0px; y: 0px; width: parent.width/2; label: root.offline-mode ? "Offline Mode on" : "Offline Mode off"; active: root.offline-mode; glyph: @image-url("assets/panel.svg"); clicked => { root.download-action(0,0); } }
                 Nav { x: parent.width/2; y: 0px; width: parent.width/2; label: "Limit   " + root.download-storage; glyph: @image-url("assets/disc.svg"); clicked => { root.download-action(4,0); } }
                 Nav { x: 0px; y: 41px * Theme.ui-scale; width: parent.width; label: "Change folder   ·   " + root.download-path; glyph: @image-url("assets/forward.svg"); clicked => { root.download-action(5,0); } }
-                Label { x: 4px; y: 83px * Theme.ui-scale; width: parent.width - 8px; height: 46px * Theme.ui-scale; color: Theme.muted; wrap: word-wrap; font-size: 13px * Theme.ui-scale; text: "Open music from Wikimedia Commons · Original WAV · CC0. Offline Mode stops streams and uses local files."; }
+                Label { x: 4px; y: 83px * Theme.ui-scale; width: parent.width - 8px; height: 46px * Theme.ui-scale; color: Theme.muted; wrap: word-wrap; font-size: 13px * Theme.ui-scale; text: root.offline-tracks.length == 0 ? "No downloads yet. Choose Download from a song’s menu or Now Playing when the recording allows offline copies." : "Saved on this device and pending transfers"; }
                 for track[i] in root.offline-tracks: Rectangle {
                     x: 0px; y: (135px + 61px * i) * Theme.ui-scale; height: 56px * Theme.ui-scale; width: parent.width; background: Theme.panel; border-radius: 8px * Theme.ui-scale;
                     Label { x: 12px * Theme.ui-scale; y: 5px * Theme.ui-scale; width: parent.width - 198px * Theme.ui-scale; height: 23px * Theme.ui-scale; text: track.title; font-weight: 600; }
                     Label { x: 12px * Theme.ui-scale; y: 28px * Theme.ui-scale; width: parent.width - 198px * Theme.ui-scale; height: 20px * Theme.ui-scale; text: track.artist; color: Theme.muted; font-size: 12px * Theme.ui-scale; }
-                    if !track.queued: Nav { x: parent.width - 179px * Theme.ui-scale; y: 9px * Theme.ui-scale; width: 128px * Theme.ui-scale; label: track.ready ? "Play" : "Download"; glyph: track.ready ? @image-url("assets/forward.svg") : @image-url("assets/down.svg"); clicked => { root.download-action(track.ready ? 7 : 6,i); } }
-                    if track.ready && !track.queued: IconButton { x: parent.width - 47px * Theme.ui-scale; y: 10px * Theme.ui-scale; label: track.confirm ? "Confirm removal" : "Remove download"; glyph: track.confirm ? @image-url("assets/check.svg") : @image-url("assets/trash.svg"); clicked => { root.download-action(8,i); } }
-                    if track.queued: Label { x: parent.width - 146px * Theme.ui-scale; y: 10px * Theme.ui-scale; width: 140px * Theme.ui-scale; height: 36px * Theme.ui-scale; text: "In queue"; color: Theme.accent; }
+                    if !track.queued: Nav { x: parent.width - 179px * Theme.ui-scale; y: 9px * Theme.ui-scale; width: 128px * Theme.ui-scale; available: track.ready || !root.offline-mode; label: track.ready ? "Play" : "Retry"; glyph: track.ready ? @image-url("assets/forward.svg") : @image-url("assets/down.svg"); clicked => { root.download-action(track.ready ? 7 : 6,track.source-index); } }
+                    if track.ready && !track.queued: IconButton { x: parent.width - 47px * Theme.ui-scale; y: 10px * Theme.ui-scale; label: track.confirm ? "Confirm removal" : "Remove download"; glyph: track.confirm ? @image-url("assets/check.svg") : @image-url("assets/trash.svg"); clicked => { root.download-action(8,track.source-index); } }
+                    if track.queued: Label { x: parent.width - 173px * Theme.ui-scale; y: 10px * Theme.ui-scale; width: 122px * Theme.ui-scale; height: 36px * Theme.ui-scale; text: track.ready ? "Checking" : root.download-paused ? "Paused" : "In queue"; color: Theme.accent; }
+                    if !track.ready: IconButton { x: parent.width - 47px * Theme.ui-scale; y: 10px * Theme.ui-scale; label: track.queued ? "Cancel download" : "Dismiss"; glyph: @image-url("assets/close.svg"); clicked => { root.download-action(9,track.source-index); } }
                 }
-                Label { x: 4px; y: (141px + root.offline-tracks.length * 61px) * Theme.ui-scale; height: 59px * Theme.ui-scale; width: parent.width - 8px; text: root.download-status == "" ? "YouTube imports do not include audio download rights." : root.download-status; wrap: word-wrap; color: Theme.accent; }
-                if !root.download-busy && !root.offline-mode: Primary { x: 0px; y: (211px + root.offline-tracks.length * 61px) * Theme.ui-scale; width: 191px * Theme.ui-scale; glyph: @image-url("assets/down.svg"); label: "Download all"; clicked => { root.download-action(1,0); } }
+                Label { x: 4px; y: (141px + root.offline-tracks.length * 61px) * Theme.ui-scale; height: 59px * Theme.ui-scale; width: parent.width - 8px; text: root.download-status == "" ? (root.offline-mode ? "Offline Mode is on" : "YouTube streams are available online only.") : root.download-status; wrap: word-wrap; color: Theme.accent; }
+                if !root.download-busy && !root.offline-mode: Primary { x: 0px; y: (211px + root.offline-tracks.length * 61px) * Theme.ui-scale; width: 217px * Theme.ui-scale; glyph: @image-url("assets/search.svg"); label: "Browse open music"; clicked => { root.downloads-open = false; root.query = ""; root.search-kind(4); } }
                 if root.download-busy: Nav { x: 0px; y: (211px + root.offline-tracks.length * 61px) * Theme.ui-scale; width: parent.width/2; glyph: @image-url("assets/panel.svg"); label: root.download-paused ? "Resume queue" : "Pause queue"; clicked => { root.download-action(2,0); } }
                 if root.download-busy: Nav { x: parent.width/2; y: (211px + root.offline-tracks.length * 61px) * Theme.ui-scale; width: parent.width/2; glyph: @image-url("assets/close.svg"); label: "Cancel queue"; clicked => { root.download-action(3,0); } }
             }

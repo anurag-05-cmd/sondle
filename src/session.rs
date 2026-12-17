@@ -770,6 +770,10 @@ fn run_track_with(
     if control.action() != Action::Run {
         return Ok(None);
     }
+    startup::measure(
+        "playback_position_ms",
+        control.state.lock().unwrap().decoded_ms,
+    );
     let finished = completion.finish()?;
     let Some(decoded) = decoded? else {
         return Ok(None);
@@ -879,7 +883,15 @@ fn run_mode(
                         let provider = error
                             .downcast_ref::<ProviderError>()
                             .map(ToString::to_string);
-                        control.emit(format!("session_track_error={track}"), json!({"event":"track_error","track":track,"source":entry.kind(),"io_kind":kind,"provider_error":provider,"reason":"playback_failed"}));
+                        let reason = match error.downcast_ref::<PlaybackFault>() {
+                            Some(PlaybackFault::PrematureEnd) => "premature_end",
+                            Some(PlaybackFault::Decode(_)) => "decoder_error",
+                            Some(PlaybackFault::Seek) => "seek_error",
+                            None if provider.is_some() => "provider_error",
+                            None if kind.is_some() => "transport_error",
+                            None => "playback_failed",
+                        };
+                        control.emit(format!("session_track_error={track}"), json!({"event":"track_error","track":track,"source":entry.kind(),"io_kind":kind,"provider_error":provider,"reason":reason}));
                         return if structured {
                             Err("engine track failed".into())
                         } else {
@@ -1459,7 +1471,6 @@ fn run_gui_queue(
         let mut q = queue.lock().unwrap();
         let (during_seek, pending) = {
             let state = control.state.lock().unwrap();
-            startup::measure("playback_position_ms", state.decoded_ms);
             (
                 state.phase == "seeking" || state.pending_seek.is_some() || state.seek_failed,
                 state.pending_seek,
@@ -1569,6 +1580,16 @@ pub fn queue_probe(entries: Vec<Entry>, script: &str, headless: bool) -> crate::
                     }
                     std::thread::sleep(Duration::from_millis(5));
                 }
+            }
+            _ if step.starts_with("past=") => {
+                let s = queue.snapshot();
+                if s.phase != PlaybackPhase::Playing
+                    || s.decoded_ms < step[5..].parse::<u64>()?
+                    || s.list.current.as_ref().map(|i| &i.entry) != selection.as_ref()
+                {
+                    return Err("paced playback stalled or lost selection".into());
+                }
+                startup::measure("paced_position_ms", s.decoded_ms);
             }
             _ if step.starts_with("seek=") => {
                 queue.command(PlaybackCommand::Seek(step[5..].parse()?))

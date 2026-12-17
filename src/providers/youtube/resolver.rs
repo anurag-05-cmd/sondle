@@ -56,10 +56,15 @@ pub(super) struct AudioVersion {
 
 impl AudioVersion {
     fn parse(item: &Value, url: &reqwest::Url) -> Option<Self> {
+        let number = |field: &str| {
+            item[field]
+                .as_u64()
+                .or_else(|| item[field].as_str()?.parse().ok())
+        };
         let version = Self {
             itag: item["itag"].as_u64()?,
-            length: item["contentLength"].as_str()?.parse().ok()?,
-            modified_us: item["lastModified"].as_str()?.parse().ok()?,
+            length: number("contentLength")?,
+            modified_us: number("lastModified")?,
         };
         if version.length == 0
             || !(1_000_000..253_402_300_800_000_000).contains(&version.modified_us)

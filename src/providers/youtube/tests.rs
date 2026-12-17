@@ -459,6 +459,12 @@ fn native_revision_needs_matching_player_and_url_and_survives_renewal() {
         parse_recording(id, &data).unwrap()
     };
     let original = parse("1762416099875790", "clen=4415603");
+    let mut numeric = metadata(id, "120");
+    let item = &mut numeric["streamingData"]["adaptiveFormats"][0];
+    item["contentLength"] = json!(4415603);
+    item["lastModified"] = json!(1762416099875790u64);
+    item["url"] = json!(original.ticket.url);
+    assert!(original.same_audio(&parse_recording(id, &numeric).unwrap()));
     assert!(original.version.is_some());
     assert_eq!(
         original.ticket.headers[reqwest::header::USER_AGENT],
