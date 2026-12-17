@@ -219,20 +219,20 @@ impl Control {
     }
 
     // A paced headless block consumes wall time only while not paused.
-    fn wait_playback(&self, mut remaining: Duration) -> bool {
+    fn wait_playback(&self, deadline: &mut Instant) -> bool {
         let mut state = self.state.lock().unwrap();
         while state.action == Action::Run {
             if state.pending_seek.is_some() {
                 return true;
             }
+            let now = Instant::now();
             if state.paused {
                 state = self.changed.wait(state).unwrap();
-            } else if remaining.is_zero() {
+                *deadline += now.elapsed();
+            } else if now >= *deadline {
                 return true;
             } else {
-                let start = Instant::now();
-                state = self.changed.wait_timeout(state, remaining).unwrap().0;
-                remaining = remaining.saturating_sub(start.elapsed());
+                state = self.changed.wait_timeout(state, *deadline - now).unwrap().0;
             }
         }
         false

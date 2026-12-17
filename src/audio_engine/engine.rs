@@ -104,6 +104,7 @@ pub(super) fn play_track(
     let mut submitted = false;
     let mut trace = None;
     let mut pull = None;
+    let mut deadline = None;
     let mut dry = clock.underruns.load(Relaxed);
     'produce: loop {
         if let Some(t) = pull
@@ -187,6 +188,7 @@ pub(super) fn play_track(
             startup::measure("landed_ms", landed);
             startup::measure("prepared_epoch", epoch);
             trace = Some(op);
+            deadline = None;
             submitted = false;
             resampler = Resampler::default();
             resampler.gain = control.volume.lock().unwrap().unwrap_or(1.);
@@ -324,13 +326,18 @@ pub(super) fn play_track(
             }
         }
         progress(micros(count) / 1000, duration);
-        if output.headless()
-            && !control.accelerated
-            && !control.wait_playback(Duration::from_secs_f64(
-                span as f64 / 1e6 / f64::from(speed),
-            ))
-        {
-            return Ok(None);
+        if output.headless() && !control.accelerated {
+            // Relative sleeps accumulate the host timer's rounding on every block.
+            // Carry small scheduling errors forward, but never catch up a long stall.
+            let now = Instant::now();
+            let at = deadline
+                .filter(|&t| now.saturating_duration_since(t) <= Duration::from_millis(40))
+                .unwrap_or(now);
+            let mut due = at + Duration::from_secs_f64(span as f64 / 1e6 / f64::from(speed));
+            if !control.wait_playback(&mut due) {
+                return Ok(None);
+            }
+            deadline = Some(due);
         }
     }
     Ok(Some(Decoded {

@@ -353,7 +353,11 @@ impl Updates {
         if self.task.is_some() || self.ready {
             return;
         }
-        if experimental_channel() {ui.set_update_status("Audio V2 Experimental - Check GitHub prereleases".into());return;} if KEY.is_none() {
+        if experimental_channel() {
+            ui.set_update_status("Audio V2 Experimental - Check GitHub prereleases".into());
+            return;
+        }
+        if KEY.is_none() {
             ui.set_update_status("No publisher key in this build".into());
             return;
         }
@@ -602,4 +606,6 @@ mod tests {
 }
 
 // Keep the publisher key for signed cloud discovery only.
-fn experimental_channel() -> bool {true}
+fn experimental_channel() -> bool {
+    true
+}
