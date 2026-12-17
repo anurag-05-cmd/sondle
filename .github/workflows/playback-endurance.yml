@@ -1,5 +1,7 @@
 name: Optional paced playback endurance
 on:
+  push:
+    branches: [perf/windows-024]
   workflow_dispatch:
     inputs:
       candidate:
@@ -10,7 +12,17 @@ permissions:
   contents: read
   actions: read
 jobs:
+  historical:
+    if: github.event_name == 'push'
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: python -u ci/media_latency.py --historical
   pace:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: windows-2025
     timeout-minutes: 35
     steps:
