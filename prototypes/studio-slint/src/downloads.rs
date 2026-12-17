@@ -705,7 +705,7 @@ impl State {
                     if path.to_string_lossy().starts_with(r"\\") {
                         d.status = "Choose a folder on this PC.".into()
                     } else {
-                        d.folder = path.join("Sondle Downloads");
+                        d.folder = path.join("Sondle V2 Downloads");
                         d.status = "Download folder changed.".into()
                     }
                 }

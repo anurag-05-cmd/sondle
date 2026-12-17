@@ -97,7 +97,7 @@ fn open_cover(root: &std::path::Path, id: &str) -> Option<std::fs::File> {
     }
     let open =
         |app: &str| std::fs::File::open(root.join(app).join("covers").join(format!("{id}.jpg")));
-    match open("Sondle") {
+    if let Ok(file) = open("SondleAudioV2") {return Some(file);} match open("Sondle") {
         Ok(file) => Some(file),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => open("Veloce").ok(),
         Err(_) => None,

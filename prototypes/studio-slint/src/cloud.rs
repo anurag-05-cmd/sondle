@@ -201,7 +201,7 @@ pub(super) fn probe(doc: Value) -> usize {
 }
 
 fn vault(account: &str) -> String {
-    format!("Sondle/Sync/{}", fingerprint(&json!(account)))
+    format!("SondleAudioV2/Sync/{}", fingerprint(&json!(account)))
 }
 fn session(v: &Value) -> Option<(&str, &str, &str)> {
     let token = v["token"].as_str()?;

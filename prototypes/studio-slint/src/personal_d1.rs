@@ -23,7 +23,7 @@ fn valid_grant(grant: &str) -> bool {
 const REDIRECT: &str = "http://127.0.0.1:45831/callback";
 const API: &str = "https://api.cloudflare.com/client/v4/accounts";
 const NAME: &str = "sondle-personal-v1";
-const VAULT: &str = "Sondle/Personal/D1/v1";
+const VAULT: &str = "SondleAudioV2/Personal/D1/v1";
 pub(super) fn configured() -> bool {
     CLIENT.is_some_and(|s| !s.is_empty())
 }

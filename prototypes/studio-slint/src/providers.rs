@@ -189,7 +189,7 @@ fn request(req: RequestBuilder) -> Outcome<Value> {
 impl Provider {
     fn app_target(self) -> &'static str {
         match self {
-            YouTube => "Sondle/Clients/GoogleDesktop",
+            YouTube => "SondleAudioV2/Clients/GoogleDesktop",
         }
     }
     fn local(self) -> Option<(String, String)> {
@@ -217,7 +217,7 @@ impl Provider {
         } else {
             &id
         };
-        format!("Sondle/YouTube/{:x}", Sha256::digest(key))
+        format!("SondleAudioV2/YouTube/{:x}", Sha256::digest(key))
     }
     pub(super) fn connected(self) -> bool {
         accounts::read(&self.vault()).is_some()

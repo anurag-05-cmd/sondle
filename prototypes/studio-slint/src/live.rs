@@ -404,7 +404,7 @@ impl State {
             None
         } else {
             std::env::var_os("LOCALAPPDATA")
-                .map(|p| PathBuf::from(p).join("Sondle").join("library.json"))
+                .map(|p| PathBuf::from(p).join("SondleAudioV2").join("library.json"))
         };
         let mut state = Self {
             audio: audio::Audio::default(),

@@ -353,7 +353,7 @@ impl Updates {
         if self.task.is_some() || self.ready {
             return;
         }
-        if KEY.is_none() {
+        if experimental_channel() {ui.set_update_status("Audio V2 Experimental · Check GitHub prereleases".into());return;} if KEY.is_none() {
             ui.set_update_status("No publisher key in this build".into());
             return;
         }
@@ -434,7 +434,7 @@ impl State {
         }
         let u = &mut self.updates;
         let Some(task) = &u.task else {
-            if KEY.is_some()
+            if !experimental_channel() && KEY.is_some()
                 && u.mode > 0
                 && !u.ready
                 && (self.playback.is_none() || u.mode == 1 && ui.get_playing())
@@ -600,3 +600,6 @@ mod tests {
         fs::remove_dir(dir)
     }
 }
+
+// Keep the publisher key for signed cloud discovery only.
+fn experimental_channel() -> bool {true}

@@ -39,6 +39,18 @@ impl Document {
         let file = match File::open(path) {
             Ok(file) => file,
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                // Read the stable document only on explicit first-run import.
+                if migrate && path.parent().is_some_and(|p| p.ends_with("SondleAudioV2"))
+                    && std::env::var_os("SONDLE_V2_IMPORT").as_deref() == Some(std::ffi::OsStr::new("1"))
+                    && let (Some(root),Some(name))=(path.parent().and_then(Path::parent),path.file_name()) {
+                    let mut copy = self.load(&root.join("Sondle").join(name), false)?;
+                    if let Some(object) = copy.as_mut().and_then(Value::as_object_mut) {
+                        for key in ["downloads","cloud","personal_backup","manual_backup","sync_history","preview_channel","update_mode"] {
+                            object.remove(key);
+                        }
+                    }
+                    return Ok(copy);
+                }
                 if migrate
                     && let Some(parent) = path.parent()
                     && parent.ends_with("Sondle")
