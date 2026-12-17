@@ -81,7 +81,15 @@ def stress(binary, server):
         return r
 
     def queue(script, *paths):
-        return check("queue-probe", script, *(addr + p for p in paths))["operations"]
+        r = check("queue-probe", script, *(addr + p for p in paths))
+        if "past=61000" in script:
+            # Bound commit growth after decoder initialization, including child processes.
+            steady = [s[5] for s in r["samples"] if s[0] >= 10]
+            assert len(steady) >= 50, "Incomplete soak"
+            growth = statistics.median(steady[-20:]) - statistics.median(steady[:20])
+            print("Paced process tree commit peak/growth bytes", max(steady), growth, flush=True)
+            assert growth < 8 * 1024**2, "Unexpected steady-state growth"
+        return r["operations"]
 
     source = Path("tests/fixtures/tone.m4a").read_bytes()
     mdia = child(child(child(b"\0"*8+source, b"moov"), b"trak"), b"mdia")

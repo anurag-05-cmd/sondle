@@ -61,4 +61,3 @@ def webm(path, tail=False):
     table = cues(prefix if tail else prefix+len(cues(0)))
     return header+elem("18538067",seek(prefix+(len(body) if tail else 0))+info+tracks+
                        (body+table if tail else table+body)), 180.
-

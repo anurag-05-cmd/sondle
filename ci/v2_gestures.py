@@ -13,9 +13,9 @@ with tempfile.TemporaryDirectory() as tmp, http.server.ThreadingHTTPServer(("127
     server.downloads = {"/aac":aac()[0],"/webm":opus_webm()}
     threading.Thread(target=server.serve_forever,daemon=True).start()
     try:
-        for name,data in [("aac",aac()[0]),("opus",webm("packets.bin")[0])]:
+        # Fragmented AAC has no declared duration. The UI uses its 190 s catalogue hint.
+        for name,(data,seconds) in [("aac",(aac()[0],190)),("opus",webm("packets.bin"))]:
             server.case = data,.060,1024*1024
-            gestures(Path(tmp),Path(sys.argv[1]).resolve(),server,name)
+            gestures(Path(tmp),Path(sys.argv[1]).resolve(),server,name,duration_ms=int(seconds*1000))
     finally:
         server.shutdown()
-

@@ -1,10 +1,12 @@
+> Historical study. Commands refer to archived revisions. For the current experimental build, see [Audio V2](AUDIO-V2.md).
+
 # Sondle engineering report · 15 December 2026
 
 > For the subsequent experimental branch, see the [16 December startup investigation and measured results](INNERTUBE-PERFORMANCE.md).
 
 > Historical comparison at commit 0a7e72a. Later native-only builds removed the reference resolver, provider switch and comparison script. Check out 0a7e72a for the comparison instructions below.
 
-**Decision — retain yt-dlp in production.** Keep the native provider on [experimental/innertube](https://github.com/anurag-05-cmd/sondle/tree/experimental/innertube). Reliable resolution, playback and measurable latency gains on representative authorized recordings remain release gates.
+**Decision — retain yt-dlp in production.** Keep the native provider on [experimental/innertube](https://github.com/anurag-05-cmd/sondle/tree/d667e1adfa61). Reliable resolution, playback and measurable latency gains on representative authorized recordings remain release gates.
 
 ## What changed in production
 
@@ -51,7 +53,7 @@ The original checkout's local/profiler has a distinct profiling commit. Keep it 
 
 The Slint desktop uses the shared Rust entry point and persistent queue. Studio runs catalogue operations in a separate copy of the executable. RustyPipe handles song search, artist and collection metadata. yt-dlp handles desktop audio selection and streaming, an explicit caption lookup, and legacy diagnostics including metadata search, ticket resolution, staging and version queries. A generic reference to “YouTube” in the UI does not imply a yt-dlp call.
 
-* The earlier [innertube-rs spike](../spikes/innertube/README.md) was retired from automatic adoption in 4de560b. It embedded QuickJS, and its 65 MB provider gate reserved only 25 MB for the rest of the then-target app. The historical notes record successful fixed-video resolution with a RustyPipe sidecar and failures on search-selected music. They require HTTP 206 beyond the first MiB plus 4,096 non-silent finite PCM samples. The separate spike compared full Music parsing with lighter search. Its historic peak values could not be recovered from this repository’s push checks. No new measurements are attributed to that spike.
+* The earlier [innertube-rs spike](https://github.com/anurag-05-cmd/sondle/blob/v0.2.4/spikes/innertube/README.md) was retired from automatic adoption in 4de560b. It embedded QuickJS, and its 65 MB provider gate reserved only 25 MB for the rest of the then-target app. The historical notes record successful fixed-video resolution with a RustyPipe sidecar and failures on search-selected music. They require HTTP 206 beyond the first MiB plus 4,096 non-silent finite PCM samples. The separate spike compared full Music parsing with lighter search. Its historic peak values could not be recovered from this repository’s push checks. No new measurements are attributed to that spike.
 * [dfbdd97](https://github.com/anurag-05-cmd/sondle/commit/dfbdd97) reproduces HTTP 206 followed by mid-stream 403. An initially valid URL cannot establish full playback. Expired authorization, unavailable signatures and an access refusal cannot be distinguished reliably by a 403 alone. Renew known expirations proactively. Treat denials as terminal. The [earlier transport](https://github.com/anurag-05-cmd/sondle/commit/0a5a9c5) already provided bounded reads and cancellation. Keeping it avoids a second decoder or an unbounded media cache.
 * [OpenTune](https://github.com/justshivv/Opentune) is a GPL-3.0 Android project. Its architecture and runtime are unsuitable for direct adoption here. [RustyPipe](https://docs.rs/crate/rustypipe/0.11.4) is already a GPL-3.0 catalogue dependency. Review the existing distributed binary's license obligations separately from the MIT root license. No new code was copied from either.
 * [r-dlp](https://docs.glyph.my/components/r-dlp) is a focused resolver. Its [0.3.3 manifest](https://github.com/glyphmusic/r-dlp/blob/HEAD/Cargo.toml) declares MIT and Rustls, Tokio, reqwest and serde. Its warm server mode and fallback illustrate why a cache hit, network resolution and playback must be measured separately. Sondle reuses native TLS and needs no additional resolver service.

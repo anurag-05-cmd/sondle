@@ -20,4 +20,3 @@ print("First 30 seconds",len(a)//2,"stereo frames")
 print("native/Rust peaks",max(map(abs,a)),max(map(abs,b)))
 print("rms_difference",math.sqrt(noise/len(a)), "relative_dB",
       10*math.log10(signal/noise) if noise else "identical")
-

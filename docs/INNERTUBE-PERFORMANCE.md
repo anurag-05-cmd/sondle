@@ -1,3 +1,5 @@
+> Historical study. Commands refer to archived revisions. For the current experimental build, see [Audio V2](AUDIO-V2.md).
+
 # Experimental InnerTube playback study
 
 16 December 2026 · Windows x64 · `experimental/innertube`

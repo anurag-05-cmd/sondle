@@ -24,4 +24,3 @@ elif any(e.get("provider_error") for e in events):
     sys.exit(2)
 else:
     sys.exit("FAIL — incomplete playback")
-

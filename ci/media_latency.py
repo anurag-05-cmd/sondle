@@ -118,7 +118,7 @@ def profile(app, version, kind, server, data, candidate):
     return rows
 
 
-def gestures(root,app,server,kind):
+def gestures(root,app,server,kind,duration_ms=190000):
     # Real Slint window with the production callbacks, local network fixture and software mixer.
     sys.path.insert(0,str(Path("prototypes/studio-slint").resolve()))
     from keyboard_support import C, W, user, until, window_for
@@ -169,7 +169,7 @@ def gestures(root,app,server,kind):
                     # The timing interval starts at the subsequent button-up.
                     wait(lambda s:s["held_seek"] and abs(s["preview"]-target)<.004)
                 finally:user.mouse_event(4,0,0,0,0)
-                wait(lambda s:s["commits"]==i+1 and not s["pending"] and abs(s["position"]-target*190000)<1500)
+                wait(lambda s:s["commits"]==i+1 and not s["pending"] and abs(s["position"]-target*duration_ms)<1500)
             assert not task.done() and server.background>5, "missing transfer overlap"
         finally:
             if proc.poll() is None:proc.terminate()

@@ -49,4 +49,3 @@ $reg = Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVe
 if ($reg.DisplayVersion -ne "0.2.4.$env:GITHUB_RUN_NUMBER") { throw 'Incorrect version' }
 Invoke-V2Setup "$root\unins000.exe"
 if (Test-Path "$root\$name") { throw 'Uninstall failed' }
-

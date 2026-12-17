@@ -1,8 +1,8 @@
 # Sondle Audio Engine V2 Experimental
 
 This unsigned Windows x64 experiment uses a separate profile. Run the EXE
-directly or extract the portable ZIP. There is no installer or automatic
-update. See AUDIO-V2.md for opt-in import. Keep the stable installation.
+directly or extract the portable ZIP. The optional per-user installer has a separate application ID.
+There is no automatic update. See AUDIO-V2.md for opt-in import. Keep the stable installation.
 
 ## Comparison
 
@@ -43,6 +43,13 @@ at 155 s took 1 / 1 / 2 requests for AAC / front cues / tail cues.
 After seeking back to 2 s, the same jumps took zero requests and 1.74 /
 3.93 / 3.23 ms to the software consumer. These are individual observations.
 
+The first hosted Windows MSVC run (50124921461, decoder job 154556605620)
+measured 6.16 versus 389.41 CPU ms/audio s (0.62% versus 38.94% of a core)
+for native versus Rust. Peak working sets were 4,435,968 and 4,489,216 bytes,
+private commits 1,236,992 and 1,200,128 bytes, binaries 710,144 and 464,384
+bytes. Reset and decode took 612/651/679 and 38,837/40,906/46,628 microseconds
+at p50/p95/p99. Relative difference measured 89.18 dB.
+
 ## Known limitations
 
 - No live-provider latency, audible gapless transition, physical device
@@ -57,4 +64,3 @@ After seeking back to 2 s, the same jumps took zero requests and 1.74 /
 - The resource targets remain objectives. A cache cap does not cap the whole
   process. The 5-second active sample does not establish long-term stability
   or idle memory. Device changes can require reopening the output.
-

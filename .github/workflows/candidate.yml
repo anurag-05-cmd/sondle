@@ -110,13 +110,11 @@ jobs:
         save-if: 'false'
     - run: cargo fmt --check
     - run: cargo test --locked --features catalog --lib
-    - run: cargo test --locked --features catalog --bins --tests
+      if: startsWith(github.ref, 'refs/heads/dev/') || inputs.fast == true
+    - run: cargo test --locked --features catalog --lib --bins --tests
       if: ${{ !startsWith(github.ref, 'refs/heads/dev/') && inputs.fast != true }}
     - run: cargo clippy --locked --features catalog --lib -- -D warnings
       if: ${{ !startsWith(github.ref, 'refs/heads/dev/') && inputs.fast != true }}
-    - run: |-
-        $deps = cargo tree --locked --manifest-path prototypes/studio-slint/Cargo.toml --features live,catalog --edges normal
-        if ($LASTEXITCODE -or $deps -match ' (eframe|egui|rquickjs|quick-js|opus-decoder) v') { throw 'Unexpected runtime in production dependency tree' }
   desktop:
     runs-on: windows-2025
     timeout-minutes: 40
@@ -132,6 +130,8 @@ jobs:
         save-if: 'false'
         cache-on-failure: false
     - run: cargo test --release --locked --bin veloce --features live,catalog
+    - run: python ci/check_dependencies.py
+      working-directory: .
     - run: cargo clippy --release --locked --bin veloce --features live,catalog -- -D warnings
     env:
       CARGO_INCREMENTAL: '0'
@@ -365,6 +365,10 @@ jobs:
         if-no-files-found: error
     if: ${{ !startsWith(github.ref, 'refs/heads/dev/') && inputs.fast != true }}
   latency:
+    strategy:
+      fail-fast: false
+      matrix:
+        layout: [aac, opus, opus-tail]
     runs-on: windows-2025
     timeout-minutes: 40
     steps:
@@ -385,11 +389,11 @@ jobs:
         if ((Get-FileHash veloce.exe).Hash -ne $env:EXPECTED) { throw 'Candidate mismatch' }
         gh release download v0.2.4 --pattern veloce.exe --dir baseline
         if ($LASTEXITCODE -or (Get-FileHash baseline/veloce.exe).Hash -ne '2ad2f0ac7d03e10333982ae352bb6637676120c7b7ebad88d8b8e37b090ab92b') { throw 'Baseline mismatch' }
-    - run: python -u ci/audio_v2.py baseline/veloce.exe veloce.exe
+    - run: python -u ci/audio_v2.py baseline/veloce.exe veloce.exe --layout ${{ matrix.layout }} --report ${{ matrix.layout }}.json
     - uses: actions/upload-artifact@v7.0.2
       with:
-        name: v2-comparison
-        path: comparison.json
+        name: v2-comparison-${{ matrix.layout }}
+        path: ${{ matrix.layout }}.json
         retention-days: 30
         if-no-files-found: error
     needs:

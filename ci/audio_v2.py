@@ -84,6 +84,17 @@ def compare(app, server, kind, data, seconds, count, candidate):
         [op]=[o for o in r["operations"] if o["origin"]=="prepared_dispatch"]
         assert op["ranges"]==0 and "first_mixer_pull" in op,op
         rows["prepared"].append(op)
+    if candidate:
+        for label, key, budget, requests in [
+            ("startup", "submitted", 1000, 1),
+            ("cold", "seek_submitted", 500, 3),
+            ("repeat", "seek_submitted", 50, 0),
+        ]:
+            assert max(o["ranges"] for o in rows[label]) <= requests, (kind, label, "range limit")
+            assert stats(o[key] for o in rows[label])["p95"] < budget, (kind, label, "latency")
+        assert max(o["first_mixer_pull"] for o in rows["prepared"]) < 150
+        if kind == "aac":
+            assert all("sidx_jump" in o for o in rows["cold"])
     for label,group in rows.items():
         keys = ["ranges","verified_bytes","worker","decoder_start","decoder_ready","decoded","range_start",
                 "range_headers","range_ready","seek_start","sidx_jump","landed_ms","seek_decoded",
@@ -96,6 +107,7 @@ def main():
     p=argparse.ArgumentParser()
     p.add_argument("baseline",type=Path)
     p.add_argument("candidate",type=Path)
+    p.add_argument("--layout", choices=["aac", "opus", "opus-tail"])
     p.add_argument("--count",type=int,default=100)
     p.add_argument("--packets",default="packets.bin")
     p.add_argument("--report",default="comparison.json")
@@ -111,6 +123,8 @@ def main():
         try:
             for kind,pair in [("aac",fixtures.aac()),("opus",fixtures.webm(args.packets)),
                               ("opus-tail",fixtures.webm(args.packets,True))]:
+                if args.layout and args.layout != kind:
+                    continue
                 report[kind]={}
                 for i,name in enumerate(["baseline","v2"]):
                     print(kind,name,flush=True)
