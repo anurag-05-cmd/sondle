@@ -1,7 +1,7 @@
 name: Optional paced playback endurance
 on:
   push:
-    branches: [perf/windows-024]
+    branches: [perf/windows-024-probe]
   workflow_dispatch:
     inputs:
       candidate:
@@ -20,7 +20,14 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - run: python -u ci/media_latency.py --historical
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50093037642
+          name: veloce.exe
+      - run: |
+          if ((Get-FileHash veloce.exe).Hash -ne '4d2ce032220c34c9013c1104d601e32affcbb3119e1d33ab11150dd780ab7c87') { throw 'Artifact mismatch' }
+          python -u ci/media_latency.py veloce.exe
   pace:
     if: github.event_name == 'workflow_dispatch'
     runs-on: windows-2025

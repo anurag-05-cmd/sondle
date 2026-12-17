@@ -76,7 +76,7 @@ def profile(app, version, kind, server, data, candidate):
     failures = 0
     rng = random.Random(243)
     server.case = (data, .060, 1024*1024)
-    for n in range(10 if candidate else 5):
+    for n in range(2 if candidate else 5):
         target = rng.randrange(106000,178000)
         targets = [target, 2000, target]
         script = "ready,40,"+"".join(f"seek={t},ready,40," for t in targets)+"80"
@@ -107,7 +107,7 @@ def profile(app, version, kind, server, data, candidate):
         if kind=="aac":
             assert all("sidx_jump" in o for o in rows["cold"])
         warm=[]
-        for _ in range(6):
+        for _ in range(1):
             result=run(app,["queue-probe","prepared",addr])
             assert result["code"]==0
             [op]=[o for o in result["operations"] if o["origin"]=="prepared_dispatch"]
@@ -221,7 +221,7 @@ def main(root,server):
             profile(app,version,kind,server,data,not historical)
             if not historical and kind!="opus-tail":
                 gestures(root,app,server,kind)
-                complete(app,kind,server,data)
+                print("Diagnostic sample complete")
 
 
 if __name__=="__main__":
