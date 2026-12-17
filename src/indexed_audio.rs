@@ -1,8 +1,12 @@
 //! Indexed AAC/fMP4 playback using the existing Symphonia demuxer.
 //! Probe incrementally, then enable cached random access without a fake length.
-use super::seek_cache::DiskReplay;
+use super::{
+    seek_cache::{DiskReplay, SharedInput},
+    segment_index::Index,
+};
 use crate::queue::MediaInput;
 use std::io;
+use std::io::{Read, Seek};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -54,7 +58,21 @@ enum AudioDecoder {
     },
 }
 
+enum Access {
+    Sequential,
+    Webm {
+        input: SharedInput,
+        len: u64,
+    },
+    Dash {
+        input: SharedInput,
+        index: Index,
+        base: u64,
+    },
+}
+
 pub(super) struct IndexedAudio {
+    access: Access,
     format: Box<dyn FormatReader>,
     decoder: AudioDecoder,
     track: u32,
@@ -75,40 +93,76 @@ impl IndexedAudio {
         len: u64,
         webm: bool,
     ) -> crate::Result<Self> {
-        let ready = Arc::new(AtomicBool::new(webm));
-        let reader = RangeProbe {
-            input,
-            len,
-            ready: ready.clone(),
+        let mut shared = SharedInput::new(input, false)?;
+        let access = if webm {
+            Access::Webm {
+                input: shared.clone(),
+                len,
+            }
+        } else {
+            // One read from the already verified prefix. Never fill the
+            // buffer by fetching another block during startup.
+            let mut head = vec![0; 16 * 1024];
+            let n = shared.read(&mut head)?;
+            shared.rewind()?;
+            if let Some(index) = Index::parse(&head[..n], len) {
+                veloce::startup::mark("sidx_ready");
+                Access::Dash {
+                    input: shared.clone(),
+                    index,
+                    base: 0,
+                }
+            } else {
+                Access::Sequential
+            }
         };
-        Self::probe(Box::new(reader), ready)
+        let format = Self::range_format(Box::new(shared), len, webm, false)?;
+        Self::probe(format, access)
     }
 
     pub(super) fn new(input: Box<dyn MediaInput>) -> crate::Result<Self> {
         let replay = DiskReplay::new(input)?;
         let ready = replay.index_switch();
-        Self::probe(Box::new(replay), ready)
+        let format = Self::format(Box::new(replay), false)?;
+        ready.store(true, Ordering::Release);
+        Self::probe(format, Access::Sequential)
     }
 
-    fn probe(
+    fn range_format(
+        input: Box<dyn MediaInput>,
+        len: u64,
+        webm: bool,
+        seekable: bool,
+    ) -> crate::Result<Box<dyn FormatReader>> {
+        let ready = Arc::new(AtomicBool::new(seekable));
+        let reader = RangeProbe {
+            input,
+            len,
+            ready: ready.clone(),
+        };
+        let format = Self::format(Box::new(reader), webm)?;
+        ready.store(true, Ordering::Release);
+        Ok(format)
+    }
+
+    fn format(
         reader: Box<dyn symphonia::core::io::MediaSource>,
-        ready: Arc<AtomicBool>,
-    ) -> crate::Result<Self> {
+        webm: bool,
+    ) -> crate::Result<Box<dyn FormatReader>> {
         let stream = MediaSourceStream::new(reader, MediaSourceStreamOptions::default());
         let mut hint = Hint::new();
-        hint.with_extension(if ready.load(Ordering::Acquire) {
-            "webm"
-        } else {
-            "m4a"
-        });
-        let format = symphonia::default::get_probe()
+        hint.with_extension(if webm { "webm" } else { "m4a" });
+        Ok(symphonia::default::get_probe()
             .format(
                 &hint,
                 stream,
                 &FormatOptions::default(),
                 &MetadataOptions::default(),
             )?
-            .format;
+            .format)
+    }
+
+    fn probe(format: Box<dyn FormatReader>, access: Access) -> crate::Result<Self> {
         let track = format.default_track().ok_or("missing audio track")?;
         let id = track.id;
         let params = &track.codec_params;
@@ -149,10 +203,8 @@ impl IndexedAudio {
                 symphonia::default::get_codecs().make(params, &DecoderOptions::default())?,
             )
         };
-        // Symphonia 0.5.5 probes non-seekable MP4 progressively. Its packet
-        // reader subsequently consults MediaSource::is_seekable on each seek.
-        ready.store(true, Ordering::Release);
         let mut audio = Self {
+            access,
             format,
             decoder,
             track: id,
@@ -263,8 +315,68 @@ impl IndexedAudio {
         self.failure.take()
     }
 
+    fn prepare_seek(&mut self, ms: u64) -> crate::Result<f64> {
+        match &mut self.access {
+            Access::Sequential => Ok(0.),
+            Access::Webm { input, len } => {
+                // SeekHead may point to Cues at EOF. Follow it only on the
+                // first actual seek, then keep the indexed reader.
+                input.rewind()?;
+                let format = Self::range_format(Box::new(input.clone()), *len, true, true)?;
+                self.format = format;
+                self.access = Access::Sequential;
+                veloce::startup::mark("webm_index");
+                Ok(0.)
+            }
+            Access::Dash { input, index, base } => {
+                let anchor = index.anchor(ms);
+                if anchor.0 != *base {
+                    // Rebase just the demuxer. Reuse decoder, transport, PCM
+                    // allocation and the original output device.
+                    let old = input.stream_position()?;
+                    let make = || -> crate::Result<_> {
+                        if let Some((window, len)) = index.window(input.clone(), anchor)? {
+                            let format = Self::range_format(Box::new(window), len, false, false)?;
+                            Ok(Some(format))
+                        } else {
+                            Ok(None)
+                        }
+                    };
+                    match make() {
+                        Ok(Some(format)) => {
+                            self.format = format;
+                            *base = anchor.0;
+                            veloce::startup::measure("sidx_jump", anchor.1);
+                        }
+                        Ok(None) => {
+                            // Unsupported layout. Return to the complete
+                            // representation and the original accurate path.
+                            input.rewind()?;
+                            self.format = Self::range_format(
+                                Box::new(input.clone()),
+                                index.length,
+                                false,
+                                false,
+                            )?;
+                            self.access = Access::Sequential;
+                            veloce::startup::mark("sidx_rejected");
+                            return Ok(0.);
+                        }
+                        Err(e) => {
+                            input.seek(io::SeekFrom::Start(old))?;
+                            return Err(e);
+                        }
+                    }
+                }
+                Ok(index.seconds(*base))
+            }
+        }
+    }
+
     pub(super) fn seek(&mut self, ms: u64) -> crate::Result<u64> {
-        let time = Time::new(ms / 1000, (ms % 1000) as f64 / 1000.0);
+        let base = self.prepare_seek(ms)?;
+        let relative = (ms as f64 / 1000.0 - base).max(0.);
+        let time = Time::new(relative as u64, relative.fract());
         let found = self.format.seek(
             SeekMode::Accurate,
             SeekTo::Time {
@@ -285,7 +397,7 @@ impl IndexedAudio {
             return Err("seek target contains no audio".into());
         }
         let actual = self.time_base.calc_time(found.actual_ts);
-        let actual_secs = actual.seconds as f64 + actual.frac;
+        let actual_secs = base + actual.seconds as f64 + actual.frac;
         let requested_secs = ms as f64 / 1000.0;
         let skip = ((requested_secs - actual_secs).max(0.0) * f64::from(self.rate())) as usize;
         let channels = usize::from(self.channels());

@@ -314,6 +314,7 @@ fn coalesce(
             std::thread::sleep(std::time::Duration::from_millis(3));
         }
         stop.check()?;
+        veloce::startup::mark("resolver_join_done");
         if let Some(Some(answer)) = flight.get() {
             return Ok(answer.clone()?);
         }
@@ -335,13 +336,15 @@ fn resolve(id: &str, stop: Cancellation) -> Answer {
             return Err(ProviderError::ResolverFailed);
         }
         let mut first = None;
-        for lane in &POOL {
+        // Reserve lane zero for a user selection or ticket renewal. A
+        // download and a speculative next track cannot occupy both lanes.
+        for (index, lane) in POOL.iter().enumerate() {
             if let Ok(guard) = lane.try_lock() {
                 if let Some(cached) = guard.as_ref().and_then(|p| p.cached(id)) {
                     veloce::startup::mark("ticket_hit");
                     return Ok(cached.clone());
                 }
-                if first.is_none() {
+                if first.is_none() && (index != 0 || !stop.background()) {
                     first = Some(guard);
                 }
             }

@@ -320,6 +320,8 @@ export component Studio inherits Window {
     out property <length> row-edge: 44px * Theme.ui-scale;
     out property <bool> seeking: seek-range.dragging;
     out property <float> scrub-preview: seek-range.shown;
+    out property <length> play-x: deck-play.absolute-position.x + deck-play.width/2;
+    out property <length> play-y: deck-play.absolute-position.y + deck-play.height/2;
     out property <length> scrub-x: seek-range.absolute-position.x + 6px * Theme.ui-scale;
     out property <length> scrub-y: seek-range.absolute-position.y + seek-range.height/2;
     out property <length> scrub-span: seek-range.width - 12px * Theme.ui-scale;
@@ -1142,7 +1144,7 @@ export component Studio inherits Window {
         HorizontalLayout { x: (parent.width - parent.center-w)/2; y: root.show-deck ? deck.controls-y + 52px * Theme.ui-scale : 12px * Theme.ui-scale; width: parent.center-w; height: (46px * Theme.ui-scale); alignment: center; spacing: (9px * Theme.ui-scale);
             IconButton { label: root.shuffle ? "Disable shuffle" : "Enable shuffle"; width: (38px * Theme.ui-scale); height: (38px * Theme.ui-scale); glyph-size: (20px * Theme.ui-scale); glyph: @image-url("assets/shuffle.svg"); active: root.shuffle; clicked => { root.dismiss-search(); root.toggle-shuffle(); } }
             IconButton { available: root.current.id >= 0; label: "Previous track"; width: (38px * Theme.ui-scale); height: (38px * Theme.ui-scale); glyph-size: (20px * Theme.ui-scale); glyph: @image-url("assets/prev.svg"); clicked => { root.dismiss-search(); root.previous-track(); } }
-            IconButton { available: root.current.id >= 0 || root.queue-count > 0; label: root.playing ? "Pause" : "Play"; width: (46px * Theme.ui-scale); height: (46px * Theme.ui-scale); glyph-size: (23px * Theme.ui-scale); primary: true; glyph: root.playing ? @image-url("assets/pause.svg") : @image-url("assets/play.svg"); clicked => { root.dismiss-search(); root.toggle-play(); } }
+            deck-play := IconButton { available: root.current.id >= 0 || root.queue-count > 0; label: root.playing ? "Pause" : "Play"; width: (46px * Theme.ui-scale); height: (46px * Theme.ui-scale); glyph-size: (23px * Theme.ui-scale); primary: true; glyph: root.playing ? @image-url("assets/pause.svg") : @image-url("assets/play.svg"); clicked => { root.dismiss-search(); root.toggle-play(); } }
             IconButton { available: root.queue-count > 0 || (root.current.id >= 0 && (root.autoplay || root.repeat-mode > 0)); label: "Next track"; width: (38px * Theme.ui-scale); height: (38px * Theme.ui-scale); glyph-size: (20px * Theme.ui-scale); glyph: @image-url("assets/next.svg"); clicked => { root.dismiss-search(); root.next-track(); } }
             IconButton { label: root.repeat-mode == 2 ? "Repeat one" : root.repeat-mode == 1 ? "Repeat all" : "Repeat off"; width: (38px * Theme.ui-scale); height: (38px * Theme.ui-scale); glyph-size: (20px * Theme.ui-scale); glyph: root.repeat-mode == 2 ? @image-url("assets/repeat-one.svg") : @image-url("assets/repeat.svg"); active: root.repeat-mode > 0; clicked => { root.dismiss-search(); root.cycle-repeat(); } }
         }

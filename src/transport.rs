@@ -77,13 +77,25 @@ struct TransferState {
     recovering: AtomicBool,
     constrained: AtomicBool,
     superseded: AtomicBool,
+    seeking: AtomicBool,
+    background: AtomicBool,
 }
 
 impl Cancellation {
     pub fn interrupt_range(&self) {
         self.0.superseded.store(true, Ordering::Release);
     }
+    pub fn set_background(&self, value: bool) {
+        self.0.background.store(value, Ordering::Release);
+    }
+    pub fn background(&self) -> bool {
+        self.0.background.load(Ordering::Acquire)
+    }
+    pub fn end_seek(&self) {
+        self.0.seeking.store(false, Ordering::Release);
+    }
     pub fn begin_seek(&self) {
+        self.0.seeking.store(true, Ordering::Release);
         self.0.superseded.store(false, Ordering::Release);
         self.0.recovering.store(false, Ordering::Release);
     }
@@ -491,6 +503,16 @@ impl ResumableReader {
                     .map(|(start, _)| *start)
                     .filter(|s| *s > self.offset)
                     .min();
+                // A complete range must be verified before returning any PCM.
+                // Keep sequential 256 KiB reads, cap the seek critical path.
+                let next = if cancel.0.seeking.load(Ordering::Acquire) && self.expected.is_some() {
+                    Some(
+                        next.unwrap_or(u64::MAX)
+                            .min(self.offset.saturating_add(BLOCK)),
+                    )
+                } else {
+                    next
+                };
                 self.runtime.block_on(cancel.poll_transfer(
                     fetch_block(
                         &self.client,
@@ -526,10 +548,13 @@ impl ResumableReader {
                     self.cancel.0.constrained.store(true, Ordering::Release);
                     self.cancel.0.recovering.store(true, Ordering::Release);
                     self.metrics.retries += 1;
-                    self.runtime.block_on(cancel.run(async {
-                        tokio::time::sleep(Duration::from_millis(100)).await;
-                        Ok(())
-                    }))?;
+                    self.runtime.block_on(cancel.poll_transfer(
+                        async {
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                            Ok(())
+                        },
+                        true,
+                    ))?;
                 }
                 Err(error) => {
                     if let Some(reason) = error

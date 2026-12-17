@@ -562,6 +562,7 @@ impl Downloads {
                     return Ok(None);
                 }
                 if let Some(id) = s.video() {
+                    state.cancel.set_background(true);
                     let prepared =
                         crate::media::native_open(id, state.cancel.clone()).map_err(|error| {
                             if let Some(reason) =

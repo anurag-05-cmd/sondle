@@ -30,7 +30,7 @@ def summarize(lines):
                 row["http_failure"] = e["value"]
             if key == "sink_starved":
                 row["starvations"] = row.get("starvations", 0)+1
-            if "submitted" not in row:
+            if "submitted" not in row and "seek_submitted" not in row:
                 if key == "resolver_request":
                     row["resolver_requests"] += 1
                 if key == "range_start":

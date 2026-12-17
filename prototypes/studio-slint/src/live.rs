@@ -4484,18 +4484,24 @@ pub fn snapshots(folder: OsString) -> crate::Result<()> {
 // Isolated native Windows test: real keyboard events exercise the exact production
 // bindings and headless audio worker; no user library or network is involved.
 pub fn keyboard_probe(audio: OsString, report: OsString) -> crate::Result<()> {
-    let original = Entry::File(audio.clone());
-    let second = PathBuf::from(&audio).with_extension("second.wav");
-    std::fs::copy(&audio, &second)?;
-    let (ui, state) = setup(
-        vec![Entry::File(audio), Entry::File(second.into_os_string())],
-        true,
-    )?;
+    let port = audio
+        .to_str()
+        .and_then(|s| s.strip_prefix("loopback:"))
+        .and_then(|s| s.parse::<u16>().ok());
+    let entries = if let Some(port) = port {
+        vec![Entry::Http(format!("http://127.0.0.1:{port}/audio"))]
+    } else {
+        let second = PathBuf::from(&audio).with_extension("second.wav");
+        std::fs::copy(&audio, &second)?;
+        vec![Entry::File(audio), Entry::File(second.into_os_string())]
+    };
+    let original = entries[0].clone();
+    let (ui, state) = setup(entries, true)?;
     {
         let mut s = state.borrow_mut();
         s.list.advance(false);
         if let Some(item) = &mut s.list.current {
-            item.duration_ms = Some(30_000);
+            item.duration_ms = Some(if port.is_some() { 190_000 } else { 30_000 });
         }
         s.render(&ui);
     }
@@ -4529,6 +4535,7 @@ pub fn keyboard_probe(audio: OsString, report: OsString) -> crate::Result<()> {
                 "original":s.list.current.as_ref().is_some_and(|i| i.entry == original),
                 "held_updates":held_updates,"deferred":s.deferred_render,"held":w.get_home_pressed(),
                 "first_x":w.get_layout_song_x(),"scale":w.window().scale_factor(),
+                "play_point":[w.get_play_x(),w.get_play_y()],
                 "scrub":[w.get_scrub_x(),w.get_scrub_y(),w.get_scrub_span()],"preview":w.get_scrub_preview(),
                 "held_seek":w.get_seeking(),"commits":s.scrub_commits,"pending":s.seek_pending.is_some(),
                 "playing":w.get_playing(),"position":s.position_ms(),"volume":s.volume,

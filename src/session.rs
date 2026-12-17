@@ -20,6 +20,8 @@ pub mod dsp;
 
 #[path = "indexed_audio.rs"]
 mod indexed_audio;
+#[path = "segment_index.rs"]
+mod segment_index;
 use indexed_audio::IndexedAudio;
 
 #[cfg(studio_frontend)]
@@ -492,6 +494,7 @@ fn play_track(
                 sink = Arc::new(Sink::connect_new(mixer));
                 control.attach_sink(sink.clone());
             }
+            startup::mark("seek_flush_done");
             let landed = match source.seek(ms) {
                 Ok(at) => at,
                 Err(_) if control.state.lock().unwrap().pending_seek.is_some() => continue,
@@ -567,12 +570,17 @@ fn play_track(
             std::thread::sleep(Duration::from_millis(10));
             continue;
         }
-        let frames = if seek_trace.is_some() || (first_pcm && control.gui && device.is_some()) {
-            (rate as usize / 20) * usize::from(channels)
+        let frames = if seek_trace.is_some() || (first_pcm && control.gui) {
+            // First 20 ms is sufficient for the mixer. Keep normal blocks
+            // after that, including the real output backpressure policy.
+            (rate as usize / 50) * usize::from(channels)
         } else {
             block
         };
-        let samples: Vec<_> = source.by_ref().take(frames).collect();
+        let samples: Vec<_> = {
+            let _io = seek_trace.map(Trace::enter);
+            source.by_ref().take(frames).collect()
+        };
         if !control.wait_running() {
             return Ok(None);
         }
@@ -595,6 +603,9 @@ fn play_track(
             continue;
         }
         let len = samples.len();
+        if let Some(trace) = seek_trace {
+            trace.mark("seek_decoded");
+        }
         if first_pcm {
             startup::mark("decoded");
         }
@@ -667,6 +678,9 @@ fn play_track(
             sink.append(buffer);
             seek_pull = seek_trace.filter(|_| device.is_none());
             if let Some(trace) = seek_trace.take() {
+                if let Some(cancel) = &state.cancel {
+                    cancel.end_seek();
+                }
                 trace.mark("seek_submitted");
             }
             let first = first_pcm;
@@ -694,6 +708,9 @@ fn play_track(
         if device.is_none() {
             for i in 0..len {
                 rendered.next().ok_or("headless mixer stopped early")?;
+                if i == 0 && count == len as u64 {
+                    startup::mark("first_mixer_pull");
+                }
                 if i == 0
                     && let Some(trace) = seek_pull
                 {
@@ -1277,6 +1294,7 @@ impl Preparation {
             return None;
         }
         let stop = Cancel::default();
+        stop.set_background(foreground.is_none());
         let worker = stop.clone();
         let id = id.clone();
         let started = Instant::now();
@@ -1316,6 +1334,7 @@ impl Preparation {
         }
         // Transfer cancellation before waiting. A second skip interrupts the
         // original network call, and dropping this wrapper leaves its reader live.
+        self.stop.set_background(false);
         control.attach_cancel(self.stop.clone());
         let handle = self.handle.take().expect("owned preparation");
         let ready = handle.is_finished();
@@ -1573,6 +1592,37 @@ fn run_gui_queue(
 
 /// Reproduce desktop queue changes without a renderer or profile.
 pub fn queue_probe(entries: Vec<Entry>, script: &str, headless: bool) -> crate::Result<()> {
+    // Time the same decoder and mixer after a verified prefix has arrived.
+    if headless && script == "prepared" {
+        let [Entry::Http(url)] = entries.as_slice() else {
+            return Err("expected loopback fixture".into());
+        };
+        if !reqwest::Url::parse(url)
+            .is_ok_and(|u| u.scheme() == "http" && u.host_str() == Some("127.0.0.1"))
+        {
+            return Err("expected loopback fixture".into());
+        }
+        let control = Control {
+            gui: true,
+            ..Default::default()
+        };
+        control.begin(1);
+        let ready = {
+            let _scope = Trace::start("prepare").enter();
+            media::open(&entries[0], |cancel| control.attach_cancel(cancel))?
+        };
+        let _scope = Trace::start("prepared_dispatch").enter();
+        play_track(
+            &control,
+            ready.reader,
+            ready.byte_len,
+            ready.hint,
+            &ready.completion,
+            None,
+            |_, _| control.command("quit", None),
+        )?;
+        return Ok(());
+    }
     let selection = entries.first().cloned();
     let queued = entries.len().saturating_sub(1);
     let queue = GuiPlayback::start_at(Playlist::from_entries(entries), 0.02, headless, 0);

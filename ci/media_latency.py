@@ -1,6 +1,9 @@
 """Windows only. Compare real demuxers on identical unprotected delayed ranges."""
 from pathlib import Path
 import hashlib
+import json
+import os
+from concurrent.futures import ThreadPoolExecutor
 import http.server
 import math
 import random
@@ -13,7 +16,7 @@ import time
 import zipfile
 
 from bench_ranges import Handler
-from startup import run
+from startup import run, summarize
 
 RELEASES = {
     "0.1.1": "b3397571cc42f492e8e2e5113a9b58a74f52b0964fbea66129c632ec8bc38ded",
@@ -54,7 +57,11 @@ def generate(root, exe, kind, duration=190):
 class Server(Handler):
     def do_GET(self):
         self.server.requests.append(self.headers["Range"])
-        self.send_range(*self.server.case)
+        if self.path=="/audio":
+            self.send_range(*self.server.case)
+        else:
+            self.server.background+=1
+            self.send_range(self.server.downloads[self.path],.065,512*1024)
 
 
 def quant(values):
@@ -94,7 +101,99 @@ def profile(app, version, kind, server, data, candidate):
               "requests",quant([o["ranges"] for o in group]),"bytes",quant([o["verified_bytes"] for o in group]))
     if candidate:
         assert not failures
+        for label,key,budget,limit in [("start","submitted",1000,1),("cold","seek_submitted",500,3),("repeat","seek_submitted",50,0)]:
+            assert max(o["ranges"] for o in rows[label])<=limit,rows[label]
+            assert sorted(o[key] for o in rows[label])[math.ceil(.95*len(rows[label]))-1]<budget,rows[label]
+        if kind=="aac":
+            assert all("sidx_jump" in o for o in rows["cold"])
+        warm=[]
+        for _ in range(6):
+            result=run(app,["queue-probe","prepared",addr])
+            assert result["code"]==0
+            [op]=[o for o in result["operations"] if o["origin"]=="prepared_dispatch"]
+            assert op["ranges"]==0 and "first_mixer_pull" in op,op
+            warm.append(op["first_mixer_pull"])
+        print("PREPARED",kind,quant(warm),"ms to mixer, no requests")
+        assert max(warm)<150
     return rows
+
+
+def gestures(root,app,server,kind):
+    # Real Slint window with the production callbacks, local network fixture and software mixer.
+    sys.path.insert(0,str(Path("prototypes/studio-slint").resolve()))
+    from keyboard_support import C, W, user, until, window_for
+    report=root/(kind+".json")
+    def state():
+        try: return json.loads(report.read_text(encoding="utf8"))
+        except (OSError,ValueError):return {}
+    def wait(predicate):
+        return until(lambda: (s if (s:=state()) and predicate(s) else None),"gesture failed "+str(state()))
+    env=dict(os.environ,SLINT_SCALE_FACTOR="1",SLINT_BACKEND="winit-software",SONDLE_PLAYBACK_TRACE="1",LOCALAPPDATA=str(root))
+    with tempfile.TemporaryFile() as log,ThreadPoolExecutor(max_workers=1) as pool:
+        proc=subprocess.Popen([app,"studio-keyboard-probe","loopback:"+str(server.server_port),report],
+                             stdout=log,stderr=subprocess.STDOUT,env=env)
+        try:
+            hwnd=until(lambda:window_for(proc.pid),"player not visible")
+            user.SetWindowPos(hwnd,W.HWND(-1),15,15,0,0,0x41)
+            user.SetForegroundWindow(hwnd)
+            until(lambda:user.GetForegroundWindow()==hwnd,"missing focus")
+            start=wait(lambda s:s["scrub"][2]>90)
+            def move(x,y):
+                p=W.POINT(round(x*start["scale"]),round(y*start["scale"]))
+                assert user.ClientToScreen(hwnd,C.byref(p))
+                assert user.SetCursorPos(p.x,p.y)
+            server.background=0
+            task=pool.submit(run,app,["studio-offline-probe",str(server.server_port)],timeout=70)
+            until(lambda:server.background>=2,"download did not start")
+            move(*start["play_point"])
+            time.sleep(.08)
+            user.mouse_event(2,0,0,0,0)
+            time.sleep(.04)
+            user.mouse_event(4,0,0,0,0)
+            wait(lambda s:s["playing"] and s["position"]>0)
+            x,y,span=start["scrub"]
+            for i,target in enumerate([.81,.07,.81,.22,.66,.33,.66,.07]):
+                move(x+span*.45,y)
+                time.sleep(.045)
+                user.mouse_event(2,0,0,0,0)
+                try:
+                    wait(lambda s:s["held_seek"])
+                    for j in range(1,11):
+                        move(x+span*(.45+(target-.45)*j/10),y)
+                        time.sleep(.012)
+                finally:user.mouse_event(4,0,0,0,0)
+                wait(lambda s:s["commits"]==i+1 and not s["pending"] and abs(s["position"]-target*190000)<1500)
+            assert not task.done() and server.background>5, "missing transfer overlap"
+        finally:
+            if proc.poll() is None:proc.terminate()
+            proc.wait(timeout=10)
+            log.seek(0)
+            ops=summarize(log.read().decode(errors="replace").splitlines())
+            print("UI traces",kind,[(o["origin"],o.get("first_mixer_pull"),o.get("seek_mixer_pull")) for o in ops][-14:])
+        [click]=[o for o in ops if o["origin"]=="on_toggle_play" and "submitted" in o]
+        drags=[o for o in ops if o["origin"]=="scrub_release"]
+        assert len(drags)==8 and all("seek_mixer_pull" in o and "seek_failed" not in o for o in drags),drags
+        print("GESTURE",kind,"click to mixer",click["first_mixer_pull"],"drag ms",quant([o["seek_mixer_pull"] for o in drags]),
+              "requests",quant([o["ranges"] for o in drags]),"background",server.background)
+        assert max(o["seek_mixer_pull"] for o in drags)<1000 and click["first_mixer_pull"]<1000
+        result=task.result()
+        assert result["code"]==0,result["error"]
+
+
+def complete(app,kind,server,data):
+    addr=f"http://127.0.0.1:{server.server_port}/audio"
+    server.case=(data,.015,0)
+    server.requests=[]
+    r=run(app,["fixture-fast",addr],timeout=240)
+    assert r["code"]==0 and len(r["completed"])==1,(r["error"],r["operations"][-1:])
+    length=r["completed"][0]["decoded_seconds"]
+    print("COMPLETE",kind,length,"seconds",len(server.requests),"requests",r["cpu_ms"],"cpu ms")
+    assert abs(length-190)<.1
+    server.case=(data,.11,1024*1024)
+    r=run(app,["queue-probe","ready,seek=175000,25,seek=1500,22,seek=118000,ready,100",addr])
+    landed=[o for o in r["operations"] if "seek_submitted" in o]
+    assert r["code"]==0 and landed and abs(landed[-1]["position"]-118000)<35,landed
+    print("RAPID",kind,landed[-1]["seek_mixer_pull"])
 
 
 def main(root,server):
@@ -105,12 +204,24 @@ def main(root,server):
             apps[version]=fetch(root/(version+".exe"),f"https://github.com/anurag-05-cmd/sondle/releases/download/v{version}/veloce.exe",sha)
     else:
         apps["candidate"]=Path(sys.argv[1]).resolve(strict=True)
+    if not historical:
+        from playback_stress import opus_webm
+        from fragmented_fixture import fragmented_aac,child
+        import struct
+        tone=Path("tests/fixtures/tone.m4a").read_bytes()
+        mdia=child(child(child(b"\0"*8+tone,b"moov"),b"trak"),b"mdia")
+        rate=struct.unpack_from(">I",child(mdia,b"mdhd"),20)[0]
+        samples=struct.unpack_from(">I",child(child(child(mdia,b"minf"),b"stbl"),b"stsz"),16)[0]
+        server.downloads={"/aac":fragmented_aac(tone,math.ceil(190*rate/(samples*8*1024))),"/webm":opus_webm()}
     exe=encoder(root)
     for kind in ["aac","opus","opus-tail"]:
         data=generate(root,exe,kind)
         for version,app in apps.items():
             if kind!="aac" and version in ("0.1.1","0.2.2"):continue
             profile(app,version,kind,server,data,not historical)
+            if not historical and kind!="opus-tail":
+                gestures(root,app,server,kind)
+                complete(app,kind,server,data)
 
 
 if __name__=="__main__":
