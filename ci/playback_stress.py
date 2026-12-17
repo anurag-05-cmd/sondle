@@ -79,6 +79,11 @@ def stress(binary, server):
     lengths = [x["decoded_seconds"] for x in full["completed"]]
     assert len(lengths) == 3 and all(abs(a-b) < .1 for a, b in zip(lengths, [count*seconds, 180, 600])), lengths
     print("Full AAC/PCM seconds", lengths, flush=True)
+    offline = check("studio-offline-probe", str(server.server_port))
+    seeks = [o for o in offline["operations"] if "seek_submitted" in o]
+    assert len(seeks) == 2 and all(o["ranges"] == 0 for o in seeks), seeks
+    assert any("offline_copy" in o for o in offline["operations"])
+    print("Verified M4A transfer, duration rejection, index restore and offline seeks without network", flush=True)
     tones = [tone(i) for i in range(25)]
     for i, (data, _) in enumerate(tones):
         server.audio[f"/tone{i}"] = data

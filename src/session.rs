@@ -22,6 +22,20 @@ pub mod dsp;
 mod indexed_audio;
 use indexed_audio::IndexedAudio;
 
+#[cfg(studio_frontend)]
+pub(crate) fn verify_download(
+    path: &std::path::Path,
+    expected: f64,
+    cancel: &Cancel,
+) -> crate::Result<f64> {
+    let file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    let mut audio = IndexedAudio::ranged(Box::new(file), len)?;
+    let seconds = audio.scan_duration(cancel)?;
+    crate::validate_duration(expected, seconds)?;
+    Ok(seconds)
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Action {
     #[default]
@@ -396,8 +410,7 @@ fn play_track(
     startup::mark("decoder_ready");
     control.state.lock().unwrap().indexed_ready = matches!(source, PlaybackDecoder::Indexed(_));
     let expected = match completion {
-        media::Completion::Http(_, duration) => *duration,
-        _ => None,
+        media::Completion::Http(_, duration) | media::Completion::File(_, duration) => *duration,
     };
     let declared_duration = source
         .total_duration()
@@ -722,6 +735,8 @@ fn run_track_with(
     let job = lookahead
         .as_mut()
         .and_then(|(_, next)| std::mem::take(*next).native);
+    #[cfg(studio_frontend)]
+    let job = job.filter(|_| !media::available_offline(entry));
     let prepared = match job
         .map(|job| job.take(entry, control))
         .transpose()?
@@ -1234,6 +1249,10 @@ impl Preparation {
         let Entry::External(id) = entry else {
             return None;
         };
+        #[cfg(studio_frontend)]
+        if media::available_offline(entry) {
+            return None;
+        }
         if media::OFFLINE.load(std::sync::atomic::Ordering::Acquire) {
             return None;
         }

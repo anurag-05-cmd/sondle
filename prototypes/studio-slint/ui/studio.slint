@@ -375,6 +375,8 @@ export component Studio inherits Window {
     in-out property <bool> confirm-deletion;
     in-out property <bool> downloads-open;
     in property <bool> offline-mode;
+    in property <int> download-page;
+    in property <int> download-pages;
     in property <bool> can-download-current;
     in property <[OfflineTrack]> offline-tracks;
     in property <bool> download-busy;
@@ -1414,9 +1416,15 @@ export component Studio inherits Window {
                 Nav { x: 0px; y: 0px; width: parent.width/2; label: root.offline-mode ? "Offline Mode on" : "Offline Mode off"; active: root.offline-mode; glyph: @image-url("assets/panel.svg"); clicked => { root.download-action(0,0); } }
                 Nav { x: parent.width/2; y: 0px; width: parent.width/2; label: "Limit   " + root.download-storage; glyph: @image-url("assets/disc.svg"); clicked => { root.download-action(4,0); } }
                 Nav { x: 0px; y: 41px * Theme.ui-scale; width: parent.width; label: "Change folder   ·   " + root.download-path; glyph: @image-url("assets/forward.svg"); clicked => { root.download-action(5,0); } }
-                Label { x: 4px; y: 83px * Theme.ui-scale; width: parent.width - 8px; height: 46px * Theme.ui-scale; color: Theme.muted; wrap: word-wrap; font-size: 13px * Theme.ui-scale; text: root.offline-tracks.length == 0 ? "No downloads yet. Choose Download from a song’s menu or Now Playing when the recording allows offline copies." : "Saved on this device and pending transfers"; }
+                Label { x: 4px; y: 83px * Theme.ui-scale; width: parent.width - 8px; height: 50px * Theme.ui-scale; color: root.download-busy ? Theme.accent : Theme.muted; wrap: word-wrap; font-size: 13px * Theme.ui-scale; text: root.download-status != "" ? root.download-status : root.offline-tracks.length == 0 ? "Right-click a song or use Download in Now Playing to save it here." : "Saved music and pending downloads"; }
+                if root.download-pages > 1: HorizontalLayout {
+                    x: parent.width - 212px * Theme.ui-scale; y: 183px * Theme.ui-scale; width: 210px * Theme.ui-scale; height: 34px * Theme.ui-scale;
+                    IconButton { label: "Previous downloads"; glyph: @image-url("assets/back.svg"); available: root.download-page > 0; clicked => { root.download-action(10,0); } }
+                    Label { text: (root.download-page+1) + " / " + root.download-pages; horizontal-alignment: center; }
+                    IconButton { label: "Next downloads"; glyph: @image-url("assets/forward.svg"); available: root.download-page + 1 < root.download-pages; clicked => { root.download-action(11,0); } }
+                }
                 for track[i] in root.offline-tracks: Rectangle {
-                    x: 0px; y: (135px + 61px * i) * Theme.ui-scale; height: 56px * Theme.ui-scale; width: parent.width; background: Theme.panel; border-radius: 8px * Theme.ui-scale;
+                    x: 0px; y: ((root.download-pages > 1 ? 220px : 182px) + 61px * i) * Theme.ui-scale; height: 56px * Theme.ui-scale; width: parent.width; background: Theme.panel; border-radius: 8px * Theme.ui-scale;
                     Label { x: 12px * Theme.ui-scale; y: 5px * Theme.ui-scale; width: parent.width - 198px * Theme.ui-scale; height: 23px * Theme.ui-scale; text: track.title; font-weight: 600; }
                     Label { x: 12px * Theme.ui-scale; y: 28px * Theme.ui-scale; width: parent.width - 198px * Theme.ui-scale; height: 20px * Theme.ui-scale; text: track.artist; color: Theme.muted; font-size: 12px * Theme.ui-scale; }
                     if !track.queued: Nav { x: parent.width - 179px * Theme.ui-scale; y: 9px * Theme.ui-scale; width: 128px * Theme.ui-scale; available: track.ready || !root.offline-mode; label: track.ready ? "Play" : "Retry"; glyph: track.ready ? @image-url("assets/forward.svg") : @image-url("assets/down.svg"); clicked => { root.download-action(track.ready ? 7 : 6,track.source-index); } }
@@ -1424,10 +1432,9 @@ export component Studio inherits Window {
                     if track.queued: Label { x: parent.width - 173px * Theme.ui-scale; y: 10px * Theme.ui-scale; width: 122px * Theme.ui-scale; height: 36px * Theme.ui-scale; text: track.ready ? "Checking" : root.download-paused ? "Paused" : "In queue"; color: Theme.accent; }
                     if !track.ready: IconButton { x: parent.width - 47px * Theme.ui-scale; y: 10px * Theme.ui-scale; label: track.queued ? "Cancel download" : "Dismiss"; glyph: @image-url("assets/close.svg"); clicked => { root.download-action(9,track.source-index); } }
                 }
-                Label { x: 4px; y: (141px + root.offline-tracks.length * 61px) * Theme.ui-scale; height: 59px * Theme.ui-scale; width: parent.width - 8px; text: root.download-status == "" ? (root.offline-mode ? "Offline Mode is on" : "YouTube streams are available online only.") : root.download-status; wrap: word-wrap; color: Theme.accent; }
-                if !root.download-busy && !root.offline-mode: Primary { x: 0px; y: (211px + root.offline-tracks.length * 61px) * Theme.ui-scale; width: 217px * Theme.ui-scale; glyph: @image-url("assets/search.svg"); label: "Browse open music"; clicked => { root.downloads-open = false; root.query = ""; root.search-kind(4); } }
-                if root.download-busy: Nav { x: 0px; y: (211px + root.offline-tracks.length * 61px) * Theme.ui-scale; width: parent.width/2; glyph: @image-url("assets/panel.svg"); label: root.download-paused ? "Resume queue" : "Pause queue"; clicked => { root.download-action(2,0); } }
-                if root.download-busy: Nav { x: parent.width/2; y: (211px + root.offline-tracks.length * 61px) * Theme.ui-scale; width: parent.width/2; glyph: @image-url("assets/close.svg"); label: "Cancel queue"; clicked => { root.download-action(3,0); } }
+                if !root.download-busy && !root.offline-mode: Primary { x: 0px; y: 137px * Theme.ui-scale; width: 217px * Theme.ui-scale; glyph: @image-url("assets/search.svg"); label: "Find music"; clicked => { root.downloads-open = false; root.query = ""; root.search-kind(0); } }
+                if root.download-busy: Nav { x: 0px; y: 137px * Theme.ui-scale; width: parent.width/2; glyph: @image-url("assets/panel.svg"); label: root.download-paused ? "Resume queue" : "Pause queue"; clicked => { root.download-action(2,0); } }
+                if root.download-busy: Nav { x: parent.width/2; y: 137px * Theme.ui-scale; width: parent.width/2; glyph: @image-url("assets/close.svg"); label: "Cancel queue"; clicked => { root.download-action(3,0); } }
             }
         }
     }
@@ -1484,14 +1491,15 @@ export component Studio inherits Window {
         }
     }
     if root.mark-count > 0 && !root.modal-open: Rectangle {
-        width: min(parent.width - 20px, 388px * Theme.ui-scale); height: 50px * Theme.ui-scale;
+        width: min(parent.width - 20px, 432px * Theme.ui-scale); height: 50px * Theme.ui-scale;
         x: (parent.width - self.width)/2; y: parent.height - 162px * Theme.ui-scale;
         background: Theme.panel; border-color: Theme.accent; border-width: 1px; border-radius: 12px;
         TouchArea {}
-        Label {x: 14px * Theme.ui-scale; width: parent.width - 190px * Theme.ui-scale; height: parent.height; text: "\{root.mark-count} selected"; color: Theme.accent;}
-        for option[j] in [ {glyph:@image-url("assets/play.svg"),name:"Play selection"}, {glyph:@image-url("assets/queue.svg"),name:root.page == 2 ? "Remove from queue" : "Queue selection"}, {glyph:@image-url("assets/playlist.svg"),name:"Save as playlist"}, {glyph:@image-url("assets/close.svg"),name:"Clear selection"} ]: IconButton {
-            x: parent.width - (180px - j*44px)*Theme.ui-scale; y: (parent.height - self.height)/2; glyph: option.glyph; label: option.name;
-            clicked => {root.bulk(j == 3 ? 0 : j == 1 && root.page == 2 ? 4 : j+1);}
+        Label {x: 14px * Theme.ui-scale; width: parent.width - 240px * Theme.ui-scale; height: parent.height; text: "\{root.mark-count} selected"; color: Theme.accent;}
+        for option[j] in [ {glyph:@image-url("assets/play.svg"),name:"Play selection"}, {glyph:@image-url("assets/queue.svg"),name:root.page == 2 ? "Remove from queue" : "Queue selection"}, {glyph:@image-url("assets/playlist.svg"),name:"Save as playlist"}, {glyph:@image-url("assets/down.svg"),name:"Download selection"}, {glyph:@image-url("assets/close.svg"),name:"Clear selection"} ]: IconButton {
+            available: j != 3 || !root.offline-mode;
+            x: parent.width - (224px - j*44px)*Theme.ui-scale; y: (parent.height - self.height)/2; glyph: option.glyph; label: option.name;
+            clicked => {root.bulk(j == 4 ? 0 : j == 3 ? 5 : j == 1 && root.page == 2 ? 4 : j+1);}
         }
     if root.manage-open: Rectangle {
         TouchArea { clicked => { root.manage-open = false; } }

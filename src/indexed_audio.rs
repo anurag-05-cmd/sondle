@@ -160,6 +160,21 @@ impl IndexedAudio {
         self.duration
     }
 
+    // Check every AAC packet in a staged download with the playback decoder.
+    // Keep only its reusable PCM block and yield to cancellation each packet.
+    #[cfg(studio_frontend)]
+    pub(super) fn scan_duration(&mut self, cancel: &super::Cancel) -> crate::Result<f64> {
+        let mut seconds = 0.0;
+        loop {
+            cancel.check()?;
+            seconds += self.buffer.samples().len() as f64
+                / (f64::from(self.channels()) * f64::from(self.rate()));
+            if !self.packet()? {
+                return Ok(seconds);
+            }
+        }
+    }
+
     pub(super) fn take_failure(&mut self) -> Option<super::PlaybackFault> {
         self.failure.take()
     }

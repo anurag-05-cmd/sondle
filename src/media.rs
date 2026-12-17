@@ -105,7 +105,7 @@ pub struct Prepared {
 }
 
 pub enum Completion {
-    File(Arc<OnceLock<io::ErrorKind>>),
+    File(Arc<OnceLock<io::ErrorKind>>, Option<f64>),
     Http(Arc<Mutex<ResumableReader>>, Option<f64>),
 }
 
@@ -117,11 +117,11 @@ pub struct Finished {
 impl Completion {
     pub fn finish(&mut self) -> crate::Result<Finished> {
         let (duration, metrics) = match self {
-            Self::File(failure) => {
+            Self::File(failure, duration) => {
                 if let Some(kind) = failure.get() {
                     return Err(io::Error::new(*kind, "local media read failed").into());
                 }
-                (None, serde_json::json!({}))
+                (*duration, serde_json::json!({}))
             }
             Self::Http(reader, duration) => {
                 let reader = reader.lock().unwrap();
@@ -156,7 +156,46 @@ impl Completion {
     }
 }
 
+// Resolve offline audio at the last possible moment. A saved song keeps its
+// catalogue identity in the queue, likes, history, lyrics and session restore.
+#[cfg(studio_frontend)]
+#[derive(Clone)]
+pub(crate) struct SavedAudio {
+    pub path: std::path::PathBuf,
+    pub bytes: u64,
+    pub seconds: f64,
+}
+
+#[cfg(studio_frontend)]
+pub(crate) static SAVED: std::sync::RwLock<std::collections::BTreeMap<String, SavedAudio>> =
+    std::sync::RwLock::new(std::collections::BTreeMap::new());
+
+#[cfg(studio_frontend)]
+pub(crate) fn available_offline(entry: &Entry) -> bool {
+    match entry {
+        Entry::External(id) => SAVED.read().is_ok_and(|index| index.contains_key(id)),
+        Entry::File(_) => true,
+        Entry::Http(_) => false,
+    }
+}
+
 pub fn open(entry: &Entry, attach: impl Fn(Cancel)) -> crate::Result<Prepared> {
+    #[cfg(studio_frontend)]
+    if let Entry::External(id) = entry {
+        let saved = SAVED.read().ok().and_then(|index| index.get(id).cloned());
+        if let Some(copy) = saved
+            && std::fs::symlink_metadata(&copy.path)
+                .is_ok_and(|m| m.is_file() && m.len() == copy.bytes)
+        {
+            let mut local = open(&Entry::File(copy.path.into_os_string()), attach)?;
+            local.hint = Some("m4a");
+            if let Completion::File(_, duration) = &mut local.completion {
+                *duration = Some(copy.seconds);
+            }
+            veloce::startup::mark("offline_copy");
+            return Ok(local);
+        }
+    }
     if !matches!(entry, Entry::File(_)) && OFFLINE.load(Ordering::Acquire) {
         return Err("Offline Mode requires a local audio file".into());
     }
@@ -179,7 +218,7 @@ pub fn open(entry: &Entry, attach: impl Fn(Cancel)) -> crate::Result<Prepared> {
                 }),
                 byte_len: Some(metadata.len()),
                 hint: None,
-                completion: Completion::File(failure),
+                completion: Completion::File(failure, None),
             })
         }
         Entry::Http(url) => {

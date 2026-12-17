@@ -48,7 +48,7 @@ mod desktop {
 mod discovery {
     include!("discovery.rs");
 }
-mod downloads {
+pub(crate) mod downloads {
     include!("downloads.rs");
 }
 mod storage {
@@ -901,7 +901,7 @@ impl State {
 
     fn play_item(&mut self, mut item: Item) {
         self.downloads.local(&mut item);
-        if self.downloads.offline && !matches!(item.entry, Entry::File(_)) {
+        if self.downloads.offline && !crate::media::available_offline(&item.entry) {
             return;
         }
         if self.playback.as_ref().is_some_and(|p| {
@@ -1682,6 +1682,14 @@ impl State {
                     add(22, "Shuffle");
                     if !self.downloads.offline {
                         add(24, "Add to queue");
+                        if !self.library_blocked
+                            && group
+                                .items
+                                .iter()
+                                .any(|i| self.downloads.eligible(&i.entry))
+                        {
+                            add(26, "Download songs");
+                        }
                         if !self.taste.fresh.is_empty() {
                             add(25, "Smart Shuffle");
                         }
@@ -1715,7 +1723,7 @@ impl State {
                     add(2, "Add to queue");
                 }
             }
-            if !self.library_blocked && self.downloads.eligible(&item.entry).is_some() {
+            if !self.library_blocked && self.downloads.eligible(&item.entry) {
                 add(14, "Download");
             }
             add(3, "Add to playlist");
@@ -2212,7 +2220,7 @@ impl State {
             self.downloads.local(item)
         }
         if self.downloads.offline {
-            items.retain(|i| matches!(i.entry, Entry::File(_)));
+            items.retain(|i| crate::media::available_offline(&i.entry));
             if items.is_empty() {
                 self.notice(ui, "No offline tracks available");
                 return;
@@ -2239,15 +2247,15 @@ impl State {
             self.downloads.local(item)
         }
         if self.downloads.offline && index < items.len() {
-            if !matches!(items[index].entry, Entry::File(_)) {
+            if !crate::media::available_offline(&items[index].entry) {
                 self.notice(ui, "This recording is not available offline");
                 return;
             }
             index = items[..index]
                 .iter()
-                .filter(|i| matches!(i.entry, Entry::File(_)))
+                .filter(|i| crate::media::available_offline(&i.entry))
                 .count();
-            items.retain(|i| matches!(i.entry, Entry::File(_)));
+            items.retain(|i| crate::media::available_offline(&i.entry));
         }
         if index >= items.len() {
             return;
@@ -2274,7 +2282,7 @@ impl State {
         if self.downloads.offline {
             let mut local = item.clone();
             self.downloads.local(&mut local);
-            if !matches!(local.entry, Entry::File(_)) {
+            if !crate::media::available_offline(&local.entry) {
                 self.notice(ui, "This recording is not available offline");
                 return;
             }
@@ -2422,7 +2430,7 @@ impl State {
             !self.library_blocked
                 && current_item
                     .as_ref()
-                    .is_some_and(|item| self.downloads.eligible(&item.entry).is_some()),
+                    .is_some_and(|item| self.downloads.eligible(&item.entry)),
         );
         let current = current_item.as_ref().map_or_else(
             || Track {
@@ -3230,7 +3238,7 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
                         s.downloads.local(i);
                     }
                     if s.downloads.offline {
-                        items.retain(|i| matches!(i.entry, Entry::File(_)))
+                        items.retain(|i| crate::media::available_offline(&i.entry))
                     }
                     let mut count = 0;
                     s.queue_edit(|q| {
@@ -3242,6 +3250,7 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
                     s.notice(&w, &format!("{count} added to queue"));
                 }
                 3 => s.save_selection(&w, "Selection", items),
+                5 => s.download_items(&w, items),
                 4 if w.get_page() == 2 => {
                     s.queue_edit(|q| {
                         q.upcoming
@@ -3259,12 +3268,8 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
     });
     action!(on_extra_action, |s, w, id, action| {
         if action == 14 {
-            if !s.fixture
-                && !s.library_blocked
-                && let Some(index) = s.item(id).and_then(|i| s.downloads.eligible(&i.entry))
-            {
-                w.set_downloads_open(true);
-                s.downloads_action(&w, 6, index as i32);
+            if let Some(item) = s.item(id) {
+                s.download_items(&w, vec![item]);
             }
         } else if action == 13
             && !s.downloads.offline
@@ -3301,6 +3306,7 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
             };
             match action {
                 20 => s.open_group(&w, group),
+                26 => s.download_items(&w, group.items),
                 21 | 22 => s.play_items(&w, group.items, action == 22),
                 25 if !s.downloads.offline => {
                     let mut extras = mixes::shelf(s)
@@ -3728,7 +3734,7 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
     action!(on_queue_track, |s, w, id| {
         if let Some(mut item) = s.item(id) {
             s.downloads.local(&mut item);
-            if s.downloads.offline && !matches!(item.entry, Entry::File(_)) {
+            if s.downloads.offline && !crate::media::available_offline(&item.entry) {
                 s.notice(&w, "This recording is not available offline");
                 return;
             }
@@ -4022,7 +4028,7 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
                 Ok(entry) => {
                     let mut item = Item::from(entry);
                     s.downloads.local(&mut item);
-                    if s.downloads.offline && !matches!(item.entry, Entry::File(_)) {
+                    if s.downloads.offline && !crate::media::available_offline(&item.entry) {
                         s.notice(&w, "Offline Mode requires a local audio file");
                         return;
                     }
@@ -4994,6 +5000,7 @@ pub fn smoke(path: OsString) -> crate::Result<()> {
     ui.invoke_prepare_actions(song.id, 0);
     let choices = ui.get_actions();
     assert!(choices.iter().any(|r| r.action == 11));
+    assert!(choices.iter().any(|r| r.action == 14));
     assert!(!choices.iter().any(|r| r.action == 7));
     ui.invoke_extra_action(song.id, 11);
     assert!(!state.borrow().taste.allows(&state.borrow().likes[0]));

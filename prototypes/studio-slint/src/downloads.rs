@@ -1,5 +1,5 @@
-// Offline copies are available only for the audited CC0 catalogue. A stream,
-// a provider login or a user-supplied URL is never a download entitlement.
+// Store direct AAC by stable catalogue identity, never by signed URL.
+// The original CC0 WAV catalogue retains its existing filenames and index.
 use super::{Entry, Item, ModelRc, OfflineTrack, PlaybackPhase, State, Studio, VecModel};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -17,18 +17,44 @@ use std::{
 };
 use veloce::transport::{Cancellation, ResumableReader};
 
+const MAX_SONGS: usize = 10_000;
+const LIMITS: [u64; 10] = [16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192];
 const MIB: u64 = 1024 * 1024;
 const WRITE_ERROR: &str = "Cannot save. Check the Downloads folder and free space.";
 const BAD_FILE: &str = "Audio verification failed. Try again.";
 type Result<T> = std::result::Result<T, &'static str>;
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Source {
     id: String,
     title: String,
     artist: String,
     url: String,
     license: String,
+    #[serde(skip)]
+    song: Option<Item>,
+}
+impl Source {
+    fn youtube(item: Item) -> Option<Self> {
+        let Entry::External(id) = &item.entry else {
+            return None;
+        };
+        if !veloce::providers::catalog::valid_id(id) {
+            return None;
+        }
+        Some(Self {
+            id: format!("yt:{id}"),
+            title: item.title.clone(),
+            artist: item.subtitle.clone(),
+            url: String::new(),
+            license: String::new(),
+            song: Some(item),
+        })
+    }
+
+    fn video(&self) -> Option<&str> {
+        self.id.strip_prefix("yt:")
+    }
 }
 fn sources() -> &'static [Source] {
     #[derive(Deserialize)]
@@ -59,6 +85,8 @@ fn sources() -> &'static [Source] {
 struct CopyInfo {
     bytes: u64,
     sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seconds: Option<f64>,
 }
 
 #[derive(Default)]
@@ -101,11 +129,22 @@ fn verify(path: &Path, info: &CopyInfo) -> bool {
 }
 
 fn stage(
+    input: impl Read,
+    total: u64,
+    budget: u64,
+    path: &Path,
+    progress: &Progress,
+) -> Result<CopyInfo> {
+    stage_audio(input, total, budget, path, progress, None)
+}
+
+fn stage_audio(
     mut input: impl Read,
     total: u64,
     budget: u64,
     path: &Path,
     progress: &Progress,
+    expected: Option<f64>,
 ) -> Result<CopyInfo> {
     if total > budget {
         return Err("Storage limit reached. Remove a download or increase the limit.");
@@ -135,7 +174,13 @@ fn stage(
         input
             .read_exact(&mut buf[..n])
             .map_err(|_| "Download interrupted. Select Download to retry.")?;
-        if bytes == 0 && (&buf[..4] != b"RIFF" || &buf[8..12] != b"WAVE") {
+        if bytes == 0
+            && if expected.is_some() {
+                &buf[4..8] != b"ftyp"
+            } else {
+                &buf[..4] != b"RIFF" || &buf[8..12] != b"WAVE"
+            }
+        {
             return Err(BAD_FILE);
         }
         out.write_all(&buf[..n]).map_err(|_| WRITE_ERROR)?;
@@ -148,6 +193,12 @@ fn stage(
     let info = CopyInfo {
         bytes,
         sha256: format!("{:x}", hash.finalize()),
+        seconds: expected
+            .map(|seconds| {
+                crate::session::verify_download(&part.0, seconds, &progress.cancel)
+                    .map_err(|_| BAD_FILE)
+            })
+            .transpose()?,
     };
     if !verify(&part.0, &info) {
         return Err(BAD_FILE);
@@ -159,6 +210,55 @@ fn stage(
     Ok(info)
 }
 
+fn forget(s: &Source) {
+    if let Some(id) = s.video()
+        && let Ok(mut saved) = crate::media::SAVED.write()
+    {
+        saved.remove(id);
+    }
+}
+fn provider_message(reason: veloce::providers::ProviderError) -> &'static str {
+    use veloce::providers::ProviderError::*;
+    match reason {
+        MediaForbidden | HttpForbidden | HttpUnauthorized => "YouTube refused this download.",
+        BotVerificationRequired | LoginRequired | AgeVerificationRequired => {
+            "YouTube requires verification for this recording."
+        }
+        RateLimited => "YouTube rate limit reached. Try later.",
+        ProtectedAudio | CipheredAudio | NoDirectAudio => {
+            "No supported unprotected audio for this recording."
+        }
+        MediaGone | Unplayable => "Recording unavailable.",
+        _ => "Could not retrieve audio. Retry later.",
+    }
+}
+fn copy_song(
+    prepared: crate::media::Prepared,
+    remaining: u64,
+    path: &Path,
+    state: &Progress,
+) -> Result<CopyInfo> {
+    let crate::media::Completion::Http(reader, Some(seconds)) = prepared.completion else {
+        return Err(BAD_FILE);
+    };
+    let total = prepared.byte_len.ok_or(BAD_FILE)?;
+    reader.lock().map_err(|_| BAD_FILE)?.disable_history();
+    let result = stage_audio(
+        prepared.reader,
+        total,
+        remaining,
+        path,
+        state,
+        Some(seconds),
+    );
+    if result.is_err()
+        && let Some(reason) = reader.lock().map_err(|_| BAD_FILE)?.denial()
+    {
+        return Err(provider_message(reason));
+    }
+    result
+}
+
 #[derive(Default)]
 pub(super) struct Downloads {
     pub offline: bool,
@@ -168,6 +268,9 @@ pub(super) struct Downloads {
     // Keep stable catalogue IDs for interrupted requests. Never auto-resume
     // after restart or store a media URL from the user's library.
     requested: BTreeSet<String>,
+    songs: Vec<Source>,
+    by_video: BTreeMap<String, usize>,
+    page: usize,
     queue: VecDeque<usize>,
     task: Option<Task>,
     showing: bool,
@@ -178,6 +281,53 @@ pub(super) struct Downloads {
 }
 
 impl Downloads {
+    fn source(&self, i: usize) -> &Source {
+        if i < sources().len() {
+            &sources()[i]
+        } else {
+            &self.songs[i - sources().len()]
+        }
+    }
+
+    fn count(&self) -> usize {
+        sources().len() + self.songs.len()
+    }
+
+    fn register(&mut self, item: Item) -> Option<usize> {
+        match &item.entry {
+            Entry::Http(url) => sources().iter().position(|s| s.url == *url),
+            Entry::External(id) => {
+                if let Some(index) = self.by_video.get(id) {
+                    return Some(*index);
+                }
+                if self.songs.len() >= MAX_SONGS {
+                    return None;
+                }
+                let index = self.count();
+                let key = id.clone();
+                self.songs.push(Source::youtube(item)?);
+                self.by_video.insert(key, index);
+                Some(index)
+            }
+            Entry::File(_) => None,
+        }
+    }
+    fn index_copy(&self, s: &Source, info: &CopyInfo) {
+        if let Some(id) = s.video()
+            && let Some(seconds) = info.seconds
+            && let Ok(mut saved) = crate::media::SAVED.write()
+        {
+            saved.insert(
+                id.to_owned(),
+                crate::media::SavedAudio {
+                    path: self.path(s),
+                    bytes: info.bytes,
+                    seconds,
+                },
+            );
+        }
+    }
+
     pub fn load(&mut self, root: &Path, v: &serde_json::Value) {
         self.folder = v["folder"]
             .as_str()
@@ -186,21 +336,35 @@ impl Downloads {
             .unwrap_or_else(|| root.join("Downloads"));
         self.limit = v["limit"]
             .as_u64()
-            .filter(|n| matches!(n, 16 | 32 | 64 | 128))
-            .unwrap_or(64);
+            .filter(|n| LIMITS.contains(n))
+            .unwrap_or(1024);
         self.offline = v["offline"].as_bool().unwrap_or(false);
+        if let Some(songs) = v["songs"].as_array() {
+            for song in songs.iter().take(MAX_SONGS).filter_map(super::from_json) {
+                let _ = self.register(song);
+            }
+        }
         if let Some(ids) = v["requested"].as_array() {
-            for id in ids.iter().take(sources().len()).filter_map(|v| v.as_str()) {
-                if sources().iter().any(|s| s.id == id) {
+            for id in ids.iter().take(self.count()).filter_map(|v| v.as_str()) {
+                if sources().iter().any(|s| s.id == id)
+                    || id
+                        .strip_prefix("yt:")
+                        .is_some_and(|key| self.by_video.contains_key(key))
+                {
                     self.requested.insert(id.to_owned());
                 }
             }
         }
-        for s in sources() {
+        for s in sources().iter().chain(&self.songs) {
             if let Ok(info) = serde_json::from_value::<CopyInfo>(v["files"][&s.id].clone())
-                && info.bytes <= 128 * MIB
+                && (44..=128 * MIB).contains(&info.bytes)
+                && (s.video().is_none()
+                    || info
+                        .seconds
+                        .is_some_and(|sec| (0.0..=86400.0).contains(&sec) && sec > 0.0))
             {
                 if self.present(s, &info) {
+                    self.index_copy(s, &info);
                     self.files.insert(s.id.clone(), info);
                     self.requested.remove(&s.id);
                 } else {
@@ -211,10 +375,22 @@ impl Downloads {
         crate::media::OFFLINE.store(self.offline, Ordering::Release);
     }
     pub fn save(&self) -> serde_json::Value {
-        serde_json::json!({"folder":self.folder,"limit":self.limit,"files":self.files,"requested":self.requested,"offline":self.offline})
+        let songs: Vec<_> = self
+            .songs
+            .iter()
+            .filter(|s| self.files.contains_key(&s.id) || self.requested.contains(&s.id))
+            .filter_map(|s| s.song.as_ref().and_then(super::to_json))
+            .collect();
+        serde_json::json!({"songs":songs,"folder":self.folder,"limit":self.limit,"files":self.files,"requested":self.requested,"offline":self.offline})
     }
     fn path(&self, s: &Source) -> PathBuf {
-        self.folder.join(format!("Sondle-{}.wav", s.id))
+        if let Some(id) = s.video() {
+            // IDs differing only in case must remain distinct on NTFS.
+            self.folder
+                .join(format!("Sondle-{:x}.m4a", Sha256::digest(id.as_bytes())))
+        } else {
+            self.folder.join(format!("Sondle-{}.wav", s.id))
+        }
     }
     fn present(&self, s: &Source, info: &CopyInfo) -> bool {
         fs::symlink_metadata(self.path(s)).is_ok_and(|m| m.is_file() && m.len() == info.bytes)
@@ -238,24 +414,48 @@ impl Downloads {
             item.subtitle.clone_from(&s.artist);
         }
     }
-    pub(super) fn eligible(&self, entry: &Entry) -> Option<usize> {
-        let Entry::Http(url) = entry else {
-            return None;
-        };
+    pub(super) fn eligible(&self, entry: &Entry) -> bool {
         if self.offline {
-            return None;
+            return false;
         }
-        sources()
-            .iter()
-            .position(|s| &s.url == url && !self.files.contains_key(&s.id))
-            .filter(|i| !self.queue.contains(i) && self.task.as_ref().is_none_or(|t| t.index != *i))
+        let i = match entry {
+            Entry::File(_) => return false,
+            Entry::Http(url) => match sources().iter().position(|s| &s.url == url) {
+                Some(i) => i,
+                None => return false,
+            },
+            Entry::External(id) => match self.by_video.get(id) {
+                Some(i) => *i,
+                None => {
+                    return veloce::providers::catalog::valid_id(id)
+                        && self.songs.len() < MAX_SONGS;
+                }
+            },
+        };
+        !self.files.contains_key(&self.source(i).id)
+            && !self.queue.contains(&i)
+            && self.task.as_ref().is_none_or(|t| t.index != i)
     }
+
     fn display(&mut self, w: &Studio) {
         let mut rows = Vec::new();
-        for (i, s) in sources().iter().enumerate() {
+        let count = self.files.len() + self.requested.len();
+        let pages = count.div_ceil(32).max(1);
+        self.page = self.page.min(pages - 1);
+        w.set_download_page(self.page as i32);
+        w.set_download_pages(pages as i32);
+        let mut skip = self.page * 32;
+        for (i, s) in sources().iter().chain(&self.songs).enumerate() {
             let ready = self.files.contains_key(&s.id);
             if !ready && !self.requested.contains(&s.id) {
                 continue;
+            }
+            if skip > 0 {
+                skip -= 1;
+                continue;
+            }
+            if rows.len() == 32 {
+                break;
             }
             rows.push(OfflineTrack {
                 source_index: i as i32,
@@ -287,17 +487,18 @@ impl Downloads {
             self.status = "Turn off Offline Mode to download music.".into();
             return;
         }
-        if !self.files.contains_key(&sources()[i].id)
+        if !self.files.contains_key(&self.source(i).id)
             && !self.queue.contains(&i)
             && self.task.as_ref().is_none_or(|j| j.index != i)
         {
-            self.requested.insert(sources()[i].id.clone());
+            self.requested.insert(self.source(i).id.clone());
             self.queue.push_back(i);
             self.status = "Queued. Playback takes priority.".into();
         }
     }
     fn launch(&mut self, index: usize, remove: bool) {
-        let s = &sources()[index];
+        let source = self.source(index).clone();
+        let s = &source;
         let (tx, rx) = mpsc::sync_channel(1);
         let progress = Arc::new(Progress::default());
         let state = progress.clone();
@@ -316,6 +517,7 @@ impl Downloads {
         };
         self.last_percent = u64::MAX;
         std::thread::spawn(move || {
+            let s = &source;
             let result = (|| {
                 if remove {
                     if path.try_exists().map_err(|_| WRITE_ERROR)? {
@@ -327,6 +529,19 @@ impl Downloads {
                         fs::remove_file(path).map_err(|_| WRITE_ERROR)?;
                     }
                     return Ok(None);
+                }
+                if let Some(id) = s.video() {
+                    let prepared =
+                        crate::media::native_open(id, state.cancel.clone()).map_err(|error| {
+                            if let Some(reason) =
+                                error.downcast_ref::<veloce::providers::ProviderError>()
+                            {
+                                provider_message(*reason)
+                            } else {
+                                "Could not open the recording. Retry later."
+                            }
+                        })?;
+                    return copy_song(prepared, remaining, &path, &state).map(Some);
                 }
                 let mut reader = ResumableReader::open(&s.url, state.cancel.clone())
                     .map_err(|_| "Recording unavailable. Select Download to retry.")?;
@@ -340,6 +555,41 @@ impl Downloads {
 }
 
 impl State {
+    pub(super) fn download_items(&mut self, w: &Studio, items: Vec<Item>) {
+        if self.fixture || self.library_blocked || self.downloads.offline {
+            return;
+        }
+        let d = &mut self.downloads;
+        let total = items.len();
+        let before = d.queue.len();
+        for item in items {
+            if d.eligible(&item.entry)
+                && let Some(index) = d.register(item)
+            {
+                d.enqueue(index);
+            }
+        }
+        let added = d.queue.len() - before;
+        if added == 0 {
+            self.notice(w, "No new songs to download");
+            return;
+        }
+        d.status = if added < total {
+            format!(
+                "{added} queued. {} already saved, queued or unavailable.",
+                total - added
+            )
+        } else {
+            format!("{added} queued. Playback takes priority.")
+        };
+        w.set_downloads_open(true);
+        d.page = (d.files.len() + d.requested.len()).saturating_sub(1) / 32;
+        if self.save_library().is_err() {
+            self.downloads.status = "Could not save the download queue.".into();
+        }
+        self.downloads.display(w);
+    }
+
     pub(super) fn downloads_action(&mut self, w: &Studio, action: i32, index: i32) {
         if self.fixture || self.library_blocked {
             return;
@@ -400,13 +650,13 @@ impl State {
                 d.status = "Queue cancelled.".into()
             }
             4 if d.task.is_none() && d.queue.is_empty() => {
-                let choices = [16, 32, 64, 128];
+                let choices = LIMITS;
                 d.limit = choices
                     .into_iter()
                     .filter(|n| *n > d.limit)
                     .chain(choices)
                     .find(|n| *n * MIB >= d.used())
-                    .unwrap_or(128);
+                    .unwrap_or(8192);
             }
             5 if d.files.is_empty() && d.task.is_none() && d.queue.is_empty() => {
                 if let Some(path) = rfd::FileDialog::new()
@@ -425,9 +675,12 @@ impl State {
                 d.status =
                     "Remove existing downloads and clear the queue before changing folders.".into()
             }
-            6..=9 if (index as usize) < sources().len() => {
+            10 => d.page = d.page.saturating_sub(1),
+            11 => d.page += 1,
+            6..=9 if (index as usize) < d.count() => {
                 let i = index as usize;
-                let s = &sources()[i];
+                let source = d.source(i).clone();
+                let s = &source;
                 match action {
                     6 => d.enqueue(i),
                     9 if !d.files.contains_key(&s.id) => {
@@ -447,17 +700,18 @@ impl State {
                     }
                     7 if d.files.contains_key(&s.id) => {
                         if !d.present(s, &d.files[&s.id]) {
+                            forget(s);
                             d.files.remove(&s.id);
                             d.requested.insert(s.id.clone());
                             d.status="File missing or changed. Check the folder before downloading again.".into();
                         } else {
-                            let item = Item {
+                            let item = s.song.clone().unwrap_or_else(|| Item {
                                 entry: Entry::File(d.path(s).into_os_string()),
                                 title: s.title.clone(),
                                 subtitle: s.artist.clone(),
                                 duration_ms: None,
                                 artwork: None,
-                            };
+                            });
                             self.play_item(item);
                             w.set_downloads_open(false);
                             return;
@@ -511,25 +765,33 @@ impl State {
                 Err(mpsc::TryRecvError::Disconnected) => Some(Err("Download interrupted.")),
                 Err(mpsc::TryRecvError::Empty) => None,
             };
-            let source = &sources()[task.index];
+            let source = d.source(task.index);
             if let Some(result) = result {
+                let source = source.clone();
                 match result {
                     Ok(Some(info)) => {
+                        d.index_copy(&source, &info);
                         d.requested.remove(&source.id);
                         d.files.insert(source.id.clone(), info);
                         d.status = format!("{} is available offline.", source.title)
                     }
                     Ok(None) => {
+                        forget(&source);
                         d.files.remove(&source.id);
                         d.status = "Local copy removed.".into()
                     }
                     Err(msg) => {
-                        d.status = if task.progress.cancel.check().is_err() {
-                            "Cancelled."
+                        if task.progress.cancel.check().is_err() {
+                            d.status = "Cancelled.".into();
                         } else {
-                            msg
+                            // Avoid hammering a refusing provider on a bulk request.
+                            d.paused = !d.queue.is_empty();
+                            d.status = if d.paused {
+                                format!("{msg} Queue paused.")
+                            } else {
+                                msg.into()
+                            };
                         }
-                        .into();
                     }
                 }
                 d.task = None;
@@ -546,7 +808,7 @@ impl State {
                     self.list
                         .current
                         .as_ref()
-                        .is_some_and(|item| self.downloads.eligible(&item.entry).is_some()),
+                        .is_some_and(|item| self.downloads.eligible(&item.entry)),
                 );
                 return;
             }
@@ -558,16 +820,12 @@ impl State {
                     100 * task.progress.received.load(Ordering::Relaxed) / total
                 };
                 if pct != d.last_percent {
+                    let title = source.title.clone();
                     d.last_percent = pct;
                     d.status = if busy {
                         "Waiting for playback…".into()
                     } else {
-                        format!(
-                            "{}   ·   {}%   ·   {} queued",
-                            source.title,
-                            pct,
-                            d.queue.len()
-                        )
+                        format!("{}   ·   {}%   ·   {} queued", title, pct, d.queue.len())
                     };
                     w.set_download_status(d.status.as_str().into());
                 }
@@ -608,35 +866,102 @@ pub(super) fn probe(path: PathBuf) -> bool {
     result
 }
 
+// CI-only command. The fixture is always loopback, writes are isolated from
+// user profiles and replay goes through the real offline queue and decoder.
+pub(crate) fn offline_probe(port: u16) -> crate::Result<()> {
+    use crate::media::{self, Completion};
+    let mut random = [0; 16];
+    getrandom::fill(&mut random).map_err(|_| WRITE_ERROR)?;
+    let root = std::env::temp_dir().join(format!(
+        "sondle-verify-{:032x}",
+        u128::from_le_bytes(random)
+    ));
+    fs::create_dir(&root)?;
+    let mut library = Downloads {
+        folder: root.clone(),
+        limit: 64,
+        ..Default::default()
+    };
+    let entry = Entry::External("01234567890".into());
+    let index = library.register(entry.clone().into()).ok_or(BAD_FILE)?;
+    let source = library.source(index).clone();
+    let path = library.path(&source);
+    let check = || -> crate::Result<()> {
+        let uri = Entry::Http(format!("http://127.0.0.1:{port}/aac"));
+        let fixture = |seconds| -> crate::Result<crate::media::Prepared> {
+            let mut prepared = media::open(&uri, |_| {})?;
+            if let Completion::Http(_, expected) = &mut prepared.completion {
+                *expected = Some(seconds);
+            }
+            Ok(prepared)
+        };
+        let progress = Progress::default();
+        assert!(copy_song(fixture(360.0)?, 64 * MIB, &path, &progress).is_err());
+        assert_eq!(fs::read_dir(&root)?.count(), 0);
+        let valid = fixture(191.7)?;
+        let info = copy_song(valid, 64 * MIB, &path, &progress)?;
+        assert!(verify(&path, &info));
+        assert_eq!(progress.received.load(Ordering::Relaxed), info.bytes);
+        library.files.insert(source.id.clone(), info);
+        library.offline = true;
+        let document = library.save();
+        assert!(!document.to_string().contains("127.0.0.1"));
+        drop(library);
+        let mut restored = Downloads::default();
+        restored.load(&root, &document);
+        assert!(restored.offline && media::available_offline(&entry));
+        assert!(!restored.eligible(&entry));
+        crate::session::queue_probe(
+            vec![entry],
+            "ready,seek=94000,ready,past=93900,seek=500,ready,100",
+            true,
+        )?;
+        forget(&source);
+        Ok(())
+    };
+    let result = check();
+    if path.exists() {
+        fs::remove_file(path)?;
+    }
+    fs::remove_dir(root)?;
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn entitlement_is_limited_to_reviewed_recordings() {
-        assert!(!sources().is_empty());
-        assert!(sources().iter().all(|s| s.license == "CC0-1.0"));
+    fn queues_catalogue_ids_and_exact_open_tracks_only() {
         let mut library = Downloads::default();
         let last = sources().len() - 1;
         let item = Entry::Http(sources()[last].url.clone());
-        assert_eq!(library.eligible(&item), Some(last));
-        assert_eq!(
-            library.eligible(&Entry::External("AAAAAAAAAAA".into())),
-            None
+        assert!(library.eligible(&item));
+        assert!(!library.eligible(&Entry::Http(format!("{}?foreign", sources()[last].url))));
+        assert!(!library.eligible(&Entry::External("../file.wav".into())));
+        let song = Entry::External("AAAAAAAAAAA".into());
+        assert!(library.eligible(&song));
+        let i = library.register(song.clone().into()).unwrap();
+        assert_eq!(library.register(song.clone().into()), Some(i));
+        let j = library
+            .register(Entry::External("aaaaaaaaaaa".into()).into())
+            .unwrap();
+        assert_ne!(
+            library.path(library.source(i)),
+            library.path(library.source(j))
         );
-        assert_eq!(
-            library.eligible(&Entry::Http(format!("{}?foreign", sources()[last].url))),
-            None
-        );
+        library.enqueue(i);
+        library.enqueue(i);
         library.enqueue(last);
-        library.enqueue(last);
-        assert_eq!(library.queue.len(), 1);
-        assert_eq!(library.eligible(&item), None);
-        assert_eq!(library.save()["requested"][0], sources()[last].id);
-        assert!(!library.save().to_string().contains("https://"));
+        assert_eq!(library.queue.len(), 2);
+        assert!(!library.eligible(&item));
+        assert!(!library.eligible(&song));
+        let saved = library.save();
+        assert_eq!(saved["songs"].as_array().unwrap().len(), 1);
+        assert!(!saved.to_string().contains("https://"));
         library.queue.clear();
-        assert_eq!(library.eligible(&item), Some(last));
+        assert!(library.eligible(&item));
         library.offline = true;
-        assert_eq!(library.eligible(&item), None);
+        assert!(!library.eligible(&song));
     }
     #[test]
     fn bounded_verified_publication() {
@@ -665,7 +990,7 @@ mod tests {
         let mut loaded = Downloads::default();
         loaded.load(&folder, &data);
         let mut item = Item::from(Entry::Http(source.url.clone()));
-        assert_eq!(loaded.eligible(&item.entry), None);
+        assert!(!loaded.eligible(&item.entry));
         loaded.local(&mut item);
         assert_eq!(item.entry, Entry::File(path.clone().into_os_string()));
         assert_eq!(loaded.used(), 64);

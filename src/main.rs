@@ -105,6 +105,14 @@ fn run() -> Result<()> {
         return session::indexed_seek_smoke(&path);
     }
     #[cfg(all(windows, studio_frontend))]
+    if command.as_deref() == Some(OsStr::new("studio-offline-probe")) {
+        let port = args
+            .next()
+            .and_then(|arg| arg.to_str()?.parse::<u16>().ok())
+            .ok_or("missing fixture port")?;
+        return studio::downloads::offline_probe(port);
+    }
+    #[cfg(all(windows, studio_frontend))]
     if command.as_deref() == Some(OsStr::new("studio-snapshots")) {
         return studio::snapshots(args.next().ok_or("missing new snapshot folder")?);
     }

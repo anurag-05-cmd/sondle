@@ -160,7 +160,7 @@
         },
         {
           "name": "Measure one authorized live playback separately from the offline fixtures",
-          "if": "github.ref == 'refs/heads/release/0.2.2'",
+          "if": "github.ref == 'refs/heads/release/0.2.2' || github.ref == 'refs/heads/release/0.2.3'",
           "run": "python ci/probe_native.py veloce.exe --report-provider"
         }
       ]
