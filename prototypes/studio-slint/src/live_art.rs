@@ -7,9 +7,24 @@ use std::sync::OnceLock;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-const BUDGET: usize = 3 * 1024 * 1024;
+const BUDGET: usize = 5 * 1024 * 1024;
 const MAX_RESPONSE: usize = 512 * 1024;
-const MAX_EDGE: u32 = 256;
+const MAX_EDGE: u32 = 512;
+// Bucket pixel sizes to prevent tiny resize changes starting new requests.
+pub(super) fn pixels(logical: f32, dpi: f32) -> u32 {
+    let need = (logical * dpi).ceil() as u32;
+    [48, 64, 80, 96, 128, 160, 192, 256, 320, 384, 448, MAX_EDGE]
+        .into_iter()
+        .find(|x| *x >= need)
+        .unwrap_or(MAX_EDGE)
+}
+#[test]
+fn thumbnails_follow_display_scale() {
+    assert_eq!(pixels(40., 1.), 48);
+    assert_eq!(pixels(40., 2.), 80);
+    assert_eq!(pixels(304., 1.25), 384);
+    assert_eq!(pixels(324., 2.), 512);
+}
 const MAX_WANTED: usize = 96;
 const MAX_PENDING: usize = 2;
 const MAX_CACHED: usize = 128;
@@ -102,7 +117,23 @@ fn fetch(key: &Key) -> Option<Vec<u8>> {
     let url = if veloce::providers::catalog::valid_id(&key.0) {
         format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", key.0)
     } else {
-        veloce::providers::catalog::artwork_url(&key.0)?
+        let mut url = veloce::providers::catalog::artwork_url(&key.0)?;
+        // Only resize unsigned, conventional Google thumbnail transforms.
+        if let Some((base, opts)) = url.rsplit_once('=')
+            && !base.contains(['?', '='])
+            && base.starts_with("https://lh")
+            && let Some((w, tail)) = opts.strip_prefix('w').and_then(|v| v.split_once("-h"))
+            && let Some((h, suffix)) = tail.split_at_checked(tail.find('-').unwrap_or(tail.len()))
+            && w == h
+            && w.parse::<u32>().is_ok_and(|n| n > 0)
+            && suffix
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-')
+        {
+            let edge = key.1;
+            url = format!("{base}=w{edge}-h{edge}{suffix}");
+        }
+        url
     };
     static CLIENT: OnceLock<Option<reqwest::blocking::Client>> = OnceLock::new();
     let client = CLIENT

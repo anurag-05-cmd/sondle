@@ -3809,6 +3809,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "opus-decoder"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "15ae32c275dabb0cd2c863460bf349e9abc3568ba2abf0f9eb7b7d2edeeed07e"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "orbclient"
 version = "0.3.55"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5306,6 +5315,7 @@ dependencies = [
  "symphonia-codec-pcm",
  "symphonia-core",
  "symphonia-format-isomp4",
+ "symphonia-format-mkv",
  "symphonia-format-riff",
  "symphonia-metadata",
 ]
@@ -5351,6 +5361,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "243739585d11f81daf8dac8d9f3d18cc7898f6c09a259675fc364b382c30e0a5"
 dependencies = [
  "encoding_rs",
+ "log",
+ "symphonia-core",
+ "symphonia-metadata",
+ "symphonia-utils-xiph",
+]
+
+[[package]]
+name = "symphonia-format-mkv"
+version = "0.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "122d786d2c43a49beb6f397551b4a050d8229eaa54c7ddf9ee4b98899b8742d0"
+dependencies = [
+ "lazy_static",
  "log",
  "symphonia-core",
  "symphonia-metadata",
@@ -6037,6 +6060,7 @@ dependencies = [
  "getrandom 0.3.4",
  "httpdate",
  "image",
+ "opus-decoder",
  "reqwest",
  "rodio",
  "rustypipe",
@@ -6056,6 +6080,7 @@ dependencies = [
  "embed-resource",
  "getrandom 0.3.4",
  "image",
+ "opus-decoder",
  "raw-window-handle",
  "reqwest",
  "resvg 0.47.0",

@@ -91,7 +91,7 @@ fn playback_message(reason: &str) -> &str {
         "AgeVerificationRequired" => "Age verification required",
         "Unplayable" => "YouTube declined playback in Sondle.",
         "PlayerError" | "UnsupportedPlayerStatus" => "YouTube returned a player error.",
-        "NoDirectAudio" => "YouTube supplied no compatible AAC stream for this recording.",
+        "NoDirectAudio" => "No compatible AAC or Opus stream for this recording.",
         "OversizedResponse" => "The provider response exceeded the player’s size limit.",
         "Media I/O: NotFound" => "Audio file not found. Check its location.",
         "Media I/O: PermissionDenied" => "Access to the audio source was denied.",
@@ -121,6 +121,14 @@ const MAX_LIBRARY_BYTES: u64 = 64 * 1024 * 1024;
 type CatalogResponse = mpsc::Receiver<Result<Vec<u8>, String>>;
 type SearchResult = Result<(Vec<CollectionRef>, Vec<Song>), String>;
 type SearchCancel = std::sync::Arc<std::sync::atomic::AtomicBool>;
+fn collection_category(mode: i32) -> &'static str {
+    match mode {
+        1 => "albums",
+        2 => "playlists",
+        3 => "artists",
+        _ => "unknown",
+    }
+}
 type SearchTask = (String, bool, mpsc::Receiver<SearchResult>);
 
 #[derive(Clone)]
@@ -364,6 +372,8 @@ struct State {
     marks: Marks,
     radio_seed: Option<Item>,
     artwork: live_art::Art,
+    row_pixels: u32,
+    grid_pixels: u32,
     search: Option<SearchTask>,
     search_cancel: SearchCancel,
     suggest_cancel: SearchCancel,
@@ -380,6 +390,8 @@ struct State {
     search_status: String,
     notice_until: Option<Instant>,
     seek_pending: Option<u64>,
+    seek_started: Instant,
+    scrub_commits: u32,
     library_path: Option<PathBuf>,
     library_blocked: bool,
     session_blocked: bool,
@@ -427,6 +439,8 @@ impl State {
             marks: Marks::default(),
             radio_seed: None,
             artwork: Default::default(),
+            row_pixels: 64,
+            grid_pixels: 160,
             saved_collections: Vec::new(),
             remote_results: Vec::new(),
             remote_job: None,
@@ -463,6 +477,8 @@ impl State {
             search_status: "Search for songs, artists or albums.".into(),
             notice_until: None,
             seek_pending: None,
+            seek_started: Instant::now(),
+            scrub_commits: 0,
             library_path,
             fixture,
             library_blocked: false,
@@ -901,7 +917,7 @@ impl State {
 
     fn play_item(&mut self, mut item: Item) {
         self.downloads.local(&mut item);
-        if self.downloads.offline && !crate::media::available_offline(&item.entry) {
+        if self.downloads.local_only() && !crate::media::available_offline(&item.entry) {
             return;
         }
         if self.playback.as_ref().is_some_and(|p| {
@@ -999,6 +1015,7 @@ impl State {
         let target = self.duration().map_or(target, |d| target.min(d));
         if let Some(playback) = &self.playback {
             playback.command(PlaybackCommand::Seek(target));
+            self.seek_started = Instant::now();
             self.seek_pending = Some(target);
             self.snapshot = Some(playback.snapshot());
         } else if self.list.current.is_some() {
@@ -1069,18 +1086,49 @@ impl State {
         // Search history is flushed alongside the next library edit or on close.
         self.detail = None;
         self.library_page = 0;
-        if matches!(ui.get_page(), 9 | 10 | 12) && self.search_mode != 7 {
+        if matches!(self.search_mode, 1..=3) {
+            self.remote_pending = None;
             self.remote_results.clear();
-            self.search_status = "Searching collections...".into();
-            self.request_remote(
-                match ui.get_page() {
-                    9 => "albums",
-                    12 => "artists",
-                    _ => "playlists",
-                },
-                &query,
-            );
+            self.search_expand = false;
+            self.search_expanded = false;
             ui.invoke_scroll_to_top();
+            let mode = collection_category(self.search_mode);
+            if let Some(rows) = self
+                .remote_cache
+                .iter()
+                .rev()
+                .find(|(kind, q, at, _)| {
+                    kind == mode
+                        && q.eq_ignore_ascii_case(&query)
+                        && at.elapsed() < Duration::from_secs(300)
+                })
+                .and_then(|(_, _, _, b)| catalog::decode_collections(b).ok())
+            {
+                self.remote_results = rows;
+                self.search_status = format!("{} collections found", self.remote_results.len());
+                return;
+            }
+            // Paint matching recent rows of the same kind while a new query runs.
+            let term = query.to_lowercase();
+            for (_, _, _, bytes) in self
+                .remote_cache
+                .iter()
+                .rev()
+                .filter(|(kind, _, _, _)| kind == mode)
+                .take(3)
+            {
+                for row in catalog::decode_collections(bytes).unwrap_or_default() {
+                    if self.remote_results.len() < 8
+                        && row.title.to_lowercase().contains(&term)
+                        && !self.remote_results.iter().any(|r| r.id == row.id)
+                    {
+                        self.remote_results.push(row);
+                    }
+                }
+            }
+            self.search_status = "Searching collections…".into();
+            self.wanted_query = Some(query);
+            self.launch_search(ui);
             return;
         }
         ui.set_page(if self.search_mode == 7 { 10 } else { 1 });
@@ -1169,7 +1217,22 @@ impl State {
         let cancel = self.search_cancel.clone();
         std::thread::spawn(move || {
             let started = Instant::now();
-            let report = if fixture {
+            let report = if matches!(mode, 1..=3) {
+                let album = match mode {
+                    1 => Some(true),
+                    2 => Some(false),
+                    _ => None,
+                };
+                if fixture {
+                    Ok((
+                        album.map_or_else(catalog::artist_fixture, catalog::collection_fixture),
+                        Vec::new(),
+                    ))
+                } else {
+                    catalog::instant_collections(&request, album, &cancel)
+                        .map(|rows| (rows, Vec::new()))
+                }
+            } else if fixture {
                 catalog::fixture().map(|rows| (Vec::new(), rows))
             } else if mode == 7 || mode == 8 {
                 podcasts::read(show.as_deref().unwrap_or(&request), mode == 7, &cancel)
@@ -2050,7 +2113,7 @@ impl State {
         let cover = if self.fixture {
             None
         } else {
-            self.group_image(g, 96)
+            self.group_image(g, self.grid_pixels)
         };
         Collection {
             id,
@@ -2219,7 +2282,7 @@ impl State {
         for item in &mut items {
             self.downloads.local(item)
         }
-        if self.downloads.offline {
+        if self.downloads.local_only() {
             items.retain(|i| crate::media::available_offline(&i.entry));
             if items.is_empty() {
                 self.notice(ui, "No offline tracks available");
@@ -2246,7 +2309,7 @@ impl State {
         for item in &mut items {
             self.downloads.local(item)
         }
-        if self.downloads.offline && index < items.len() {
+        if self.downloads.local_only() && index < items.len() {
             if !crate::media::available_offline(&items[index].entry) {
                 self.notice(ui, "This recording is not available offline");
                 return;
@@ -2279,7 +2342,7 @@ impl State {
     }
 
     fn select_visible(&mut self, ui: &Studio, item: Item) {
-        if self.downloads.offline {
+        if self.downloads.local_only() {
             let mut local = item.clone();
             self.downloads.local(&mut local);
             if !crate::media::available_offline(&local.entry) {
@@ -2417,6 +2480,9 @@ impl State {
         }
         self.deferred_render = false;
         self.artwork.begin();
+        let dpi = ui.window().scale_factor();
+        self.row_pixels = live_art::pixels(ui.get_row_edge(), dpi);
+        self.grid_pixels = live_art::pixels(ui.get_grid_edge(), dpi).min(320);
         let menu_item = if ui.get_song_menu() {
             self.item(ui.get_menu_track().id)
         } else {
@@ -2441,7 +2507,7 @@ impl State {
                 duration: "0:00".into(),
                 ..Default::default()
             },
-            |item| self.row(item, 256),
+            |item| self.row(item, live_art::pixels(ui.get_cover_size(), dpi)),
         );
         if page == 0
             && self.taste.album_due.is_none()
@@ -2541,7 +2607,11 @@ impl State {
             Vec::new()
         };
         sync_rows(ui.get_starter(), starter, |v| ui.set_starter(v));
-        sync_rows(ui.get_picks(), self.rows(picks, 192), |v| ui.set_picks(v));
+        sync_rows(
+            ui.get_picks(),
+            self.rows(picks, live_art::pixels(ui.get_recent_edge(), dpi).min(320)),
+            |v| ui.set_picks(v),
+        );
         // Reuse the discovery pool. Album details are resolved only on selection.
         let mut albums = Vec::new();
         let mut artists = Vec::new();
@@ -2629,7 +2699,9 @@ impl State {
             |v| ui.set_marks(v),
         );
         ui.set_mark_count(self.marks.chosen.len() as i32);
-        sync_rows(ui.get_songs(), self.rows(items, 96), |v| ui.set_songs(v));
+        sync_rows(ui.get_songs(), self.rows(items, self.row_pixels), |v| {
+            ui.set_songs(v)
+        });
         let top = if page == 1 {
             self.results.first().map(|r| r.item.clone())
         } else {
@@ -2728,9 +2800,11 @@ impl State {
             .map(|(i, g)| self.group_row(i as i32, g))
             .collect();
         sync_rows(ui.get_shelf(), shelf_rows, |v| ui.set_shelf(v));
-        sync_rows(ui.get_drawer_songs(), self.rows(drawer, 48), |v| {
-            ui.set_drawer_songs(v)
-        });
+        sync_rows(
+            ui.get_drawer_songs(),
+            self.rows(drawer, self.row_pixels),
+            |v| ui.set_drawer_songs(v),
+        );
         let detail = self.detail.as_ref();
         let detail_art = if let Some(g) = detail.filter(|_| page == 7) {
             let cover = if self.fixture {
@@ -2924,7 +2998,13 @@ impl State {
     fn transport(&mut self, ui: &Studio) {
         let phase = self.snapshot.as_ref().map(|s| &s.phase);
         let status = match phase {
-            Some(PlaybackPhase::Seeking) => "Seeking",
+            Some(PlaybackPhase::Seeking)
+                if self.seek_pending.is_some()
+                    && self.seek_started.elapsed() >= Duration::from_millis(600) =>
+            {
+                "Buffering…"
+            }
+            Some(PlaybackPhase::Seeking) => "Playing",
             Some(PlaybackPhase::Opening) => "Opening audio",
             Some(PlaybackPhase::Playing) => "Playing",
             Some(PlaybackPhase::Paused) => "Paused",
@@ -3079,11 +3159,30 @@ impl State {
                 && self.search_expand == expand
             {
                 self.wanted_query = None;
-                if (ui.get_page() == 1 || (ui.get_page() == 10 && self.search_mode == 7))
-                    && !self.downloads.offline
-                {
+                if matches!(ui.get_page(), 1 | 9 | 10 | 12) && !self.downloads.offline {
                     self.marks = Marks::default();
                     match result {
+                        Ok((rows, _)) if matches!(self.search_mode, 1..=3) => {
+                            let kind = collection_category(self.search_mode);
+                            let bytes = catalog::encode_collections(Ok(rows.clone())).into_bytes();
+                            if bytes.len() <= 32 * 1024 && !rows.is_empty() {
+                                self.remote_cache.retain(|(m, q, _, _)| {
+                                    m != kind || !q.eq_ignore_ascii_case(&query)
+                                });
+                                self.remote_cache.push_back((
+                                    kind.to_owned(),
+                                    query,
+                                    Instant::now(),
+                                    bytes,
+                                ));
+                                while self.remote_cache.len() > 8 {
+                                    self.remote_cache.pop_front();
+                                }
+                            }
+                            self.remote_results = rows;
+                            self.search_status =
+                                format!("{} collections found", self.remote_results.len());
+                        }
                         Ok((shows, _)) if self.search_mode == 7 => {
                             self.search_status = format!(
                                 "{} podcast shows · choose one to see episodes",
@@ -3237,7 +3336,7 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
                     for i in &mut items {
                         s.downloads.local(i);
                     }
-                    if s.downloads.offline {
+                    if s.downloads.local_only() {
                         items.retain(|i| crate::media::available_offline(&i.entry))
                     }
                     let mut count = 0;
@@ -3734,7 +3833,7 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
     action!(on_queue_track, |s, w, id| {
         if let Some(mut item) = s.item(id) {
             s.downloads.local(&mut item);
-            if s.downloads.offline && !crate::media::available_offline(&item.entry) {
+            if s.downloads.local_only() && !crate::media::available_offline(&item.entry) {
                 s.notice(&w, "This recording is not available offline");
                 return;
             }
@@ -4028,7 +4127,7 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
                 Ok(entry) => {
                     let mut item = Item::from(entry);
                     s.downloads.local(&mut item);
-                    if s.downloads.offline && !crate::media::available_offline(&item.entry) {
+                    if s.downloads.local_only() && !crate::media::available_offline(&item.entry) {
                         s.notice(&w, "Offline Mode requires a local audio file");
                         return;
                     }
@@ -4065,10 +4164,12 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
         let weak = ui.as_weak();
         let state = state.clone();
         ui.on_seek(move |fraction| {
+            let _trace = veloce::startup::Trace::start("scrub_release").enter();
             if let Some(w) = weak.upgrade() {
                 let mut s = state.borrow_mut();
                 if let Some(total) = s.duration() {
                     let target = (fraction.clamp(0.0, 1.0) as f64 * total as f64) as u64;
+                    s.scrub_commits = s.scrub_commits.wrapping_add(1);
                     s.seek_to(target);
                     w.set_elapsed(clock(target));
                 }
@@ -4334,6 +4435,39 @@ pub fn snapshots(folder: OsString) -> crate::Result<()> {
             window.set_insights_open(false);
             window.invoke_navigate(14);
             save("Updates.png")?;
+            if size.is_none() {
+                window.set_query("render fixture".into());
+                for (kind, label) in [
+                    (0, "songs"),
+                    (1, "albums"),
+                    (3, "artists"),
+                    (2, "playlists"),
+                ] {
+                    for run in ["cold", "repeat"] {
+                        let at = Instant::now();
+                        window.invoke_search_kind(kind);
+                        while state.borrow().wanted_query.is_some() {
+                            state.borrow_mut().poll(&window);
+                            if at.elapsed() > Duration::from_secs(5) {
+                                return Err("category timed out".into());
+                            }
+                            std::thread::yield_now();
+                        }
+                        if kind == 0 {
+                            assert!(window.get_songs().row_count() > 0);
+                        } else {
+                            assert!(window.get_collections().row_count() > 0);
+                        }
+                        let frame = window.window().take_snapshot()?;
+                        assert!(frame.width() > 0);
+                        println!(
+                            "category_render_us kind={label} run={run} us={}",
+                            at.elapsed().as_micros()
+                        );
+                    }
+                }
+                window.invoke_navigate(14);
+            }
             window.invoke_transfer(0);
             save("Import.png")
         };
@@ -4395,6 +4529,8 @@ pub fn keyboard_probe(audio: OsString, report: OsString) -> crate::Result<()> {
                 "original":s.list.current.as_ref().is_some_and(|i| i.entry == original),
                 "held_updates":held_updates,"deferred":s.deferred_render,"held":w.get_home_pressed(),
                 "first_x":w.get_layout_song_x(),"scale":w.window().scale_factor(),
+                "scrub":[w.get_scrub_x(),w.get_scrub_y(),w.get_scrub_span()],"preview":w.get_scrub_preview(),
+                "held_seek":w.get_seeking(),"commits":s.scrub_commits,"pending":s.seek_pending.is_some(),
                 "playing":w.get_playing(),"position":s.position_ms(),"volume":s.volume,
                 "shuffle":s.list.shuffle,"repeat":repeat_mode(s.list.repeat),
                 "liked":w.get_liked(),"query":w.get_query().as_str(),

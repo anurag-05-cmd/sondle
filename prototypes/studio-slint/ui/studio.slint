@@ -314,7 +314,15 @@ export component Studio inherits Window {
     in property <string> detail-description;
     in-out property <bool> cover-dialog: false;
     in-out property <string> cover-path;
+    out property <length> cover-size: root.page == 11 ? clamp(root.content-w * 0.44,196px * Theme.ui-scale,324px * Theme.ui-scale) : root.show-deck && root.deck-tab == 0 ? deck.sleeve : 78px * Theme.ui-scale;
+    out property <length> grid-edge: root.rows-view ? 48px * Theme.ui-scale : root.tile-w;
+    out property <length> recent-edge: root.recent-w;
+    out property <length> row-edge: 44px * Theme.ui-scale;
     out property <bool> seeking: seek-range.dragging;
+    out property <float> scrub-preview: seek-range.shown;
+    out property <length> scrub-x: seek-range.absolute-position.x + 6px * Theme.ui-scale;
+    out property <length> scrub-y: seek-range.absolute-position.y + seek-range.height/2;
+    out property <length> scrub-span: seek-range.width - 12px * Theme.ui-scale;
     in property <[Track]> songs;
     in property <[Track]> picks;
     in property <[Track]> starter;
@@ -375,6 +383,7 @@ export component Studio inherits Window {
     in-out property <bool> confirm-deletion;
     in-out property <bool> downloads-open;
     in property <bool> offline-mode;
+    in property <bool> downloaded-only;
     in property <int> download-page;
     in property <int> download-pages;
     in property <bool> can-download-current;
@@ -733,7 +742,7 @@ export component Studio inherits Window {
                 } }
             Kicker { x: parent.width - (43px * Theme.ui-scale); y: 0px; width: (41px * Theme.ui-scale); height: parent.height; text: input.has-focus ? "Enter" : "Ctrl+K"; letter-spacing: 0px; }
         }
-        if root.live: IconButton { label: "Downloads and offline mode"; x: parent.width - 192px * Theme.ui-scale; y: 12px * Theme.ui-scale; glyph: @image-url("assets/down.svg"); active: root.offline-mode; clicked => { root.dismiss-search(); root.downloads-open = true; } }
+        if root.live: IconButton { label: "Downloads and offline mode"; x: parent.width - 192px * Theme.ui-scale; y: 12px * Theme.ui-scale; glyph: @image-url("assets/down.svg"); active: root.offline-mode || root.downloaded-only; clicked => { root.dismiss-search(); root.downloads-open = true; } }
         IconButton { label: root.collapsed ? "Expand library" : "Collapse library"; x: parent.width - (152px * Theme.ui-scale); y: (12px * Theme.ui-scale); glyph: @image-url("assets/panel.svg"); available: root.width >= (880px * Theme.ui-scale) && (root.side-w == (0px * Theme.ui-scale) || root.width >= (1170px * Theme.ui-scale)); clicked => { root.collapsed = !root.collapsed; root.save-appearance(); } }
         if root.live: Rectangle { x: parent.width - (113px * Theme.ui-scale); y: (12px * Theme.ui-scale); width: (52px * Theme.ui-scale); height: (34px * Theme.ui-scale); border-radius: (8px * Theme.ui-scale); background: zoom-hit.has-hover ? Theme.hover : transparent;
             Label { x: 0px; y: 0px; width: parent.width; height: parent.height; horizontal-alignment: center; text: "\{root.ui-zoom}%"; color: Theme.muted; font-size: (12px * Theme.ui-scale); }
@@ -1101,7 +1110,7 @@ export component Studio inherits Window {
             x: root.show-deck ? deck.margin - (6px * Theme.ui-scale) : parent.left-w + 36px * Theme.ui-scale;
             y: root.show-deck ? deck.controls-y : (60px * Theme.ui-scale);
             width: root.show-deck ? parent.width - self.x * 2 : parent.center-w - 72px * Theme.ui-scale;
-            value <=> root.position; commit-only: true; available: root.current.id >= 0;
+            value <=> root.position; owner-id: root.current.id; commit-only: true; available: root.current.id >= 0;
             duration-seconds: root.current.seconds; changed(v) => { root.seek(v); }
         }
         if root.show-deck: Rectangle {
@@ -1415,7 +1424,8 @@ export component Studio inherits Window {
                 content-width: self.width; content-height: (277px + root.offline-tracks.length * 61px) * Theme.ui-scale;
                 Nav { x: 0px; y: 0px; width: parent.width/2; label: root.offline-mode ? "Offline Mode on" : "Offline Mode off"; active: root.offline-mode; glyph: @image-url("assets/panel.svg"); clicked => { root.download-action(0,0); } }
                 Nav { x: parent.width/2; y: 0px; width: parent.width/2; label: "Limit   " + root.download-storage; glyph: @image-url("assets/disc.svg"); clicked => { root.download-action(4,0); } }
-                Nav { x: 0px; y: 41px * Theme.ui-scale; width: parent.width; label: "Change folder   ·   " + root.download-path; glyph: @image-url("assets/forward.svg"); clicked => { root.download-action(5,0); } }
+                Nav { x: 0px; y: 41px * Theme.ui-scale; width: parent.width/2; label: root.downloaded-only ? "Downloaded only · On" : "Downloaded only · Off"; active: root.downloaded-only; glyph: @image-url("assets/down.svg"); clicked => { root.download-action(12,0); } }
+                Nav { x: parent.width/2; y: 41px * Theme.ui-scale; width: parent.width/2; label: "Folder   ·   " + root.download-path; glyph: @image-url("assets/forward.svg"); clicked => { root.download-action(5,0); } }
                 Label { x: 4px; y: 83px * Theme.ui-scale; width: parent.width - 8px; height: 50px * Theme.ui-scale; color: root.download-busy ? Theme.accent : Theme.muted; wrap: word-wrap; font-size: 13px * Theme.ui-scale; text: root.download-status != "" ? root.download-status : root.offline-tracks.length == 0 ? "Right-click a song or use Download in Now Playing to save it here." : "Saved music and pending downloads"; }
                 if root.download-pages > 1: HorizontalLayout {
                     x: parent.width - 212px * Theme.ui-scale; y: 183px * Theme.ui-scale; width: 210px * Theme.ui-scale; height: 34px * Theme.ui-scale;

@@ -688,12 +688,24 @@ fn collection_runtime() -> Result<tokio::runtime::Runtime> {
 
 #[cfg(feature = "catalog")]
 pub fn search_collections(query: &str, album: bool) -> Result<Vec<CollectionRef>> {
+    instant_collections(query, Some(album), &Default::default())
+}
+
+/// Some(true) selects albums, Some(false) playlists, None artists.
+#[cfg(feature = "catalog")]
+pub fn instant_collections(
+    query: &str,
+    album: Option<bool>,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<Vec<CollectionRef>> {
     if !valid_query(query) {
         return Err(ProviderError::InvalidInput);
     }
-    collection_runtime()?.block_on(async {
-        let client = collection_client()?;
-        let result = tokio::time::timeout(std::time::Duration::from_secs(25), async {
+    interactive(|s| {
+        s.runtime.block_on(interruptible(async{
+        let client=&s.client;
+        let Some(album)=album else{return artist_rows(client,query).await;};
+        let result=async{
             let q = client.query().unauthenticated();
             if album {
                 let rows = q.music_search_albums(query).await?;
@@ -710,9 +722,18 @@ pub fn search_collections(query: &str, album: bool) -> Result<Vec<CollectionRef>
                         "artwork":p.thumbnail.iter().filter_map(|c| artwork_url(&c.url).map(|url| (c.height.abs_diff(256),url))).min_by_key(|(d,_)| *d).map(|(_,url)| url)}))
                 }).collect())
             }
-        }).await.map_err(|_| ProviderError::ResolverTimeout)?;
-        result.map_err(|_| ProviderError::InvalidResponse)
+        }.await;
+        result.map_err(catalog_error)
+    },cancel,9))
     })
+}
+#[cfg(not(feature = "catalog"))]
+pub fn instant_collections(
+    _query: &str,
+    _album: Option<bool>,
+    _cancel: &std::sync::atomic::AtomicBool,
+) -> Result<Vec<CollectionRef>> {
+    Err(ProviderError::UnsupportedCatalogVersion)
 }
 
 #[cfg(not(feature = "catalog"))]
@@ -793,31 +814,32 @@ pub fn search_more(_query: &str) -> Result<Vec<Song>> {
 
 #[cfg(feature = "catalog")]
 pub fn search_artists(query: &str) -> Result<Vec<CollectionRef>> {
-    if !valid_query(query) {
-        return Err(ProviderError::InvalidInput);
-    }
-    collection_runtime()?.block_on(async {
-        let client = collection_client()?;
-        let rows = tokio::time::timeout(
-            std::time::Duration::from_secs(20),
-            client.query().unauthenticated().music_search_artists(query),
-        )
+    instant_collections(query, None, &Default::default())
+}
+
+#[cfg(feature = "catalog")]
+async fn artist_rows(
+    client: &rustypipe::client::RustyPipe,
+    query: &str,
+) -> Result<Vec<CollectionRef>> {
+    let rows = client
+        .query()
+        .unauthenticated()
+        .music_search_artists(query)
         .await
-        .map_err(|_| ProviderError::ResolverTimeout)?
-        .map_err(|_| ProviderError::InvalidResponse)?;
-        Ok(rows
-            .items
-            .items
-            .into_iter()
-            .take(MAX_SONGS)
-            .filter_map(|a| {
-                CollectionRef::from_json(&json!({
-                    "id": a.id, "album": false, "title": a.name,
-                    "artist": "Artist", "artwork": null
-                }))
-            })
-            .collect())
-    })
+        .map_err(catalog_error)?;
+    Ok(rows
+        .items
+        .items
+        .into_iter()
+        .take(MAX_SONGS)
+        .filter_map(|a| {
+            CollectionRef::from_json(&json!({
+                "id": a.id, "album": false, "title": a.name,
+                "artist": "Artist", "artwork": null
+            }))
+        })
+        .collect())
 }
 
 #[cfg(not(feature = "catalog"))]

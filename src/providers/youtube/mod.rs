@@ -1,4 +1,4 @@
-//! Native Music integration. Only direct, unprotected AAC is supported.
+//! Native Music integration. Direct unprotected AAC and Opus streams.
 mod catalog;
 mod protocol;
 mod resolver;
@@ -19,13 +19,30 @@ pub struct Recording {
     pub song: super::catalog::Song,
     pub ticket: StreamTicket,
     version: Option<resolver::AudioVersion>,
+    pub webm: bool,
+    backup: Option<resolver::Choice>,
     pub denial: crate::transport::TicketDenial,
     // Selected by Studio's existing trusted-host, language and ID checks.
     pub captions: std::sync::Arc<serde_json::Value>,
 }
 impl Recording {
+    pub fn alternative(&self) -> Option<Self> {
+        if self.denial.get().is_some() {
+            return None;
+        }
+        let alt = self.backup.as_ref()?;
+        alt.ticket.ensure_fresh().ok()?;
+        Some(Self {
+            ticket: alt.ticket.clone(),
+            version: alt.version,
+            webm: alt.webm,
+            backup: None,
+            ..self.clone()
+        })
+    }
     pub fn same_audio(&self, other: &Self) -> bool {
-        self.song.id == other.song.id
+        self.webm == other.webm
+            && self.song.id == other.song.id
             && self.song.duration_ms == other.song.duration_ms
             && self.ticket.bitrate == other.ticket.bitrate
             && self.version == other.version
@@ -61,7 +78,7 @@ impl Cached {
 }
 
 fn parse_recording(id: &str, value: &serde_json::Value) -> Result<Recording> {
-    let (ticket, version) = select_direct_audio(value)?;
+    let (selected, backup) = select_direct_audio(value)?;
     let meta = &value["videoDetails"];
     if meta["videoId"].as_str() != Some(id) {
         return Err(ProviderError::InvalidResponse);
@@ -127,8 +144,10 @@ fn parse_recording(id: &str, value: &serde_json::Value) -> Result<Recording> {
     }
     Ok(Recording {
         denial: Default::default(),
-        ticket,
-        version,
+        ticket: selected.ticket,
+        version: selected.version,
+        webm: selected.webm,
+        backup,
         captions: std::sync::Arc::new(
             json!({"id":id,"duration":secs,"requested_subtitles":tracks}),
         ),

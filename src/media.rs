@@ -16,6 +16,10 @@ pub enum Entry {
 }
 
 pub(crate) static OFFLINE: AtomicBool = AtomicBool::new(false);
+pub(crate) static DOWNLOADED_ONLY: AtomicBool = AtomicBool::new(false);
+pub(crate) fn local_only() -> bool {
+    OFFLINE.load(Ordering::Acquire) || DOWNLOADED_ONLY.load(Ordering::Acquire)
+}
 
 impl std::fmt::Debug for Entry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -102,6 +106,7 @@ pub struct Prepared {
     pub byte_len: Option<u64>,
     pub hint: Option<&'static str>,
     pub completion: Completion,
+    pub alternative: Option<Box<Recording>>,
 }
 
 pub enum Completion {
@@ -164,6 +169,7 @@ pub(crate) struct SavedAudio {
     pub path: std::path::PathBuf,
     pub bytes: u64,
     pub seconds: f64,
+    pub webm: bool,
 }
 
 #[cfg(studio_frontend)]
@@ -188,7 +194,7 @@ pub fn open(entry: &Entry, attach: impl Fn(Cancel)) -> crate::Result<Prepared> {
                 .is_ok_and(|m| m.is_file() && m.len() == copy.bytes)
         {
             let mut local = open(&Entry::File(copy.path.into_os_string()), attach)?;
-            local.hint = Some("m4a");
+            local.hint = Some(if copy.webm { "webm" } else { "m4a" });
             if let Completion::File(_, duration) = &mut local.completion {
                 *duration = Some(copy.seconds);
             }
@@ -196,8 +202,8 @@ pub fn open(entry: &Entry, attach: impl Fn(Cancel)) -> crate::Result<Prepared> {
             return Ok(local);
         }
     }
-    if !matches!(entry, Entry::File(_)) && OFFLINE.load(Ordering::Acquire) {
-        return Err("Offline Mode requires a local audio file".into());
+    if !matches!(entry, Entry::File(_)) && local_only() {
+        return Err("Play a download or local file in this mode".into());
     }
     let token = Cancellation::default();
     attach(token.clone());
@@ -218,18 +224,24 @@ pub fn open(entry: &Entry, attach: impl Fn(Cancel)) -> crate::Result<Prepared> {
                 }),
                 byte_len: Some(metadata.len()),
                 hint: None,
+                alternative: None,
                 completion: Completion::File(failure, None),
             })
         }
         Entry::Http(url) => {
             let source = ResumableReader::open(url, token)?;
             let byte_len = source.byte_len();
-            let hint = source.fragmented_aac().then_some("m4a");
+            let hint = if source.webm() {
+                Some("webm")
+            } else {
+                source.fragmented_aac().then_some("m4a")
+            };
             let reader = Arc::new(Mutex::new(source));
             Ok(Prepared {
                 reader: Box::new(SharedRange(reader.clone())),
                 byte_len: Some(byte_len),
                 hint,
+                alternative: None,
                 completion: Completion::Http(reader, None),
             })
         }
@@ -237,47 +249,117 @@ pub fn open(entry: &Entry, attach: impl Fn(Cancel)) -> crate::Result<Prepared> {
     }
 }
 
-static POOL: Mutex<Option<veloce::providers::youtube::LeanProvider>> = Mutex::new(None);
+use veloce::providers::{
+    ProviderError,
+    youtube::{LeanProvider, Recording},
+};
+
+// Two reusable resolver sessions. The registry is held only for admission,
+// never over HTTP. Independent recordings can resolve concurrently.
+static POOL: [Mutex<Option<LeanProvider>>; 2] = [const { Mutex::new(None) }; 2];
+type Answer = std::result::Result<Recording, ProviderError>;
+type Flight = Arc<OnceLock<Option<Answer>>>;
+static IN_FLIGHT: Mutex<std::collections::BTreeMap<String, Flight>> =
+    Mutex::new(std::collections::BTreeMap::new());
 
 #[cfg(studio_frontend)]
 pub(crate) fn cached_captions(id: &str) -> Option<Arc<serde_json::Value>> {
-    Some(POOL.try_lock().ok()?.as_ref()?.cached(id)?.captions.clone())
+    POOL.iter()
+        .find_map(|p| Some(p.try_lock().ok()?.as_ref()?.cached(id)?.captions.clone()))
 }
 
-pub(crate) fn recording(
+fn coalesce(
     id: &str,
-    stop: Cancellation,
-) -> crate::Result<veloce::providers::youtube::Recording> {
-    use veloce::providers::youtube::LeanProvider;
-    let start = std::time::Instant::now();
-    stop.check()?;
+    stop: &Cancellation,
+    work: impl FnOnce() -> Answer,
+) -> crate::Result<Recording> {
+    loop {
+        stop.check()?;
+        let (owner, flight) = {
+            let mut flights = IN_FLIGHT
+                .lock()
+                .map_err(|_| "resolver registry unavailable")?;
+            if let Some(f) = flights.get(id) {
+                (false, f.clone())
+            } else {
+                if flights.len() >= 8 {
+                    return Err(ProviderError::TransientNetwork.into());
+                }
+                let f = Flight::default();
+                flights.insert(id.to_owned(), f.clone());
+                (true, f)
+            }
+        };
+        if owner {
+            struct Release<'a>(&'a str, Flight);
+            impl Drop for Release<'_> {
+                fn drop(&mut self) {
+                    if let Ok(mut flights) = IN_FLIGHT.lock() {
+                        flights.remove(self.0);
+                    }
+                    let _ = self.1.set(None);
+                }
+            }
+            let _release = Release(id, flight.clone());
+            let answer = work();
+            if stop.check().is_ok() || answer.is_ok() {
+                let _ = flight.set(Some(answer.clone()));
+            }
+            stop.check()?;
+            return Ok(answer?);
+        }
+        veloce::startup::mark("resolver_join");
+        while flight.get().is_none() {
+            stop.check()?;
+            std::thread::sleep(std::time::Duration::from_millis(3));
+        }
+        stop.check()?;
+        if let Some(Some(answer)) = flight.get() {
+            return Ok(answer.clone()?);
+        }
+    }
+}
+
+pub(crate) fn recording(id: &str, stop: Cancellation) -> crate::Result<Recording> {
     if OFFLINE.load(Ordering::Acquire) {
         return Err("Offline Mode".into());
     }
+    coalesce(id, &stop, || resolve(id, stop.clone()))
+}
+
+fn resolve(id: &str, stop: Cancellation) -> Answer {
+    let start = std::time::Instant::now();
     veloce::startup::mark("resolver_wait");
-    // A cancelled speculative worker must not block its owner's join behind
-    // another request (including an unrelated ticket refresh).
     let mut guard = loop {
-        stop.check()?;
-        if OFFLINE.load(Ordering::Acquire) {
-            return Err("Offline Mode".into());
+        if stop.check().is_err() || OFFLINE.load(Ordering::Acquire) {
+            return Err(ProviderError::ResolverFailed);
         }
-        match POOL.try_lock() {
-            Ok(guard) => break guard,
-            Err(std::sync::TryLockError::WouldBlock) => {
-                std::thread::sleep(std::time::Duration::from_millis(10))
-            }
-            Err(std::sync::TryLockError::Poisoned(_)) => {
-                return Err("Native resolver unavailable".into());
+        let mut first = None;
+        for lane in &POOL {
+            if let Ok(guard) = lane.try_lock() {
+                if let Some(cached) = guard.as_ref().and_then(|p| p.cached(id)) {
+                    veloce::startup::mark("ticket_hit");
+                    return Ok(cached.clone());
+                }
+                if first.is_none() {
+                    first = Some(guard);
+                }
             }
         }
+        if let Some(guard) = first {
+            break guard;
+        }
+        if POOL.iter().all(Mutex::is_poisoned) {
+            return Err(ProviderError::ResolverFailed);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
     };
     veloce::startup::mark("resolver_acquired");
-    stop.check()?;
+    stop.check().map_err(|_| ProviderError::ResolverFailed)?;
     if guard.is_none() {
         *guard = Some(LeanProvider::new()?);
     }
-    let provider = guard.as_mut().ok_or("Native resolver unavailable")?;
+    let provider = guard.as_mut().ok_or(ProviderError::ResolverFailed)?;
     let (requests, bytes) = provider.metrics();
     let answer = provider.recording(id, stop);
     veloce::startup::mark("resolver_done");
@@ -286,7 +368,7 @@ pub(crate) fn recording(
         "resolver_result={}",
         serde_json::json!({"provider":"innertube","ms":start.elapsed().as_secs_f64()*1000.0,"requests":total-requests,"bytes":size-bytes,"cache_hit":total==requests && answer.is_ok(),"error":answer.as_ref().err().map(|e|e.to_string())})
     );
-    Ok(answer?)
+    answer
 }
 
 impl Prepared {
@@ -298,8 +380,50 @@ impl Prepared {
 pub(crate) fn native_open(id: &str, stop: Cancellation) -> crate::Result<Prepared> {
     eprintln!("playback_provider=innertube");
     let record = recording(id, stop.clone())?;
+    let backup = record.alternative();
+    let first = open_recording(record, stop.clone());
+    if let Ok(mut prepared) = first {
+        prepared.alternative = backup.map(Box::new);
+        return Ok(prepared);
+    }
+    recover_open(first, &stop, || {
+        backup.map(|alt| open_recording(alt, stop.clone()))
+    })
+}
+
+pub(crate) fn recover_open(
+    first: crate::Result<Prepared>,
+    stop: &Cancellation,
+    backup: impl FnOnce() -> Option<crate::Result<Prepared>>,
+) -> crate::Result<Prepared> {
+    if let Err(error) = &first
+        && stop.check().is_ok()
+        && matches!(
+            error.downcast_ref::<ProviderError>(),
+            Some(
+                ProviderError::InvalidResponse
+                    | ProviderError::TransientNetwork
+                    | ProviderError::ExpiredTicket
+            )
+        )
+    {
+        let started = std::time::Instant::now();
+        if let Some(result) = backup() {
+            veloce::startup::measure("fallback_open_us", started.elapsed().as_micros() as u64);
+            return result;
+        }
+    }
+    first
+}
+
+pub(crate) fn open_recording(record: Recording, stop: Cancellation) -> crate::Result<Prepared> {
+    stop.check()?;
+    if let Some(denial) = record.denial.get() {
+        return Err((*denial).into());
+    }
     record.ticket.ensure_fresh()?;
-    veloce::startup::mark("format_aac_lc");
+    let webm = record.webm;
+    veloce::startup::mark(if webm { "format_opus" } else { "format_aac_lc" });
     veloce::startup::measure("audio_bitrate", record.ticket.bitrate);
     if let Some(until) = record.ticket.expires_at
         && let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
@@ -314,7 +438,7 @@ pub(crate) fn native_open(id: &str, stop: Cancellation) -> crate::Result<Prepare
     })?;
     let duration = record.song.duration_ms;
     if let Some(expiry) = record.ticket.expires_at {
-        let id = id.to_owned();
+        let id = record.song.id.clone();
         source.renew_ticket(expiry, move |stop| {
             let item = recording(&id, stop.clone()).map_err(|error| {
                 io::Error::other(
@@ -324,9 +448,13 @@ pub(crate) fn native_open(id: &str, stop: Cancellation) -> crate::Result<Prepare
                         .unwrap_or(veloce::providers::ProviderError::ResolverFailed),
                 )
             })?;
-            if !record.same_audio(&item) {
-                return Err(io::Error::other("recording changed"));
-            }
+            let item = if record.same_audio(&item) {
+                item
+            } else {
+                item.alternative()
+                    .filter(|other| record.same_audio(other))
+                    .ok_or_else(|| io::Error::other("recording changed"))?
+            };
             let renewed = reqwest::Url::parse(&item.ticket.url)
                 .map_err(|_| io::Error::other("bad ticket"))?;
             Ok((
@@ -339,12 +467,63 @@ pub(crate) fn native_open(id: &str, stop: Cancellation) -> crate::Result<Prepare
         });
     }
     let len = source.byte_len();
-    let hint = source.fragmented_aac().then_some("m4a");
+    let hint = if webm {
+        Some("webm")
+    } else {
+        source.fragmented_aac().then_some("m4a")
+    };
     let reader = Arc::new(Mutex::new(source));
     Ok(Prepared {
         reader: Box::new(SharedRange(reader.clone())),
         byte_len: Some(len),
         hint,
+        alternative: None,
         completion: Completion::Http(reader, duration.map(|ms| ms as f64 / 1000.0)),
     })
+}
+
+#[cfg(test)]
+#[test]
+fn concurrent_listeners_share_one_denial() {
+    let id = "flight-test";
+    std::thread::scope(|scope| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let owner = scope.spawn(move || {
+            let result = coalesce(id, &Cancellation::default(), || {
+                tx.send(()).unwrap();
+                let start = std::time::Instant::now();
+                while Arc::strong_count(&IN_FLIGHT.lock().unwrap()[id]) < 4 {
+                    assert!(start.elapsed().as_secs() < 5);
+                    std::thread::yield_now();
+                }
+                Err(ProviderError::MediaForbidden)
+            });
+            assert!(result.is_err());
+        });
+        rx.recv().unwrap();
+        let err = coalesce(id, &Cancellation::default(), || {
+            panic!("duplicate resolver")
+        })
+        .err()
+        .unwrap();
+        assert_eq!(
+            err.downcast_ref::<ProviderError>(),
+            Some(&ProviderError::MediaForbidden)
+        );
+        owner.join().unwrap();
+    });
+    assert!(!IN_FLIGHT.lock().unwrap().contains_key(id));
+    for reason in [
+        ProviderError::HttpForbidden,
+        ProviderError::RateLimited,
+        ProviderError::BotVerificationRequired,
+        ProviderError::MediaForbidden,
+    ] {
+        assert!(
+            recover_open(Err(reason.into()), &Cancellation::default(), || panic!(
+                "denied"
+            ))
+            .is_err()
+        );
+    }
 }

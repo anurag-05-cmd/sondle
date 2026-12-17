@@ -161,7 +161,7 @@ type Renewal =
 pub struct ResumableReader {
     renewal: Option<(u64, Renewal)>,
     denial: TicketDenial,
-    runtime: tokio::runtime::Runtime,
+    runtime: Arc<tokio::runtime::Runtime>,
     client: reqwest::Client,
     url: reqwest::Url,
     cancel: Cancellation,
@@ -257,21 +257,48 @@ impl ResumableReader {
             ));
         }
         crate::startup::mark("client_start");
-        let mut builder = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .timeout(REQUEST_TIMEOUT)
-            .user_agent("Sondle (https://github.com/anurag-05-cmd/sondle)")
-            .default_headers(headers);
-        if local {
-            builder = builder.no_proxy();
-        }
-        let client = builder
-            .build()
-            .map_err(|_| protocol("HTTP client initialization failed"))?;
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
+        type Transport = (
+            Arc<tokio::runtime::Runtime>,
+            reqwest::Client,
+            reqwest::header::HeaderMap,
+        );
+        static NATIVE: OnceLock<Transport> = OnceLock::new();
+        let native = url
+            .host_str()
+            .is_some_and(|host| host.ends_with(".googlevideo.com"));
+        let (runtime, client) = if let Some((rt, client, _)) =
+            NATIVE.get().filter(|(_, _, h)| native && *h == headers)
+        {
+            crate::startup::mark("client_reused");
+            (rt.clone(), client.clone())
+        } else {
+            let mut builder = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
+                .timeout(REQUEST_TIMEOUT)
+                .pool_max_idle_per_host(2)
+                .pool_idle_timeout(Duration::from_secs(30))
+                .user_agent("Sondle (https://github.com/anurag-05-cmd/sondle)")
+                .default_headers(headers.clone());
+            if local {
+                builder = builder.no_proxy();
+            }
+            let client = builder
+                .build()
+                .map_err(|_| protocol("HTTP client initialization failed"))?;
+            let mut runtime = if native {
+                let mut r = tokio::runtime::Builder::new_multi_thread();
+                r.worker_threads(1);
+                r
+            } else {
+                tokio::runtime::Builder::new_current_thread()
+            };
+            let runtime = Arc::new(runtime.enable_all().build()?);
+            if native {
+                let _ = NATIVE.set((runtime.clone(), client.clone(), headers));
+            }
+            (runtime, client)
+        };
         let mut reader = Self {
             renewal: None,
             denial,
@@ -305,6 +332,13 @@ impl ResumableReader {
     /// Only select incremental probing for a complete front-loaded fragmented
     /// AAC initialization segment. Let the regular decoder handle tail moov,
     /// large/extended boxes, and unknown layouts.
+    pub fn webm(&self) -> bool {
+        self.block_start == 0
+            && self
+                .pending
+                .get_ref()
+                .starts_with(&[0x1a, 0x45, 0xdf, 0xa3])
+    }
     pub fn fragmented_aac(&self) -> bool {
         self.block_start == 0 && fragmented_aac(self.pending.get_ref())
     }

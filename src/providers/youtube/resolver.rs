@@ -86,11 +86,11 @@ impl AudioVersion {
 }
 
 // Match the codec parameter, not a substring of another codec or MIME type.
-fn aac_lc(mime: &str) -> bool {
+fn codec(mime: &str, container: &str, wanted: &str) -> bool {
     let mut parts = mime.split(';').map(str::trim);
     if !parts
         .next()
-        .is_some_and(|m| m.eq_ignore_ascii_case("audio/mp4"))
+        .is_some_and(|m| m.eq_ignore_ascii_case(container))
     {
         return false;
     }
@@ -100,7 +100,7 @@ fn aac_lc(mime: &str) -> bool {
             .strip_prefix('"')
             .and_then(|v| v.strip_suffix('"'))
             .unwrap_or(value);
-        key.trim().eq_ignore_ascii_case("codecs") && codec.eq_ignore_ascii_case("mp4a.40.2")
+        key.trim().eq_ignore_ascii_case("codecs") && codec.eq_ignore_ascii_case(wanted)
     })
 }
 
@@ -118,22 +118,40 @@ fn expiration(url: &reqwest::Url) -> Result<Option<u64>> {
         .map_err(|_| ProviderError::InvalidResponse)
 }
 
-// Only accept already-direct, non-DRM AAC URLs. If access is denied or the
+#[derive(Clone)]
+pub(super) struct Choice {
+    pub ticket: StreamTicket,
+    pub version: Option<AudioVersion>,
+    pub webm: bool,
+}
+
+// Only accept already-direct, non-DRM audio URLs. If access is denied or the
 // response contains ciphered-only formats, return a typed failure; do not
 // retry with another identity, forge tokens, or bypass the restriction.
-pub(super) fn select_direct_audio(value: &Value) -> Result<(StreamTicket, Option<AudioVersion>)> {
+pub(super) fn select_direct_audio(value: &Value) -> Result<(Choice, Option<Choice>)> {
     check_playability(value)?;
     let formats = value["streamingData"]["adaptiveFormats"]
         .as_array()
         .ok_or(ProviderError::NoDirectAudio)?;
-    let mut selected: Option<(StreamTicket, Option<AudioVersion>)> = None;
+    let mut selected: Option<Choice> = None;
+    let mut opus: Option<Choice> = None;
+    let mut other: Option<Choice> = None;
     let mut preferred = false;
     let mut expired = false;
     let mut protected = false;
     let mut ciphered = false;
     let mut malformed = false;
     for item in formats {
-        if !item["mimeType"].as_str().is_some_and(aac_lc) {
+        let mime = item["mimeType"].as_str().unwrap_or_default();
+        let webm = codec(mime, "audio/webm", "opus");
+        if !webm && !codec(mime, "audio/mp4", "mp4a.40.2")
+            || item["audioChannels"]
+                .as_u64()
+                .is_some_and(|n| !(1..=2).contains(&n))
+        {
+            continue;
+        }
+        if item["audioTrack"]["audioIsDefault"] == false {
             continue;
         }
         if item.get("drmFamilies").is_some() || item.get("licenseInfos").is_some() {
@@ -178,15 +196,36 @@ pub(super) fn select_direct_audio(value: &Value) -> Result<(StreamTicket, Option
             continue;
         }
         let primary = item["itag"].as_u64() == Some(140);
-        if selected
+        let choice = Choice {
+            ticket,
+            version: AudioVersion::parse(item, &parsed),
+            webm,
+        };
+        if webm {
+            if opus
+                .as_ref()
+                .is_none_or(|prev| prev.ticket.bitrate < bitrate)
+            {
+                opus = Some(choice);
+            }
+        } else if selected
             .as_ref()
-            .is_none_or(|(prev, _)| (primary, bitrate) > (preferred, prev.bitrate))
+            .is_none_or(|prev| (primary, bitrate) > (preferred, prev.ticket.bitrate))
         {
             preferred = primary;
-            selected = Some((ticket, AudioVersion::parse(item, &parsed)));
+            other = selected.replace(choice);
+        } else if other
+            .as_ref()
+            .is_none_or(|prev| prev.ticket.bitrate < bitrate)
+        {
+            other = Some(choice);
         }
     }
-    selected.ok_or(if protected {
+    if let Some(first) = selected {
+        let alt = opus.or(other).filter(|a| a.ticket.url != first.ticket.url);
+        return Ok((first, alt));
+    }
+    opus.map(|o| (o, None)).ok_or(if protected {
         ProviderError::ProtectedAudio
     } else if expired {
         ProviderError::ExpiredTicket

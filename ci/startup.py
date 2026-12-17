@@ -70,7 +70,7 @@ def run(binary, args, timeout=90, interval=.05):
         out.seek(0)
         lines = out.read().decode(errors="replace").splitlines()
     rows = summarize(lines)
-    return dict(code=proc.returncode, timeout=expired, operations=rows,
+    return dict(fallback=[s for s in lines if s.startswith("fallback_fixture")],code=proc.returncode, timeout=expired, operations=rows,
                 completed=[json.loads(s) for s in lines if s.startswith("{") and '"track_complete"' in s],
                 samples=samples, peak_ws=max((s[2] for s in samples), default=None),
                 peak_private=max((s[3] for s in samples), default=None),

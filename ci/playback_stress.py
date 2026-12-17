@@ -27,6 +27,24 @@ def pcm(rate, seconds):
     return buf.getvalue()
 
 
+def opus_webm():
+    # Four seconds of 20 ms Opus silence in one WebM cluster.
+    def e(tag, payload):
+        if isinstance(payload, int):
+            payload = payload.to_bytes(max(1, (payload.bit_length()+7)//8), "big")
+        return bytes.fromhex(tag) + (0x10000000 | len(payload)).to_bytes(4, "big") + payload
+    header = e("1a45dfa3", e("4286",1)+e("42f7",1)+e("42f2",4)+e("42f3",8)
+               +e("4282",b"webm")+e("4287",4)+e("4285",2))
+    info = e("1549a966",e("2ad7b1",1000000)+e("4d80",b"Sondle")+e("5741",b"Sondle")
+             +e("4489",struct.pack(">d",4000.)))
+    head = b"OpusHead"+struct.pack("<BBHIhB",1,1,0,48000,0,0)
+    tracks = e("1654ae6b",e("ae",e("d7",1)+e("73c5",1)+e("83",2)+e("86",b"A_OPUS")
+               +e("63a2",head)+e("23e383",20000000)+e("e1",e("b5",struct.pack(">d",48000.))+e("9f",1))))
+    cluster = e("1f43b675",e("e7",0)+b"".join(e("a3",b"\x81"+struct.pack(">hB",20*i,0x80)
+                +b"\xf8\xff\xfe") for i in range(200)))
+    return header+e("18538067",info+tracks+cluster)
+
+
 class Faults(Handler):
     def do_GET(self):
         pos = int(re.match(r"bytes=(\d+)-", self.headers["Range"])[1])
@@ -71,7 +89,7 @@ def stress(binary, server):
     table = child(child(child(mdia, b"minf"), b"stbl"), b"stsz")
     seconds = struct.unpack_from(">I", table, 16)[0] * 8 * 1024 / rate
     count = math.ceil(190 / seconds)
-    server.audio = {"/aac": fragmented_aac(source, count), "/wav": pcm(8000, 180),
+    server.audio = {"/webm": opus_webm(), "/aac": fragmented_aac(source, count), "/wav": pcm(8000, 180),
                     "/long": pcm(22050, 600)}
     server.delay = 0
     server.requests = []
@@ -79,7 +97,13 @@ def stress(binary, server):
     lengths = [x["decoded_seconds"] for x in full["completed"]]
     assert len(lengths) == 3 and all(abs(a-b) < .1 for a, b in zip(lengths, [count*seconds, 180, 600])), lengths
     print("Full AAC/PCM seconds", lengths, flush=True)
+    opus = check("fixture-fast", addr+"/webm")
+    assert abs(opus["completed"][0]["decoded_seconds"]-4) < .01, opus["completed"]
+    print("Verified WebM/Opus 4 s", flush=True)
+    server.delay = .05
     offline = check("studio-offline-probe", str(server.server_port))
+    server.delay = 0
+    print("Fallback metrics", offline["fallback"])
     seeks = [o for o in offline["operations"] if "seek_submitted" in o]
     assert len(seeks) == 2 and all(o["ranges"] == 0 for o in seeks), seeks
     assert any("offline_copy" in o for o in offline["operations"])

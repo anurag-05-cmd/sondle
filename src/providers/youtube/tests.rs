@@ -83,7 +83,7 @@ fn bootstrap_and_body_limits() {
 }
 
 #[test]
-fn chooses_only_direct_aac_and_rejects_wrong_host() {
+fn prefers_direct_aac_and_retains_compatible_opus() {
     let payload = json!({"playabilityStatus":{"status":"OK"},"streamingData":{"adaptiveFormats":[
         {"mimeType":"audio/mp4; codecs=\"mp4a.40.2\"","bitrate":128000,"url":"https://r1.googlevideo.com/a"},
         {"mimeType":"audio/mp4; codecs=\"mp4a.40.2\"","bitrate":256000,"url":"https://r1.googlevideo.com/b"},
@@ -91,7 +91,9 @@ fn chooses_only_direct_aac_and_rejects_wrong_host() {
         {"mimeType":"audio/mp4; codecs=\"mp4a.40.2\"","bitrate":350000,"signatureCipher":"not-supported"},
         {"mimeType":"audio/webm; codecs=\"opus\"","bitrate":400000,"url":"https://r1.googlevideo.com/d"}
     ]}});
-    let (ticket, _) = select_direct_audio(&payload).unwrap();
+    let (choice, alt) = select_direct_audio(&payload).unwrap();
+    assert!(alt.unwrap().webm);
+    let ticket = choice.ticket;
     assert_eq!(ticket.bitrate, 256000);
     assert_eq!(ticket.url, "https://r1.googlevideo.com/b");
 }
@@ -512,4 +514,23 @@ fn live_audio_range() {
     assert_eq!(samples.len(), 480_000);
     assert!(samples.iter().all(|s| s.is_finite()));
     assert!(samples.iter().any(|s| s.abs() > 0.0001));
+}
+
+#[test]
+fn webm_only_and_terminal_denial() {
+    let id = "AAAAAAAAAAA";
+    let mut data = metadata(id, "160");
+    let opus = json!({"mimeType":"audio/webm; codecs=opus","url":"https://r1.googlevideo.com/other","bitrate":128000,"audioChannels":2});
+    data["streamingData"]["adaptiveFormats"][1] = opus.clone();
+    let primary = parse_recording(id, &data).unwrap();
+    assert!(primary.alternative().unwrap().webm);
+    primary.denial.set(ProviderError::MediaForbidden).unwrap();
+    assert!(primary.alternative().is_none());
+    data["streamingData"]["adaptiveFormats"] = json!([opus]);
+    assert!(parse_recording(id, &data).unwrap().webm);
+    data["streamingData"]["adaptiveFormats"][0]["drmFamilies"] = json!(["x"]);
+    assert!(matches!(
+        parse_recording(id, &data),
+        Err(ProviderError::ProtectedAudio)
+    ));
 }

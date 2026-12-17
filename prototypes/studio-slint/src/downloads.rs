@@ -87,6 +87,8 @@ struct CopyInfo {
     sha256: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     seconds: Option<f64>,
+    #[serde(default)]
+    webm: bool,
 }
 
 #[derive(Default)]
@@ -144,8 +146,15 @@ fn stage_audio(
     budget: u64,
     path: &Path,
     progress: &Progress,
-    expected: Option<f64>,
+    expected: Option<(f64, bool)>,
 ) -> Result<CopyInfo> {
+    let webm = expected.is_some_and(|(_, webm)| webm);
+    let destination = if webm {
+        path.with_extension("webm")
+    } else {
+        path.to_owned()
+    };
+    let path = destination.as_path();
     if total > budget {
         return Err("Storage limit reached. Remove a download or increase the limit.");
     }
@@ -175,7 +184,9 @@ fn stage_audio(
             .read_exact(&mut buf[..n])
             .map_err(|_| "Download interrupted. Select Download to retry.")?;
         if bytes == 0
-            && if expected.is_some() {
+            && if webm {
+                buf[..4] != [0x1a, 0x45, 0xdf, 0xa3]
+            } else if expected.is_some() {
                 &buf[4..8] != b"ftyp"
             } else {
                 &buf[..4] != b"RIFF" || &buf[8..12] != b"WAVE"
@@ -193,9 +204,10 @@ fn stage_audio(
     let info = CopyInfo {
         bytes,
         sha256: format!("{:x}", hash.finalize()),
+        webm,
         seconds: expected
-            .map(|seconds| {
-                crate::session::verify_download(&part.0, seconds, &progress.cancel)
+            .map(|(seconds, _)| {
+                crate::session::verify_download(&part.0, seconds, webm, &progress.cancel)
                     .map_err(|_| BAD_FILE)
             })
             .transpose()?,
@@ -249,7 +261,7 @@ fn copy_song(
         remaining,
         path,
         state,
-        Some(seconds),
+        Some((seconds, prepared.hint == Some("webm"))),
     );
     if result.is_err()
         && let Some(reason) = reader.lock().map_err(|_| BAD_FILE)?.denial()
@@ -262,6 +274,7 @@ fn copy_song(
 #[derive(Default)]
 pub(super) struct Downloads {
     pub offline: bool,
+    downloaded_only: bool,
     folder: PathBuf,
     limit: u64,
     files: BTreeMap<String, CopyInfo>,
@@ -320,7 +333,8 @@ impl Downloads {
             saved.insert(
                 id.to_owned(),
                 crate::media::SavedAudio {
-                    path: self.path(s),
+                    path: self.copy_path(s, info),
+                    webm: info.webm,
                     bytes: info.bytes,
                     seconds,
                 },
@@ -338,6 +352,7 @@ impl Downloads {
             .as_u64()
             .filter(|n| LIMITS.contains(n))
             .unwrap_or(1024);
+        self.downloaded_only = v["downloaded_only"].as_bool().unwrap_or(false);
         self.offline = v["offline"].as_bool().unwrap_or(false);
         if let Some(songs) = v["songs"].as_array() {
             for song in songs.iter().take(MAX_SONGS).filter_map(super::from_json) {
@@ -372,6 +387,7 @@ impl Downloads {
                 }
             }
         }
+        crate::media::DOWNLOADED_ONLY.store(self.downloaded_only, Ordering::Release);
         crate::media::OFFLINE.store(self.offline, Ordering::Release);
     }
     pub fn save(&self) -> serde_json::Value {
@@ -381,7 +397,7 @@ impl Downloads {
             .filter(|s| self.files.contains_key(&s.id) || self.requested.contains(&s.id))
             .filter_map(|s| s.song.as_ref().and_then(super::to_json))
             .collect();
-        serde_json::json!({"songs":songs,"folder":self.folder,"limit":self.limit,"files":self.files,"requested":self.requested,"offline":self.offline})
+        serde_json::json!({"songs":songs,"folder":self.folder,"limit":self.limit,"files":self.files,"requested":self.requested,"offline":self.offline,"downloaded_only":self.downloaded_only})
     }
     fn path(&self, s: &Source) -> PathBuf {
         if let Some(id) = s.video() {
@@ -392,8 +408,16 @@ impl Downloads {
             self.folder.join(format!("Sondle-{}.wav", s.id))
         }
     }
+    fn copy_path(&self, s: &Source, info: &CopyInfo) -> PathBuf {
+        if info.webm && s.video().is_some() {
+            self.path(s).with_extension("webm")
+        } else {
+            self.path(s)
+        }
+    }
     fn present(&self, s: &Source, info: &CopyInfo) -> bool {
-        fs::symlink_metadata(self.path(s)).is_ok_and(|m| m.is_file() && m.len() == info.bytes)
+        fs::symlink_metadata(self.copy_path(s, info))
+            .is_ok_and(|m| m.is_file() && m.len() == info.bytes)
     }
     fn used(&self) -> u64 {
         self.files.values().map(|v| v.bytes).sum()
@@ -413,6 +437,9 @@ impl Downloads {
             item.title.clone_from(&s.title);
             item.subtitle.clone_from(&s.artist);
         }
+    }
+    pub(super) fn local_only(&self) -> bool {
+        self.offline || self.downloaded_only
     }
     pub(super) fn eligible(&self, entry: &Entry) -> bool {
         if self.offline {
@@ -468,6 +495,7 @@ impl Downloads {
         }
         w.set_offline_tracks(ModelRc::new(VecModel::from(rows)));
         w.set_offline_mode(self.offline);
+        w.set_downloaded_only(self.downloaded_only);
         w.set_download_busy(self.task.is_some() || !self.queue.is_empty());
         w.set_download_paused(self.paused);
         w.set_download_storage(
@@ -502,7 +530,10 @@ impl Downloads {
         let (tx, rx) = mpsc::sync_channel(1);
         let progress = Arc::new(Progress::default());
         let state = progress.clone();
-        let path = self.path(s);
+        let path = self
+            .files
+            .get(&s.id)
+            .map_or_else(|| self.path(s), |info| self.copy_path(s, info));
         let remaining = (self.limit * MIB).saturating_sub(self.used());
         let info = self.files.get(&s.id).cloned();
         self.task = Some(Task {
@@ -594,9 +625,23 @@ impl State {
         if self.fixture || self.library_blocked {
             return;
         }
+        let position = self.position_ms();
         let d = &mut self.downloads;
+        let was_local = d.local_only();
         let confirmed = d.confirming.take();
         match action {
+            12 => {
+                d.downloaded_only = !d.downloaded_only;
+                crate::media::DOWNLOADED_ONLY.store(d.downloaded_only, Ordering::Release);
+                d.status = if d.offline {
+                    "Offline Mode is on."
+                } else if d.downloaded_only {
+                    "Play saved audio only. Search and artwork stay online."
+                } else {
+                    "Streaming enabled."
+                }
+                .into();
+            }
             0 => {
                 d.offline = !d.offline;
                 crate::media::OFFLINE.store(d.offline, Ordering::Release);
@@ -611,18 +656,11 @@ impl State {
                     self.wanted_query = None;
                     self.remote_pending = None;
                     self.suggest_due = None;
-                    if self
-                        .list
-                        .current
-                        .as_ref()
-                        .is_some_and(|i| !matches!(i.entry, Entry::File(_)))
-                    {
-                        self.playback.take();
-                        self.snapshot = None;
-                    }
                 }
                 d.status = if d.offline {
                     "Offline Mode on. Play downloaded music or local files."
+                } else if d.downloaded_only {
+                    "Online services enabled. Playing saved audio only."
                 } else {
                     "Online Mode on."
                 }
@@ -730,7 +768,20 @@ impl State {
             }
             _ => d.status = "Finish or cancel downloads first.".into(),
         }
-        if matches!(action, 0 | 4..=7 | 9) && self.save_library().is_err() {
+        if !was_local
+            && d.local_only()
+            && self
+                .list
+                .current
+                .as_ref()
+                .is_some_and(|i| !matches!(i.entry, Entry::File(_)))
+        {
+            self.resume_ms = position;
+            self.playback.take();
+            self.snapshot = None;
+            self.seek_pending = None;
+        }
+        if matches!(action, 0 | 4..=7 | 9 | 12) && self.save_library().is_err() {
             self.downloads.status = "Could not save download preferences.".into()
         }
         self.downloads.display(w);
@@ -895,6 +946,21 @@ pub(crate) fn offline_probe(port: u16) -> crate::Result<()> {
             }
             Ok(prepared)
         };
+        let backup = Entry::Http(format!("http://127.0.0.1:{port}/webm"));
+        for ready in [true, false] {
+            let cached = ready.then(|| media::open(&backup, |_| {})).transpose()?;
+            let start = std::time::Instant::now();
+            let alt = media::recover_open(
+                Err(veloce::providers::ProviderError::InvalidResponse.into()),
+                &Default::default(),
+                || Some(cached.map_or_else(|| media::open(&backup, |_| {}), Ok)),
+            )?;
+            eprintln!(
+                "fallback_fixture ready={ready} us={}",
+                start.elapsed().as_micros()
+            );
+            assert_eq!(alt.hint, Some("webm"));
+        }
         let progress = Progress::default();
         assert!(copy_song(fixture(360.0)?, 64 * MIB, &path, &progress).is_err());
         assert_eq!(fs::read_dir(&root)?.count(), 0);
@@ -903,13 +969,16 @@ pub(crate) fn offline_probe(port: u16) -> crate::Result<()> {
         assert!(verify(&path, &info));
         assert_eq!(progress.received.load(Ordering::Relaxed), info.bytes);
         library.files.insert(source.id.clone(), info);
-        library.offline = true;
+        library.downloaded_only = true;
         let document = library.save();
         assert!(!document.to_string().contains("127.0.0.1"));
         drop(library);
         let mut restored = Downloads::default();
         restored.load(&root, &document);
-        assert!(restored.offline && media::available_offline(&entry));
+        assert!(restored.downloaded_only && media::available_offline(&entry));
+        assert!(media::local_only() && !media::OFFLINE.load(Ordering::Acquire));
+        assert!(media::open(&uri, |_| panic!("remote audio opened")).is_err());
+        assert!(restored.eligible(&Entry::External("abcdefghijk".into())));
         assert!(!restored.eligible(&entry));
         crate::session::queue_probe(
             vec![entry],

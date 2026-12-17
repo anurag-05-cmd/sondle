@@ -26,11 +26,12 @@ use indexed_audio::IndexedAudio;
 pub(crate) fn verify_download(
     path: &std::path::Path,
     expected: f64,
+    webm: bool,
     cancel: &Cancel,
 ) -> crate::Result<f64> {
     let file = std::fs::File::open(path)?;
     let len = file.metadata()?.len();
-    let mut audio = IndexedAudio::ranged(Box::new(file), len)?;
+    let mut audio = IndexedAudio::container(Box::new(file), len, webm)?;
     let seconds = audio.scan_duration(cancel)?;
     crate::validate_duration(expected, seconds)?;
     Ok(seconds)
@@ -399,7 +400,9 @@ fn play_track(
         }
         Ok(builder.build()?)
     };
-    let mut source = if let (Some(len), Some("m4a")) = (byte_len, hint) {
+    let mut source = if let (Some(len), Some("webm")) = (byte_len, hint) {
+        PlaybackDecoder::Indexed(Box::new(IndexedAudio::container(reader, len, true)?))
+    } else if let (Some(len), Some("m4a")) = (byte_len, hint) {
         startup::mark("progressive");
         PlaybackDecoder::Indexed(Box::new(IndexedAudio::ranged(reader, len)?))
     } else if control.gui && byte_len.is_none() {
@@ -737,7 +740,7 @@ fn run_track_with(
         .and_then(|(_, next)| std::mem::take(*next).native);
     #[cfg(studio_frontend)]
     let job = job.filter(|_| !media::available_offline(entry));
-    let prepared = match job
+    let mut prepared = match job
         .map(|job| job.take(entry, control))
         .transpose()?
         .flatten()
@@ -745,66 +748,83 @@ fn run_track_with(
         Some(prepared) => prepared,
         None => media::open(entry, |cancel| control.attach_cancel(cancel))?,
     };
-    startup::mark("source_ready");
-    let media::Prepared {
-        reader,
-        byte_len,
-        hint,
-        mut completion,
-    } = prepared;
-    let foreground = control.state.lock().unwrap().cancel.clone();
-    let may_prefetch = matches!(entry, Entry::External(_) | Entry::File(_));
-    if control.gui {
-        eprintln!("audio_source_open_ms={}", started.elapsed().as_millis());
+    loop {
+        startup::mark("source_ready");
+        let media::Prepared {
+            alternative,
+            reader,
+            byte_len,
+            hint,
+            mut completion,
+        } = prepared;
+        let foreground = control.state.lock().unwrap().cancel.clone();
+        let may_prefetch = matches!(entry, Entry::External(_) | Entry::File(_));
+        if control.gui {
+            eprintln!("audio_source_open_ms={}", started.elapsed().as_millis());
+        }
+        let mut first_submission = None;
+        let decoded = play_track(
+            control,
+            reader,
+            byte_len,
+            hint,
+            &completion,
+            device,
+            |position, duration| {
+                if (control.gui || control.structured) && first_submission.is_none() {
+                    eprintln!("audio_track_first_pcm_ms={}", started.elapsed().as_millis());
+                }
+                let elapsed = first_submission.get_or_insert_with(Instant::now).elapsed();
+                if let Some((queue, next)) = lookahead.as_mut() {
+                    next.update(
+                        queue,
+                        entry,
+                        position,
+                        duration,
+                        elapsed,
+                        may_prefetch && !foreground.as_ref().is_some_and(Cancel::constrained),
+                    );
+                }
+            },
+        );
+        if control.action() != Action::Run {
+            return Ok(None);
+        }
+        startup::measure(
+            "playback_position_ms",
+            control.state.lock().unwrap().decoded_ms,
+        );
+        let finished = completion.finish();
+        // Only try the same recording's already selected alternate before any PCM.
+        // A denied ticket, cancellation, or seek never initiates another request.
+        if decoded.is_err()
+            && first_submission.is_none()
+            && finished.is_ok()
+            && !control.state.lock().unwrap().seek_failed
+            && let (Some(other), Some(cancel)) = (alternative, foreground)
+        {
+            cancel.check()?;
+            startup::mark("decoder_fallback");
+            prepared = media::open_recording(*other, cancel)?;
+            continue;
+        }
+        let finished = finished?;
+        let Some(decoded) = decoded? else {
+            return Ok(None);
+        };
+        if hint == Some("m4a")
+            && finished.expected_duration.is_none()
+            && decoded.declared_duration.is_none()
+            && finished.metrics["at_end"] != true
+        {
+            return Err(PlaybackFault::PrematureEnd.into());
+        }
+        if let Some(duration) = finished.expected_duration.or(decoded.declared_duration) {
+            crate::validate_duration(duration, decoded.seconds)
+                .map_err(|_| PlaybackFault::PrematureEnd)?;
+        }
+        return Ok(Some((decoded, finished)));
     }
-    let mut first_submission = None;
-    let decoded = play_track(
-        control,
-        reader,
-        byte_len,
-        hint,
-        &completion,
-        device,
-        |position, duration| {
-            if (control.gui || control.structured) && first_submission.is_none() {
-                eprintln!("audio_track_first_pcm_ms={}", started.elapsed().as_millis());
-            }
-            let elapsed = first_submission.get_or_insert_with(Instant::now).elapsed();
-            if let Some((queue, next)) = lookahead.as_mut() {
-                next.update(
-                    queue,
-                    entry,
-                    position,
-                    duration,
-                    elapsed,
-                    may_prefetch && !foreground.as_ref().is_some_and(Cancel::constrained),
-                );
-            }
-        },
-    );
-    if control.action() != Action::Run {
-        return Ok(None);
-    }
-    startup::measure(
-        "playback_position_ms",
-        control.state.lock().unwrap().decoded_ms,
-    );
-    let finished = completion.finish()?;
-    let Some(decoded) = decoded? else {
-        return Ok(None);
-    };
-    if hint == Some("m4a")
-        && finished.expected_duration.is_none()
-        && decoded.declared_duration.is_none()
-        && finished.metrics["at_end"] != true
-    {
-        return Err(PlaybackFault::PrematureEnd.into());
-    }
-    if let Some(duration) = finished.expected_duration.or(decoded.declared_duration) {
-        crate::validate_duration(duration, decoded.seconds)
-            .map_err(|_| PlaybackFault::PrematureEnd)?;
-    }
-    Ok(Some((decoded, finished)))
 }
 
 pub fn run(ids: &[String], headless: bool) -> crate::Result<()> {
@@ -1253,7 +1273,7 @@ impl Preparation {
         if media::available_offline(entry) {
             return None;
         }
-        if media::OFFLINE.load(std::sync::atomic::Ordering::Acquire) {
+        if media::local_only() {
             return None;
         }
         let stop = Cancel::default();
@@ -1290,7 +1310,7 @@ impl Preparation {
     }
 
     fn take(mut self, entry: &Entry, control: &Control) -> crate::Result<Option<media::Prepared>> {
-        if &self.entry != entry || media::OFFLINE.load(std::sync::atomic::Ordering::Acquire) {
+        if &self.entry != entry || media::local_only() {
             startup::mark("discarded");
             return Ok(None);
         }
@@ -1301,7 +1321,7 @@ impl Preparation {
         let ready = handle.is_finished();
         let result = handle.join().map_err(|_| ProviderError::ResolverFailed)?;
         self.stop.check()?;
-        if media::OFFLINE.load(std::sync::atomic::Ordering::Acquire) {
+        if media::local_only() {
             return Err("Offline Mode".into());
         }
         // A speculative fetch is not a playback attempt. Do one normal
@@ -1345,7 +1365,7 @@ impl Lookahead {
             return;
         }
         self.checked = Some(Instant::now());
-        if !eligible || media::OFFLINE.load(std::sync::atomic::Ordering::Acquire) {
+        if !eligible || media::local_only() {
             self.native = None;
             return;
         }

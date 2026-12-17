@@ -1,5 +1,5 @@
 """Native keyboard regression against the production Windows executable."""
-import json, math, struct, subprocess, tempfile, time, wave
+import os, json, math, struct, subprocess, tempfile, time, wave
 from pathlib import Path
 from keyboard_support import C, W, user, until, window_for, tap
 
@@ -11,6 +11,7 @@ with tempfile.TemporaryDirectory() as tmp:
         f.setparams((1,2,44100,0,"NONE","not compressed"))
         second=b"".join(struct.pack("<h",int(7000*math.sin(2*math.pi*440*i/44100))) for i in range(44100))
         f.writeframes(second*30)
+    os.environ["SONDLE_PLAYBACK_TRACE"]="1"
     proc=subprocess.Popen([str(Path("target/release/veloce.exe").resolve()),"studio-keyboard-probe",str(audio),str(report)])
     try:
         hwnd=until(lambda:window_for(proc.pid),"keyboard window missing")
@@ -31,6 +32,58 @@ with tempfile.TemporaryDirectory() as tmp:
         expect(lambda s:s["position"]>=paused["position"]+4000,"Right did not seek forward")
         tap(0x25)
         expect(lambda s:s["position"]<paused["position"]+1500,"Left did not seek back")
+        def scrub(frac, outside=False):
+            start=state()
+            x,y,span=start["scrub"]
+            scale=start["scale"]
+            def move(f,dy=0):
+                pt=W.POINT(round((x+span*f)*scale),round((y+dy)*scale))
+                assert user.ClientToScreen(hwnd,C.byref(pt))
+                assert user.SetCursorPos(pt.x,pt.y)
+            move(.12)
+            time.sleep(.08)
+            user.mouse_event(2,0,0,0,0)
+            try:
+                expect(lambda s:s["held_seek"],"scrub did not capture")
+                for i in range(1,9):
+                    move(.12+(frac-.12)*i/14)
+                    time.sleep(.016)
+                # Observe a changed pixel on the real progress line.
+                dc=C.windll.user32.GetDC
+                dc.argtypes=[W.HWND]
+                dc.restype=W.HDC
+                hdc=dc(hwnd)
+                pixel=C.windll.gdi32.GetPixel
+                pixel.argtypes=[W.HDC,C.c_int,C.c_int]
+                pixel.restype=W.DWORD
+                def sample(): return pixel(hdc,round((x+span*(.12+(.78*(frac-.12))))*scale),round(y*scale))
+                try:
+                    time.sleep(.09)
+                    before=sample()
+                    t=time.perf_counter()
+                    move(frac,-36 if outside else 0)
+                    while sample()==before and time.perf_counter()-t<1: time.sleep(.002)
+                    elapsed=(time.perf_counter()-t)*1000
+                    assert sample()!=before, "progress did not repaint"
+                    print("scrub final move to visible progress ms",round(elapsed,2),flush=True)
+                finally:
+                    release=C.windll.user32.ReleaseDC
+                    release.argtypes=[W.HWND,W.HDC]
+                    release(hwnd,hdc)
+                preview=expect(lambda s:abs(s["preview"]-frac)<.018,"preview missed pointer")
+                assert preview["commits"]==start["commits"]
+            finally:
+                user.mouse_event(4,0,0,0,0)
+            end=expect(lambda s:not s["held_seek"] and s["commits"]==start["commits"]+1
+                       and not s["pending"] and abs(s["position"]-30000*frac)<850,"release missed seek")
+            assert end["playing"]==start["playing"]
+        scrub(.74,True)
+        tap(0x20)
+        expect(lambda s:s["playing"],"resume after drag failed")
+        scrub(.42)
+        tap(0x20)
+        expect(lambda s:not s["playing"],"pause after drag failed")
+        print("native_drag_seek=PASS")
         tap(0x26)
         expect(lambda s:abs(s["volume"]-.85)<.011,"Up did not raise volume")
         tap(0x28)

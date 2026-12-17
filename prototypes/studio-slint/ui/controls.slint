@@ -46,7 +46,7 @@ export component IconButton inherits Rectangle {
     opacity: available ? 1 : 0.4;
     background: primary && !available ? Theme.muted : primary ? Theme.action
         : hit.pressed ? Theme.selection : hit.has-hover ? Theme.hover : transparent;
-    Image { source: root.heart && root.active ? @image-url("assets/heart-filled.svg") : root.glyph; colorize: root.primary ? Theme.on-accent : root.heart && root.active ? Theme.red : root.active ? Theme.accent : root.available ? Theme.muted : Theme.dim; width: root.glyph-size * (hit.pressed ? 0.94 : hit.has-hover ? 1.04 : 1); animate width, colorize { duration: Theme.fast; easing: ease-out; } height: self.width; x: (parent.width - self.width)/2; y: (parent.height - self.height)/2; }
+    Image { source: root.heart && root.active ? @image-url("assets/heart-filled.svg") : root.glyph; colorize: root.primary ? Theme.on-accent : root.heart && root.active ? Theme.red : root.active ? Theme.accent : root.available ? Theme.muted : Theme.dim; width: round(root.glyph-size/1px)*1px; opacity: hit.pressed ? 0.78 : 1; animate opacity, colorize { duration: Theme.fast; easing: ease-out; } height: self.width; x: round((parent.width - self.width)/2px)*1px; y: round((parent.height - self.height)/2px)*1px; }
     hit := TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; enabled: root.available; mouse-cursor: pointer; clicked => { if root.available { root.clicked(); } } }
 }
 export component Nav inherits Rectangle {
@@ -102,13 +102,21 @@ export component Range inherits Rectangle {
     accessible-action-increment => { if root.available { root.value = min(1.0, root.value + 0.05); root.changed(root.value); } }
     accessible-action-decrement => { if root.available { root.value = max(0.0, root.value - 0.05); root.changed(root.value); } }
     in-out property <float> value: 0.0;
-    out property <bool> dragging: hit.pressed;
+    out property <bool> dragging: false;
+    in property <int> owner-id: -1;
+    changed owner-id => { root.dragging = false; }
+    changed available => { if !root.available { root.dragging = false; } }
+    property <float> preview;
+    out property <float> shown: dragging ? preview : value;
+    pure function fraction(px: length) -> float {
+        return clamp((px - 6px * Theme.ui-scale)/max(1px, root.width - 12px * Theme.ui-scale),0,1);
+    }
     in property <bool> commit-only: false;
     in property <bool> available: true;
     in property <int> duration-seconds;
     accessible-enabled: available;
-    if root.commit-only && root.available && hit.has-hover && root.duration-seconds > 0: Rectangle {
-        property <int> stamp: round(root.duration-seconds*clamp((hit.mouse-x - 6px * Theme.ui-scale)/(hit.width - 12px * Theme.ui-scale),0,1));
+    if root.commit-only && root.available && (hit.has-hover || root.dragging) && root.duration-seconds > 0: Rectangle {
+        property <int> stamp: round(root.duration-seconds*root.fraction(hit.mouse-x));
         x: clamp(hit.mouse-x - self.width/2, 10px, parent.width - self.width - 10px); y: -25px * Theme.ui-scale;
         width: 66px * Theme.ui-scale; height: 28px * Theme.ui-scale; background: Theme.hover; border-radius: 7px * Theme.ui-scale;
         Label { text: "\{floor(parent.stamp/60.0)}:\{mod(parent.stamp,60) < 10 ? "0" : ""}\{mod(parent.stamp,60)}"; font-size: 13px * Theme.ui-scale; }
@@ -116,13 +124,32 @@ export component Range inherits Rectangle {
     callback changed(float);
     height: (22px * Theme.ui-scale);
     Rectangle { x: (6px * Theme.ui-scale); width: parent.width - (12px * Theme.ui-scale); height: (hit.has-hover || hit.pressed ? 7px : 4px) * Theme.ui-scale; animate height { duration: Theme.fast; } y: (parent.height - self.height)/2; border-radius: (3px * Theme.ui-scale); background: Theme.line;
-        Rectangle { x: 0px; y: 0px; width: parent.width * clamp(root.value,0,1); height: parent.height; border-radius: (3px * Theme.ui-scale); background: root.commit-only ? Theme.progress : Theme.text; }
+        Rectangle { x: 0px; y: 0px; width: parent.width * clamp(root.shown,0,1); height: parent.height; border-radius: (3px * Theme.ui-scale); background: root.commit-only ? Theme.progress : Theme.text; }
     }
-    Rectangle { x: (parent.width - (12px * Theme.ui-scale))*clamp(root.value,0,1); y: (parent.height - self.height)/2; width: 12px * Theme.ui-scale; height: self.width; border-radius: self.width/2; background: Theme.text; opacity: hit.has-hover || hit.pressed || !root.commit-only ? 1 : 0; animate opacity { duration: Theme.fast; } }
+    Rectangle { x: (parent.width - (12px * Theme.ui-scale))*clamp(root.shown,0,1); y: (parent.height - self.height)/2; width: 12px * Theme.ui-scale; height: self.width; border-radius: self.width/2; background: Theme.text; opacity: hit.has-hover || hit.pressed || !root.commit-only ? 1 : 0; animate opacity { duration: Theme.fast; } }
     hit := TouchArea { enabled: root.available; x: 0px; y: 0px; width: parent.width; height: parent.height;
         mouse-cursor: pointer;
-        clicked => { root.value = clamp((self.mouse-x - (6px * Theme.ui-scale))/(self.width - (12px * Theme.ui-scale)),0,1); root.changed(root.value); }
-        moved => { if self.pressed { root.value = clamp((self.mouse-x - (6px * Theme.ui-scale))/(self.width - (12px * Theme.ui-scale)),0,1); if !root.commit-only { root.changed(root.value); } } }
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                root.preview = root.fraction(self.mouse-x);
+                root.dragging = true;
+            }
+            if e.kind == PointerEventKind.up && e.button == PointerEventButton.left && root.dragging {
+                root.value = root.fraction(self.mouse-x);
+                root.dragging = false;
+                root.changed(root.value);
+            }
+            if e.kind == PointerEventKind.cancel { root.dragging = false; }
+        }
+        moved => {
+            if root.dragging {
+                root.preview = root.fraction(self.mouse-x);
+                if !root.commit-only {
+                    root.value = root.preview;
+                    root.changed(root.value);
+                }
+            }
+        }
     }
 }
 

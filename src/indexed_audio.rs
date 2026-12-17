@@ -44,9 +44,19 @@ impl symphonia::core::io::MediaSource for RangeProbe {
     }
 }
 
+enum AudioDecoder {
+    Native(Box<dyn Decoder>),
+    Opus {
+        decoder: Box<opus_decoder::OpusDecoder>,
+        pcm: Vec<f32>,
+        skip: usize,
+        gain: f32,
+    },
+}
+
 pub(super) struct IndexedAudio {
     format: Box<dyn FormatReader>,
-    decoder: Box<dyn Decoder>,
+    decoder: AudioDecoder,
     track: u32,
     time_base: TimeBase,
     buffer: SampleBuffer<f32>,
@@ -58,7 +68,14 @@ pub(super) struct IndexedAudio {
 
 impl IndexedAudio {
     pub(super) fn ranged(input: Box<dyn MediaInput>, len: u64) -> crate::Result<Self> {
-        let ready = Arc::new(AtomicBool::new(false));
+        Self::container(input, len, false)
+    }
+    pub(super) fn container(
+        input: Box<dyn MediaInput>,
+        len: u64,
+        webm: bool,
+    ) -> crate::Result<Self> {
+        let ready = Arc::new(AtomicBool::new(webm));
         let reader = RangeProbe {
             input,
             len,
@@ -79,7 +96,11 @@ impl IndexedAudio {
     ) -> crate::Result<Self> {
         let stream = MediaSourceStream::new(reader, MediaSourceStreamOptions::default());
         let mut hint = Hint::new();
-        hint.with_extension("m4a");
+        hint.with_extension(if ready.load(Ordering::Acquire) {
+            "webm"
+        } else {
+            "m4a"
+        });
         let format = symphonia::default::get_probe()
             .format(
                 &hint,
@@ -96,7 +117,38 @@ impl IndexedAudio {
             let t = time_base.calc_time(n);
             Duration::from_secs_f64(t.seconds as f64 + t.frac)
         });
-        let decoder = symphonia::default::get_codecs().make(params, &DecoderOptions::default())?;
+        use symphonia::core::audio::Channels;
+        let mut spec = SignalSpec::new(44100, Channels::FRONT_LEFT);
+        let decoder = if params.codec == symphonia::core::codecs::CODEC_TYPE_OPUS {
+            let head = params
+                .extra_data
+                .as_deref()
+                .filter(|h| h.len() >= 19 && h.starts_with(b"OpusHead") && h[8] == 1 && h[18] == 0)
+                .ok_or("unsupported Opus mapping")?;
+            let channels = usize::from(head[9]);
+            spec = SignalSpec::new(
+                48000,
+                match channels {
+                    1 => Channels::FRONT_LEFT,
+                    2 => Channels::FRONT_LEFT | Channels::FRONT_RIGHT,
+                    _ => return Err("unsupported Opus layout".into()),
+                },
+            );
+            let skip = usize::from(u16::from_le_bytes([head[10], head[11]])) * channels;
+            let gain = 10f32.powf(f32::from(i16::from_le_bytes([head[16], head[17]])) / 5120.);
+            let decoder = opus_decoder::OpusDecoder::new(48000, channels)
+                .map_err(|_| "invalid Opus configuration")?;
+            AudioDecoder::Opus {
+                decoder: Box::new(decoder),
+                pcm: Vec::with_capacity(5760 * channels),
+                skip,
+                gain,
+            }
+        } else {
+            AudioDecoder::Native(
+                symphonia::default::get_codecs().make(params, &DecoderOptions::default())?,
+            )
+        };
         // Symphonia 0.5.5 probes non-seekable MP4 progressively. Its packet
         // reader subsequently consults MediaSource::is_seekable on each seek.
         ready.store(true, Ordering::Release);
@@ -105,11 +157,8 @@ impl IndexedAudio {
             decoder,
             track: id,
             time_base,
-            buffer: SampleBuffer::new(
-                0,
-                SignalSpec::new(44100, symphonia::core::audio::Channels::FRONT_LEFT),
-            ),
-            spec: SignalSpec::new(44100, symphonia::core::audio::Channels::FRONT_LEFT),
+            buffer: SampleBuffer::new(0, spec),
+            spec,
             offset: 0,
             duration,
             failure: None,
@@ -118,6 +167,13 @@ impl IndexedAudio {
             return Err("empty audio stream".into());
         }
         Ok(audio)
+    }
+
+    fn samples(&self) -> &[f32] {
+        match &self.decoder {
+            AudioDecoder::Native(_) => self.buffer.samples(),
+            AudioDecoder::Opus { pcm, .. } => pcm,
+        }
     }
 
     fn packet(&mut self) -> crate::Result<bool> {
@@ -132,17 +188,45 @@ impl IndexedAudio {
             if packet.track_id() != self.track {
                 continue;
             }
-            let decoded = self.decoder.decode(&packet)?;
-            let spec = *decoded.spec();
-            if self.buffer.capacity() < decoded.capacity() * spec.channels.count()
-                || spec != self.spec
-            {
-                self.buffer = SampleBuffer::new(decoded.capacity() as u64, spec);
-                self.spec = spec;
+            match &mut self.decoder {
+                AudioDecoder::Native(decoder) => {
+                    let decoded = decoder.decode(&packet)?;
+                    let spec = *decoded.spec();
+                    if self.buffer.capacity() < decoded.capacity() * spec.channels.count()
+                        || spec != self.spec
+                    {
+                        self.buffer = SampleBuffer::new(decoded.capacity() as u64, spec);
+                        self.spec = spec;
+                    }
+                    self.buffer.copy_interleaved_ref(decoded);
+                }
+                AudioDecoder::Opus {
+                    decoder,
+                    pcm,
+                    skip,
+                    gain,
+                } => {
+                    let channels = self.spec.channels.count();
+                    if packet.buf().is_empty() {
+                        return Err("empty Opus packet".into());
+                    }
+                    pcm.resize(5760 * channels, 0.);
+                    let frames = decoder
+                        .decode_float(packet.buf(), pcm, false)
+                        .map_err(|_| "invalid Opus packet")?;
+                    pcm.truncate(frames * channels);
+                    let discard = (*skip).min(pcm.len());
+                    *skip -= discard;
+                    pcm.drain(..discard);
+                    if *gain != 1. {
+                        for x in pcm.iter_mut() {
+                            *x *= *gain;
+                        }
+                    }
+                }
             }
-            self.buffer.copy_interleaved_ref(decoded);
             self.offset = 0;
-            if !self.buffer.samples().is_empty() {
+            if !self.samples().is_empty() {
                 return Ok(true);
             }
         }
@@ -160,15 +244,15 @@ impl IndexedAudio {
         self.duration
     }
 
-    // Check every AAC packet in a staged download with the playback decoder.
+    // Check every audio packet in a staged download with the playback decoder.
     // Keep only its reusable PCM block and yield to cancellation each packet.
     #[cfg(studio_frontend)]
     pub(super) fn scan_duration(&mut self, cancel: &super::Cancel) -> crate::Result<f64> {
         let mut seconds = 0.0;
         loop {
             cancel.check()?;
-            seconds += self.buffer.samples().len() as f64
-                / (f64::from(self.channels()) * f64::from(self.rate()));
+            seconds +=
+                self.samples().len() as f64 / (f64::from(self.channels()) * f64::from(self.rate()));
             if !self.packet()? {
                 return Ok(seconds);
             }
@@ -188,8 +272,14 @@ impl IndexedAudio {
                 track_id: Some(self.track),
             },
         )?;
-        self.decoder.reset();
-        self.offset = self.buffer.samples().len();
+        match &mut self.decoder {
+            AudioDecoder::Native(decoder) => decoder.reset(),
+            AudioDecoder::Opus { decoder, skip, .. } => {
+                decoder.reset();
+                *skip = 0;
+            }
+        }
+        self.offset = self.samples().len();
         self.failure = None;
         if !self.packet()? {
             return Err("seek target contains no audio".into());
@@ -201,7 +291,7 @@ impl IndexedAudio {
         let channels = usize::from(self.channels());
         let mut frames = 0;
         while frames < skip {
-            let consumed = (skip - frames).min(self.buffer.samples().len() / channels);
+            let consumed = (skip - frames).min(self.samples().len() / channels);
             self.offset = consumed * channels;
             frames += consumed;
             if frames < skip && !self.packet()? {
@@ -216,7 +306,7 @@ impl Iterator for IndexedAudio {
     type Item = f32;
 
     fn next(&mut self) -> Option<f32> {
-        if self.offset >= self.buffer.samples().len() {
+        if self.offset >= self.samples().len() {
             match self.packet() {
                 Ok(true) => {}
                 Ok(false) => return None,
@@ -226,7 +316,7 @@ impl Iterator for IndexedAudio {
                 }
             }
         }
-        let sample = self.buffer.samples()[self.offset];
+        let sample = self.samples()[self.offset];
         self.offset += 1;
         Some(sample)
     }

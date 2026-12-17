@@ -15,7 +15,7 @@ metrics = {}
 for line in probe.stderr.splitlines():
     if line.startswith("playback_trace="):
         event = json.loads(line.partition("=")[2])
-        if event["stage"] in {"format_aac_lc", "audio_bitrate", "ticket_remaining_s", "range_start",
+        if event["stage"] in {"format_aac_lc", "format_opus", "fallback_open_us", "decoder_fallback", "audio_bitrate", "ticket_remaining_s", "range_start",
                               "range_end", "range_headers", "received_bytes", "verified_blocks",
                               "playback_position_ms"}:
             metrics[event["stage"]] = int(event["value"])
