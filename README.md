@@ -19,7 +19,15 @@ Import YouTube and YouTube Music links, or paste one `Artist - Title` per line. 
 
 Choose Songs for recordings, All for music tracks and uploads, or Music Videos for video results. Podcasts opens a show browser. Select a show to see its first page of episodes. Availability depends on YouTube Music.
 
-Home uses local history, likes, playlists, skips and completions. Sondle also supports timed lyrics, per-track offsets, a ten-band equaliser, private folder backups and optional Discord Rich Presence. Downloads are limited to eligible open recordings. See [storage and privacy](docs/SYNC.md).
+Home uses local history, likes, playlists, skips and completions. Sondle also supports timed lyrics, per-track offsets, a ten-band equaliser, private folder backups and optional Discord Rich Presence. See [storage and privacy](docs/SYNC.md).
+
+## Offline music
+
+Right-click a song and choose **Download**, or use the down arrow beside Like in Now Playing. To save multiple songs, select them with Ctrl or Shift and use **Download selection**. For a saved playlist, open its context menu and select **Download songs**. The down arrow at the top of the app opens Downloads.
+
+Sondle saves direct AAC in M4A or Opus in WebM. It uses completed copies first, even when online. **Downloaded only** limits playback to saved tracks and local files while keeping online search, artwork, recommendations and updates available. **Offline Mode** also turns off online services. Existing WAV files stay in place. Adjust the storage limit in Downloads if a playlist will not fit. Transferred audio stays on this device.
+
+A recording may be unavailable, protected, or require verification. If the queue pauses after a failed request, retry the song or resume the remaining transfers. A restart keeps incomplete requests available for manual retry. Only download recordings you have permission to save.
 
 ## Building the desktop player
 
