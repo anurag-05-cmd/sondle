@@ -4,6 +4,14 @@ This unsigned Windows x64 experiment uses a separate profile. Run the EXE
 directly or extract the portable ZIP. The optional per-user installer has a separate application ID.
 There is no automatic update. See AUDIO-V2.md for opt-in import. Keep the stable installation.
 
+## Experimental 9 · playback reliability
+
+This is a diagnostic prerelease. **Live reliability remains unverified.** Keep your working E6 build available. Native signed playback uses demand reads and one forward transfer. E7 drag, metadata and automatic fill requests are disabled for those tickets. On other sources, malformed optional replies and obsolete read-ahead no longer fail unrelated reads. Changed representations and access refusals still fail closed. Expiry clears old history. A newly validated fresh range can restart history. Explicit no-store remains transient.
+
+The supplied E7 reports show startup 302 responses and later 403s, with no recorded prediction failure. Only tightly validated same-recording HTTPS media redirects are now eligible. The original Location headers were not logged, so those exact redirects remain unverified. The E8 Windows GUI reproduced a 403 during automatic fill after 1,064,960 verified bytes. E6 reached 62.5 seconds before a seek failed. This does not prove a universal byte limit. No tickets, personal data or URLs were retained.
+
+The candidate gates include signed-ticket-equivalent DASH, malformed prediction and obsolete read-ahead, repeated consumer-verified seeks, rollback, refusal and queue tests. Passing generated fixtures cannot establish provider availability. To report another failure, open the experimental diagnostics controls, copy the most recent JSON report and share it manually. Reports stay local.
+
 ## Experimental 8
 
 Prepared natural transitions use the existing CPAL stream. Queue history advances at the consumer boundary. Explicit changes can revoke an unconsumed transition. Validation compares a continuous waveform with the same 96,017 frames split across three WAVs. The fingerprint is calculated after the software consumer reads each frame. Tests also check pause, rate changes, single-edit fragmented AAC and WebM with Opus pre-skip and final padding. There is no crossfade. Unknown padding, insufficient preparation, unavailable successors and unsupported layouts can still produce a gap. Edge samples are extended separately for each resampled track.

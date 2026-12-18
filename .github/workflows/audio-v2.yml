@@ -88,7 +88,7 @@ jobs:
         if ((Get-FileHash dist/Sondle-Audio-V2-Experimental.exe).Hash -ne $env:EXPECTED) { throw 'Artifact mismatch' }
         $head = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/heads/experimental/audio-engine-v2" --jq .object.sha
         if ($head -ne $env:GITHUB_SHA) { throw 'Candidate superseded' }
-        $phase = 8
+        $phase = 9
         $tag = "audio-v2-experimental-$phase"
         $files = (Get-ChildItem dist -File).FullName
         gh release create $tag @files --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --prerelease --latest=false --title "Sondle Audio Engine V2 Experimental #$phase" --notes-file dist/AUDIO-V2-REPORT.md
