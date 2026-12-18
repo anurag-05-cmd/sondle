@@ -45,6 +45,34 @@ fn trusted_media_url(value: &str) -> bool {
         && (host == "googlevideo.com" || host.ends_with(".googlevideo.com"))
 }
 
+/// A redirect is a routing decision by the signed media origin, never a
+/// second resolution. Accept only an absolute, equally restricted ticket
+/// for this very resource. Never reconstruct or append signature fields.
+pub(crate) fn media_redirect(from: &reqwest::Url, location: &str) -> Option<reqwest::Url> {
+    if !trusted_media_url(from.as_str()) || !trusted_media_url(location) {
+        return None;
+    }
+    let to = reqwest::Url::parse(location).ok()?;
+    if from == &to || from.path() != "/videoplayback" || to.path() != from.path() {
+        return None;
+    }
+    fn field(url: &reqwest::Url, key: &str) -> Option<String> {
+        let mut fields = url.query_pairs().filter(|(k, _)| k == key);
+        let first = fields.next()?.1;
+        (!first.is_empty() && fields.next().is_none()).then(|| first.into_owned())
+    }
+    for key in ["id", "itag", "clen", "lmt", "expire"] {
+        if field(from, key)? != field(&to, key)? {
+            return None;
+        }
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    (expiration(&to).ok()?? > now).then_some(to)
+}
+
 // YouTube supplies a microsecond revision per audio representation. Keep the
 // full value for renewal even though HTTP dates have only second precision.
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -141,7 +141,7 @@ impl ResumableReader {
                     }
                     let request = fetch_block(
                         &client,
-                        (&url, &headers),
+                        (&url, &headers, &denial),
                         (start, end - 1),
                         version.as_ref(),
                         &mut identity,
@@ -150,18 +150,22 @@ impl ResumableReader {
                     );
                     let mut future = std::pin::pin!(request);
                     // Restore trace context per poll. Never carry thread-local state across an await.
-                    poll_fn(|cx| {
+                    let result = poll_fn(|cx| {
                         let _scope = trace.enter();
                         future.as_mut().poll(cx)
                     })
-                    .await
+                    .await;
+                    // Publish refusal before returning the slot to a queued
+                    // transfer for this ticket, including speculative work.
+                    if let Err(e) = &result
+                        && let Some(reason) =
+                            e.get_ref().and_then(|e| e.downcast_ref::<ProviderError>())
+                    {
+                        let _ = denial.set(*reason);
+                    }
+                    result
                 })
                 .await;
-            if let Err(e) = &result
-                && let Some(reason) = e.get_ref().and_then(|e| e.downcast_ref::<ProviderError>())
-            {
-                let _ = denial.set(*reason);
-            }
             Reply {
                 data,
                 elapsed: queued.elapsed(),

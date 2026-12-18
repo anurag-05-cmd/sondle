@@ -2,6 +2,7 @@
 mod catalog;
 mod protocol;
 mod resolver;
+pub(crate) use resolver::media_redirect;
 mod session;
 
 use super::{MusicProvider, ProviderError, Result, StreamResolver, StreamTicket, Track};

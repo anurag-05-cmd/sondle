@@ -207,6 +207,8 @@ pub struct ResumableReader {
     seek_started: Option<std::time::Instant>,
     pub index_range: Option<(u64, u64)>,
     retain: bool,
+    history_disabled: bool,
+    prediction_failed: bool,
     deadline: Option<std::time::Instant>,
     bytes_per_second: u64,
     response_ms: u64,
@@ -246,6 +248,30 @@ fn fragmented_aac(mut bytes: &[u8]) -> bool {
 
 fn protocol(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+// A corrupt response is never admitted. Positive evidence of a different
+// representation also invalidates the entire reader, even for optional work.
+#[derive(Debug)]
+struct RevisionChanged(&'static str);
+impl std::fmt::Display for RevisionChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for RevisionChanged {}
+
+fn changed(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, RevisionChanged(message))
+}
+
+fn optional_miss(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::InvalidData | io::ErrorKind::TimedOut
+    ) && !e
+        .get_ref()
+        .is_some_and(|v| v.is::<RevisionChanged>() || v.is::<ProviderError>())
 }
 
 fn transient(message: &'static str) -> io::Error {
@@ -322,6 +348,8 @@ impl ResumableReader {
             seek_started: None,
             index_range: None,
             retain: true,
+            history_disabled: false,
+            prediction_failed: false,
             deadline: None,
             bytes_per_second: 16 * 1024,
             response_ms: 0,
@@ -384,6 +412,11 @@ impl ResumableReader {
 
     /// A sequential file copy never needs previous blocks for seeking.
     pub fn disable_history(&mut self) {
+        self.history_disabled = true;
+        self.drop_history();
+    }
+    fn drop_history(&mut self) {
+        self.deadline = None;
         self.retain = false;
         self.cache = Default::default();
         self.warm = None;
@@ -453,7 +486,7 @@ impl ResumableReader {
                 }))
         {
             crate::startup::mark("history_expired");
-            self.disable_history();
+            self.drop_history();
         }
     }
     pub fn start_seek(&mut self) {
@@ -476,6 +509,7 @@ impl ResumableReader {
     }
     fn accept(&mut self, reply: scheduler::Reply, start: u64) -> io::Result<()> {
         let m = reply.metrics;
+        self.metrics.requests += m.requests;
         self.metrics.received_bytes += m.received_bytes;
         self.metrics.verified_blocks += m.verified_blocks;
         self.metrics.discarded_bytes += m.discarded_bytes;
@@ -495,15 +529,20 @@ impl ResumableReader {
         crate::startup::measure("transfer_ms", self.response_ms);
         crate::startup::measure("transfer_bytes_per_s", self.throughput);
         if self.identity.is_some() && reply.identity != self.identity {
-            return Err(protocol("representation changed"));
+            return Err(changed("representation changed"));
         }
         self.identity = reply.identity;
-        if self.retain {
-            if let Policy::Fresh(until) = cacheable {
-                self.deadline = Some(self.deadline.map_or(until, |old| old.min(until)));
-                self.expire_history();
-            } else {
-                self.disable_history()
+        // Expiry evicts the old generation. Only newly verified, fresh
+        // responses may start a new one. No-store and explicit opt-out stick.
+        if !self.history_disabled {
+            match cacheable {
+                Policy::Fresh(until) => {
+                    self.retain = true;
+                    self.deadline = Some(self.deadline.map_or(until, |old| old.min(until)));
+                    self.expire_history();
+                }
+                Policy::Stale => self.drop_history(),
+                _ => self.disable_history(),
             }
         }
         crate::startup::measure("retain_history", u64::from(self.retain));
@@ -539,16 +578,43 @@ impl ResumableReader {
         }
         self.pending = saved;
         self.block_start = old;
+        if let Err(e) = &result {
+            crate::startup::mark("prediction_failed");
+            self.prediction_failed = true;
+            if optional_miss(e) {
+                // No bytes were admitted. The active cursor remains valid.
+                // On demand get_bytes will make its normal foreground read.
+                return Ok(());
+            }
+        }
         result
     }
     pub fn resume_after_seek(&mut self) {
         if self.seek_started.take().is_some() {
+            // A seek served entirely from cache can leave the old forward
+            // transfer in the sole playback slot even after it completes.
+            let next = self.forward_boundary();
+            if self
+                .ahead
+                .as_ref()
+                .is_some_and(|job| !(job.start..job.end).contains(&next))
+            {
+                crate::startup::mark("ahead_replaced");
+                self.ahead = None;
+            }
             self.replenish();
         }
     }
     pub fn prepare_bytes(&mut self, intent: Option<(u64, Option<u64>)>, stable: bool) {
         self.expire_history();
-        if !self.streaming
+        // Keep native ticket traffic at E6's demand + forward-read level.
+        // A speculative refusal applies to the entire ticket. Do not risk
+        // generating one for drag hints, metadata or autonomous fill.
+        if self.expected.is_some()
+            || !self.headers.is_empty()
+            || self.renewal.is_some()
+            || self.prediction_failed
+            || !self.streaming
             || !self.promotable()
             || commons(&self.url)
             || self.cancel.superseded()
@@ -563,13 +629,19 @@ impl ResumableReader {
             self.latest_preview = intent;
         }
         if let Err(e) = self.collect_warm(false) {
-            crate::startup::mark("prediction_failed");
-            if e.kind() == io::ErrorKind::InvalidData {
+            if e.get_ref()
+                .is_some_and(|error| error.is::<RevisionChanged>())
+            {
+                self.disable_history();
                 let _ = self.failure.set(e.kind());
             }
             return;
         }
-        if self.warm.is_some() || !self.promotable() || self.cancel.constrained() {
+        if self.prediction_failed
+            || self.warm.is_some()
+            || !self.promotable()
+            || self.cancel.constrained()
+        {
             return;
         }
         let end = self.block_start + self.pending.get_ref().len() as u64;
@@ -636,15 +708,18 @@ impl ResumableReader {
             self.warm = Some(job);
         }
     }
+    fn forward_boundary(&self) -> u64 {
+        if self.pending.get_ref().is_empty() {
+            self.cache.through(self.offset)
+        } else {
+            self.block_start + self.pending.get_ref().len() as u64
+        }
+    }
     fn replenish(&mut self) {
         if self.seek_started.is_some() || self.ahead.is_some() {
             return;
         }
-        let end = if self.pending.get_ref().is_empty() {
-            self.cache.through(self.offset)
-        } else {
-            self.block_start + self.pending.get_ref().len() as u64
-        };
+        let end = self.forward_boundary();
         let remaining = end.saturating_sub(self.offset);
         // One forward transfer only. Allow at least four seconds of lead
         // or two recent transfer times, including admission and body latency.
@@ -717,12 +792,7 @@ impl ResumableReader {
                 .as_ref()
                 .is_some_and(|j| (j.start..j.end).contains(&self.offset))
             {
-                match self.collect_warm(true) {
-                    Err(e) if e.kind() == io::ErrorKind::TimedOut => {
-                        crate::startup::mark("prediction_timeout")
-                    }
-                    r => r?,
-                }
+                self.collect_warm(true)?;
             }
             if self.ahead.as_ref().is_some_and(|j| {
                 (self.retain && j.ready()) || j.start <= self.offset && self.offset < j.end
@@ -744,8 +814,8 @@ impl ResumableReader {
                         }
                         self.archive();
                     }
-                    Err(e) if !relevant && e.kind() == io::ErrorKind::TimedOut => {
-                        crate::startup::mark("obsolete_ahead_timeout");
+                    Err(e) if !relevant && optional_miss(&e) => {
+                        crate::startup::mark("obsolete_ahead_discard");
                     }
                     Err(e)
                         if e.kind() == io::ErrorKind::TimedOut
@@ -809,8 +879,19 @@ impl ResumableReader {
                         let _ = self.denial.set(*reason);
                     }
                 })?;
-                self.denial = denial;
-                if until <= now.saturating_add(30)
+                self.cancel.check()?;
+                if self.cancel.superseded() {
+                    return Err(io::Error::other("superseded media renewal"));
+                }
+                if let Some(reason) = self.denial.get().or_else(|| denial.get()) {
+                    let _ = self.denial.set(*reason);
+                    return Err(io::Error::new(io::ErrorKind::PermissionDenied, *reason));
+                }
+                let renewed_at = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(|_| protocol("clock unavailable"))?
+                    .as_secs();
+                if until <= renewed_at.saturating_add(30)
                     || next.scheme() != "https"
                     || !next.username().is_empty()
                     || next.password().is_some()
@@ -819,6 +900,7 @@ impl ResumableReader {
                     return Err(protocol("invalid renewed media ticket"));
                 }
                 crate::startup::mark("ticket_renewed");
+                self.denial = denial;
                 self.url = next;
                 *expiry = until;
             }
@@ -880,7 +962,7 @@ impl ResumableReader {
 
 async fn fetch_block(
     client: &reqwest::Client,
-    (url, headers): (&reqwest::Url, &reqwest::header::HeaderMap),
+    (url, headers, denial): (&reqwest::Url, &reqwest::header::HeaderMap, &TicketDenial),
     (start, end): (u64, u64),
     expected_version: Option<&(u64, String)>,
     identity: &mut Option<(u64, reqwest::header::HeaderValue)>,
@@ -888,31 +970,68 @@ async fn fetch_block(
     metrics: &mut Metrics,
 ) -> io::Result<Policy> {
     bytes.clear();
-    let mut request = client
-        .get(url.clone())
-        .headers(headers.clone())
-        .header(RANGE, format!("bytes={start}-{end}"))
-        .header(ACCEPT_ENCODING, "identity");
-    if let Some((_, tag)) = identity.as_ref() {
-        request = request.header(IF_RANGE, tag.clone());
-    }
-    crate::startup::measure("range_start", start);
-    crate::startup::measure("range_end", end);
-    crate::startup::measure("received_bytes", metrics.received_bytes);
     let sent = std::time::Instant::now();
-    let mut response = request.send().await.map_err(|error| {
-        if error.is_timeout() || error.is_connect() || error.is_request() {
-            crate::startup::mark(if error.is_timeout() {
-                "request_timeout"
-            } else {
-                "request_interrupted"
-            });
-            transient("transient media request failure")
-        } else {
-            protocol("media request failed")
+    let mut target = url.clone();
+    let mut hops = 0;
+    let mut response = loop {
+        if let Some(reason) = denial.get() {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, *reason));
         }
-    })?;
-    crate::startup::measure("range_headers", response.status().as_u16().into());
+        let mut request = client
+            .get(target.clone())
+            .timeout(
+                REQUEST_TIMEOUT
+                    .checked_sub(sent.elapsed())
+                    .ok_or_else(|| transient("range deadline"))?,
+            )
+            .headers(headers.clone())
+            .header(RANGE, format!("bytes={start}-{end}"))
+            .header(ACCEPT_ENCODING, "identity");
+        if let Some((_, tag)) = identity.as_ref() {
+            request = request.header(IF_RANGE, tag.clone());
+        }
+        crate::startup::measure("range_start", start);
+        crate::startup::measure("range_end", end);
+        crate::startup::measure("received_bytes", metrics.received_bytes);
+        let response = request.send().await.map_err(|error| {
+            if error.is_timeout() || error.is_connect() || error.is_request() {
+                crate::startup::mark(if error.is_timeout() {
+                    "request_timeout"
+                } else {
+                    "request_interrupted"
+                });
+                transient("transient media request failure")
+            } else {
+                protocol("media request failed")
+            }
+        })?;
+        crate::startup::measure("range_headers", response.status().as_u16().into());
+        if !matches!(response.status().as_u16(), 302 | 307 | 308) {
+            break response;
+        }
+        let mut locations = response.headers().get_all(reqwest::header::LOCATION).iter();
+        let next = locations
+            .next()
+            .and_then(|v| v.to_str().ok())
+            .filter(|_| {
+                hops < 2
+                    && locations.next().is_none()
+                    && expected_version.is_some()
+                    && headers
+                        .keys()
+                        .all(|name| name == reqwest::header::USER_AGENT)
+            })
+            .and_then(|location| crate::providers::youtube::media_redirect(&target, location))
+            .filter(|next| next != url);
+        let Some(next) = next else {
+            crate::startup::mark("media_redirect_rejected");
+            return Err(protocol("untrusted media redirect"));
+        };
+        hops += 1;
+        metrics.requests += 1;
+        crate::startup::mark("media_redirect");
+        target = next;
+    };
     match response.status().as_u16() {
         206 => {}
         401 | 403 => {
@@ -995,19 +1114,19 @@ async fn fetch_block(
     // Only native tickets with a matching player and URL revision can use
     // Last-Modified. Never trust a date learned solely from a range response.
     if expected_version.is_some_and(|(length, _)| *length != total) {
-        return Err(protocol("media length mismatch"));
+        return Err(changed("media length mismatch"));
     }
     let tag = match headers.get(ETAG) {
         Some(tag) if strong_etag(tag) => tag,
         None if let Some((_, date)) = expected_version => headers
             .get(LAST_MODIFIED)
             .filter(|value| value.as_bytes() == date.as_bytes())
-            .ok_or_else(|| protocol("media revision mismatch"))?,
+            .ok_or_else(|| changed("media revision mismatch"))?,
         _ => return Err(protocol("strong ETag required for resumable transport")),
     };
     if let Some((previous_total, previous_tag)) = identity.as_ref() {
         if *previous_total != total || previous_tag != tag {
-            return Err(protocol("media representation changed"));
+            return Err(changed("media representation changed"));
         }
     } else {
         *identity = Some((total, tag.clone()));
@@ -1115,6 +1234,9 @@ impl Seek for ResumableReader {
     }
 }
 
+#[cfg(test)]
+#[path = "audio_engine/ticket_tests.rs"]
+mod ticket_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -485,6 +485,66 @@ fn native_revision_needs_matching_player_and_url_and_survives_renewal() {
 }
 
 #[test]
+#[ignore = "ci/ticket_replay.py supplies the generated loopback recording"]
+fn signed_dash_replay() {
+    use std::io::{Read, Seek, SeekFrom};
+    let port = std::env::var("SONDLE_TEST_PORT")
+        .unwrap()
+        .parse::<u16>()
+        .unwrap();
+    let body = std::fs::read(std::env::var_os("SONDLE_TEST_FILE").unwrap()).unwrap();
+    let index = body.windows(4).position(|v| v == b"sidx").unwrap() - 4;
+    let word = |at| u32::from_be_bytes(body[at..at + 4].try_into().unwrap()) as usize;
+    let end = index + word(index);
+    let size = body.len();
+    let id = "AAAAAAAAAAA";
+    let mut data = metadata(id, "360");
+    let item = &mut data["streamingData"]["adaptiveFormats"][0];
+    item["contentLength"] = json!(size);
+    item["lastModified"] = json!(1762416099875790u64);
+    item["initRange"] = json!({"start":0,"end":index-1});
+    item["indexRange"] = json!({"start":index,"end":end-1});
+    item["url"] = json!(format!(
+        "https://r.googlevideo.com/videoplayback?itag=140&lmt=1762416099875790&clen={size}&expire=4102444800"
+    ));
+    let mut record = parse_recording(id, &data).unwrap();
+    assert_eq!(record.index, Some((index as u64, end as u64)));
+    assert!(record.version.is_some());
+    // Only the test swaps origins. Preserve parsed headers, revision and denial state.
+    record.ticket.url = format!("http://127.0.0.1:{port}/videoplayback");
+    let stop = Cancellation::default();
+    let mut reader = record.open_audio(stop.clone()).unwrap();
+    reader.index_range = record.index;
+    assert!(reader.fragmented_aac());
+    reader.renew_ticket(record.ticket.expires_at.unwrap(), |_| {
+        panic!("unexpected renewal")
+    });
+    let mut prefix = [0; 16384];
+    reader.read_exact(&mut prefix).unwrap();
+    reader.stream();
+    let mut buf = [0; 4096];
+    reader.read_exact(&mut buf).unwrap();
+    assert_eq!(buf, body[16384..20480]);
+    for fragment in [90, 36, 162, 90] {
+        let at = end
+            + (0..fragment)
+                .map(|i| word(index + 40 + 12 * i))
+                .sum::<usize>();
+        assert_eq!(&body[at + 4..at + 8], b"moof");
+        reader.prepare_bytes(Some((90000, Some(at as u64))), true);
+        stop.begin_seek();
+        reader.start_seek();
+        reader.seek(SeekFrom::Start(at as u64)).unwrap();
+        reader.read_exact(&mut buf).unwrap();
+        assert_eq!(buf, body[at..at + buf.len()]);
+        stop.end_seek();
+    }
+    // A cached read may straddle a cache page boundary.
+    assert!(reader.metrics().cache_hits >= 1);
+    assert_eq!(reader.metrics().requests, 5);
+}
+
+#[test]
 #[ignore = "requires network access to the Blender Foundation reference"]
 fn live_audio_range() {
     use std::io::{Read, Seek, SeekFrom};
