@@ -8,6 +8,7 @@ use std::sync::{
 pub struct Output {
     _stream: Option<cpal::Stream>,
     soft: Option<pcm::Reader>,
+    proof: Option<(u64, u64)>,
     tx: rtrb::Producer<Block>,
     pub clock: Arc<Clock>,
     pub rate: u32,
@@ -26,6 +27,7 @@ impl Output {
             return Ok(Self {
                 _stream: None,
                 soft: Some(rx),
+                proof: std::env::var_os("SONDLE_PCM_PROOF").map(|_| (0, 0xcbf29ce484222325)),
                 tx,
                 clock,
                 rate: 48000,
@@ -62,6 +64,7 @@ impl Output {
                 return Ok(Self {
                     _stream: Some(s),
                     soft: None,
+                    proof: None,
                     tx,
                     clock,
                     rate: config.sample_rate.0,
@@ -91,8 +94,24 @@ impl Output {
         assert!(self.tx.push(b).is_ok());
         self.clock.running.store(true, Release);
         if let Some(reader) = &mut self.soft {
-            let got = reader.render(n, |_, _| {});
+            let got = if let Some((frames, hash)) = &mut self.proof {
+                reader.render(n, |_, samples| {
+                    *frames += 1;
+                    for x in samples {
+                        *hash = (*hash ^ u64::from(x.to_bits())).wrapping_mul(0x100000001b3);
+                    }
+                })
+            } else {
+                reader.render(n, |_, _| {})
+            };
             debug_assert_eq!(got, n);
+        }
+    }
+}
+impl Drop for Output {
+    fn drop(&mut self) {
+        if let Some((frames, hash)) = self.proof {
+            veloce::startup::stderr_line(format_args!("consumer_proof={frames},{hash}"));
         }
     }
 }

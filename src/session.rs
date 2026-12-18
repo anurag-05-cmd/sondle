@@ -67,6 +67,7 @@ struct State {
     epoch: u64,
     anchor_ms: u64,
     preview: Option<u64>,
+    carried: bool,
     awaiting_pull: bool,
     pending_seek: Option<u64>,
     indexed_ready: bool,
@@ -105,6 +106,10 @@ impl Control {
         let mut state = self.state.lock().unwrap();
         if state.action == Action::Quit {
             return false;
+        }
+        if state.carried && state.action == Action::Run {
+            state.carried = false;
+            return true;
         }
         self.clock.paused.store(false, Ordering::Release);
         *state = State {
@@ -564,6 +569,10 @@ fn run_track_with(
             diagnostics::trigger(Fault::Duration);
             return Err(PlaybackFault::PrematureEnd.into());
         }
+        // Validate the old recording before making its successor eligible.
+        if let Some((queue, next)) = lookahead.as_mut() {
+            engine::finish_queue(control, device, queue, next)?;
+        }
         startup::mark("natural_end");
         return Ok(Some((decoded, finished)));
     }
@@ -739,12 +748,54 @@ pub struct PlaybackSnapshot {
     pub seek_failed: bool,
 }
 
+struct Boundary {
+    trace: Trace,
+    old: u64,
+    next: u64,
+    cancel: Cancel,
+}
 struct LiveQueue {
+    boundary: Option<Boundary>,
     list: Arc<Playlist>,
     deferred_seek: Option<(Entry, u64)>,
     accepting: bool,
     skip_failed: bool,
     skipped: u64,
+}
+
+impl LiveQueue {
+    // Queue -> state, as for explicit selections. A mutation either
+    // precedes the consumer's CAS or applies to the newly audible item.
+    fn settle(&mut self, control: &Control, edit: bool) {
+        let Some(b) = &self.boundary else { return };
+        if edit && control.clock.revoke(b.old) {
+            self.boundary = None;
+            control.changed.notify_all();
+            return;
+        }
+        if control.clock.epoch.load(Ordering::Acquire) != b.next {
+            return;
+        }
+        let b = self.boundary.take().unwrap();
+        let mut s = control.state.lock().unwrap();
+        if s.action != Action::Run {
+            return;
+        }
+        let _scope = b.trace.enter();
+        startup::measure("last_consumed_ms", s.decoded_ms);
+        startup::measure("boundary_epoch", b.next);
+        startup::mark("queue_natural");
+        Arc::make_mut(&mut self.list).advance(true);
+        *s = State {
+            track: 1,
+            epoch: b.next,
+            cancel: Some(b.cancel),
+            phase: Phase::Playing,
+            carried: true,
+            paused: s.paused,
+            ..Default::default()
+        };
+    }
 }
 
 pub struct GuiPlayback {
@@ -791,6 +842,7 @@ impl GuiPlayback {
             .as_ref()
             .map(|item| (item.entry.clone(), position_ms));
         let queue = Arc::new(Mutex::new(LiveQueue {
+            boundary: None,
             deferred_seek: None,
             list: Arc::new(list),
             accepting: true,
@@ -866,6 +918,7 @@ impl GuiPlayback {
         if !queue.accepting || self.control.action() == Action::Quit {
             return None;
         }
+        queue.settle(&self.control, true);
         if change(Arc::make_mut(&mut queue.list))
             && switch
             && self.control.state.lock().unwrap().track != 0
@@ -893,6 +946,7 @@ impl GuiPlayback {
                 // A selection can replace the queue entry before the playback
                 // thread starts it. Never apply a pending seek to another ID.
                 let mut queue = self.queue.lock().unwrap();
+                queue.settle(&self.control, true);
                 let s = self.control.state.lock().unwrap();
                 let changing = s.action == Action::Skip || s.track == 0;
                 drop(s);
@@ -937,7 +991,8 @@ impl GuiPlayback {
         }
     }
     pub fn snapshot(&self) -> PlaybackSnapshot {
-        let queue = self.queue.lock().unwrap();
+        let mut queue = self.queue.lock().unwrap();
+        queue.settle(&self.control, false);
         let state = self.control.state.lock().unwrap();
         let phase = self.outcome.lock().unwrap().clone().unwrap_or_else(|| {
             if state.action == Action::Quit {
@@ -1003,7 +1058,7 @@ struct Lookahead {
 
 enum Input {
     Raw(Box<dyn MediaInput>),
-    Ready(PlaybackDecoder),
+    Ready(PlaybackDecoder, Option<Box<engine::Lead>>),
 }
 struct Seed {
     input: Input,
@@ -1066,7 +1121,7 @@ impl Seed {
         self.input = match result {
             Ok(decoder) => {
                 startup::mark("l3_ready");
-                Input::Ready(decoder)
+                Input::Ready(decoder, None)
             }
             Err(_) => {
                 startup::mark("l3_deferred");
@@ -1220,7 +1275,9 @@ impl Preparation {
             {
                 return Err(denial.into());
             }
-            if self.started.elapsed() >= Duration::from_secs(900) || !prepared.fresh(entry) {
+            if !matches!(prepared.input, Input::Ready(_, Some(_)))
+                && (self.started.elapsed() >= Duration::from_secs(900) || !prepared.fresh(entry))
+            {
                 startup::mark("stale_prefix");
                 return Ok(None);
             }
@@ -1374,6 +1431,17 @@ fn run_gui_queue(
         let result = run_track_with(control, &entry, device, Some((queue, &mut lookahead)));
         startup::mark("track_end");
         let mut q = queue.lock().unwrap();
+        q.settle(control, false);
+        {
+            let state = control.state.lock().unwrap();
+            if state.carried && state.action == Action::Run {
+                consecutive_failures = 0;
+                continue;
+            }
+            if state.carried {
+                lookahead = Lookahead::default();
+            }
+        }
         let (during_seek, pending, started_playback) = {
             let state = control.state.lock().unwrap();
             (
@@ -1712,6 +1780,7 @@ mod tests {
         let mut list = Playlist::from_entries(vec![current.clone(), entry.clone()]);
         list.advance(false);
         let queue = Mutex::new(LiveQueue {
+            boundary: None,
             deferred_seek: None,
             list: Arc::new(list),
             accepting: true,

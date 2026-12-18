@@ -8,6 +8,9 @@ use std::sync::{
 
 pub const FRAMES: usize = 512;
 pub const CAPACITY: usize = 48;
+// The high bit arms one natural boundary. Queue edits can revoke it
+// atomically until the consumer reaches the first frame of the new item.
+const ARMED: u64 = 1 << 63;
 pub struct Block {
     pub epoch: u64,
     pub start_us: u64,
@@ -29,6 +32,7 @@ impl Block {
 #[derive(Default)]
 pub struct Clock {
     pub epoch: AtomicU64,
+    next: AtomicU64,
     pub paused: AtomicBool,
     pub running: AtomicBool,
     pub underruns: AtomicU64,
@@ -48,7 +52,25 @@ impl Clock {
     }
     pub fn invalidate(&self) -> u64 {
         self.running.store(false, Release);
-        self.epoch.fetch_add(1, AcqRel) + 1
+        let id = self.reserve();
+        self.epoch.store(id, Release);
+        id
+    }
+    pub fn reserve(&self) -> u64 {
+        self.next.fetch_add(1, Relaxed) + 1
+    }
+    pub fn arm(&self, old: u64) -> bool {
+        self.epoch
+            .compare_exchange(old, old | ARMED, AcqRel, Acquire)
+            .is_ok()
+    }
+    pub fn revoke(&self, old: u64) -> bool {
+        self.epoch
+            .compare_exchange(old | ARMED, old, AcqRel, Acquire)
+            .is_ok()
+    }
+    pub fn armed(&self) -> bool {
+        self.epoch.load(Acquire) & ARMED != 0
     }
 }
 pub struct Reader {
@@ -90,7 +112,14 @@ impl Reader {
                 }
                 break;
             };
-            if b.epoch != c.epoch.load(Acquire) {
+            let current = c.epoch.load(Acquire);
+            if current & ARMED != 0 && b.epoch > current & !ARMED {
+                if c.paused.load(Acquire) || !c.running.load(Acquire) {
+                    break;
+                }
+                let _ = c.epoch.compare_exchange(current, b.epoch, AcqRel, Acquire);
+            }
+            if b.epoch != c.epoch.load(Acquire) & !ARMED {
                 self.block = None;
                 c.queued.fetch_sub(1, Release);
                 continue;
@@ -101,7 +130,7 @@ impl Reader {
             let before = done;
             let n = (b.len - self.pos).min(frames - done);
             for frame in &b.data[self.pos..self.pos + n] {
-                if c.epoch.load(Acquire) != b.epoch
+                if c.epoch.load(Acquire) & !ARMED != b.epoch
                     || c.paused.load(Acquire)
                     || !c.running.load(Acquire)
                 {
@@ -160,6 +189,33 @@ mod tests {
         assert_eq!(c.position(2), Some(2400));
         assert_eq!(c.queued.load(Acquire), 0);
         assert_eq!(c.underruns.load(Relaxed), 1);
+    }
+    #[test]
+    fn continuous_boundary_and_cancelled_successor() {
+        let c = Arc::new(Clock::default());
+        let (mut tx, mut rx) = ring(c.clone());
+        let a = c.invalidate();
+        let b = c.reserve();
+        send(&mut tx, &c, a);
+        assert!(c.arm(a));
+        send(&mut tx, &c, b);
+        c.running.store(true, Release);
+        assert_eq!(rx.render(3, |_, v| assert_eq!(v, [1.; 2])), 3);
+        assert!(c.armed());
+        c.paused.store(true, Release);
+        assert_eq!(rx.render(7, |_, _| panic!()), 0);
+        c.paused.store(false, Release);
+        let mut frames = vec![];
+        assert_eq!(rx.render(5, |_, v| frames.push(v[0])), 5);
+        assert_eq!(frames, [1., 2., 2., 2., 2.]);
+        assert_eq!(c.position(b), Some(2400));
+        assert_eq!(c.underruns.load(Relaxed), 0);
+        assert!(c.arm(b));
+        send(&mut tx, &c, c.reserve());
+        assert!(c.revoke(b));
+        send(&mut tx, &c, c.invalidate());
+        c.running.store(true, Release);
+        assert_eq!(rx.render(4, |_, v| assert_eq!(v, [4.; 2])), 4);
     }
     #[test]
     fn concurrent_switches_never_reverse_output() {

@@ -1,4 +1,7 @@
 use super::*;
+#[path = "boundary.rs"]
+mod boundary;
+pub(super) use boundary::{Lead, finish_queue};
 use output::{Output, Resampler};
 use pcm::{Block, FRAMES};
 use std::sync::atomic::Ordering::*;
@@ -74,9 +77,11 @@ pub(super) fn play_track(
     startup::mark("bytes_available");
     startup::mark("decoder_start");
     control.state.lock().unwrap().phase = Phase::Preparing;
+    let mut carry = None;
     let mut source = match input {
         Input::Raw(reader) => PlaybackDecoder::open(reader, byte_len, hint, completion)?,
-        Input::Ready(source) => {
+        Input::Ready(source, lead) => {
+            carry = lead;
             startup::mark("decoder_hit");
             source
         }
@@ -121,6 +126,20 @@ pub(super) fn play_track(
     let mut fingerprint = 0xcbf29ce484222325u64;
     let mut first = true;
     let mut submitted = false;
+    if let Some(lead) = carry {
+        resampler = lead.resampler;
+        #[cfg(studio_frontend)]
+        {
+            dsp = lead.dsp;
+        }
+        count = lead.count;
+        submitted = true;
+        first = false;
+        startup::measure("continuous_prefix_frames", count / ch as u64);
+        if let media::Completion::Http(r, _) = completion {
+            r.lock().unwrap().stream();
+        }
+    }
     let mut trace = None;
     let mut pull = None;
     let mut deadline = None;
@@ -325,6 +344,9 @@ pub(super) fn play_track(
             }
             if !submitted {
                 return Err(PlaybackFault::PrematureEnd.into());
+            }
+            if control.gui {
+                break;
             }
             // Keep the consumer enabled until the last partial block drains.
             if !wait_for_space(control, output, 1)? {

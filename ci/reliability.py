@@ -24,8 +24,9 @@ def dash(layout, count=108):
     rate = struct.unpack_from(">I", child(child(trak,b"mdia"),b"mdhd"),20)[0]
     track = struct.unpack_from(">I", child(trak,b"tkhd"),20)[0]
     ticks = struct.unpack_from(">I",child(child(parts[0],b"traf"),b"trun"),12)[0]*1024
-    if layout=="edit":
-        edit=box(b"edts",full(b"elst",0,u32(1,round(count*ticks*1000/rate),1024,65536)))
+    if layout in ("edit","padded"):
+        duration=round(count*ticks*1000/rate) if layout=="edit" else 1000*int(count*ticks/rate)
+        edit=box(b"edts",full(b"elst",0,u32(1,duration,1024,65536)))
         movie=box(b"moov",movie[8:].replace(trak,box(b"trak",trak[8:]+edit)))
     scale = 1000 if layout == "rounded" else rate
     start = 2048 if layout == "origin" else 0

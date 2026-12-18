@@ -459,6 +459,7 @@ jobs:
         if ($LASTEXITCODE -or (Get-FileHash baseline/veloce.exe).Hash -ne '2ad2f0ac7d03e10333982ae352bb6637676120c7b7ebad88d8b8e37b090ab92b') { throw 'Baseline mismatch' }
         gh release download audio-v2-experimental-4 --pattern Sondle-Audio-V2-Experimental.exe --dir baseline
         if ($LASTEXITCODE -or (Get-FileHash baseline/Sondle-Audio-V2-Experimental.exe).Hash -ne 'f0b59b275a21447830909a7d47cb0e86d31e96082e1cd52e8cc372ce74d4aefb') { throw 'Experimental 4 mismatch' }
+    - run: python -u ci/boundaries.py veloce.exe packets.bin
     - run: python -u ci/instant.py baseline/veloce.exe baseline/Sondle-Audio-V2-Experimental.exe veloce.exe
     - uses: actions/upload-artifact@v7.0.2
       with:

@@ -19,7 +19,7 @@ def aac():
     return init + movie + index + b"".join(parts), count * ticks / rate
 
 
-def webm(path, tail=False):
+def webm(path, tail=False, padded=False):
     def elem(tag, payload):
         if isinstance(payload, int):
             payload = payload.to_bytes(max(1, (payload.bit_length()+7)//8), "big")
@@ -37,12 +37,17 @@ def webm(path, tail=False):
                   +elem("4282",b"webm")+elem("4287",4)+elem("4285",2))
     info = elem("1549a966", elem("2ad7b1",1000000)+elem("4d80",b"Sondle")+elem("5741",b"Sondle")
                 +elem("4489",struct.pack(">d",180000.)))
-    head = b"OpusHead"+struct.pack("<BBHIhB",1,2,0,48000,0,0)
+    head = b"OpusHead"+struct.pack("<BBHIhB",1,2,312 if padded else 0,48000,0,0)
     tracks = elem("1654ae6b",elem("ae",elem("d7",1)+elem("73c5",1)+elem("83",2)+elem("86",b"A_OPUS")
                   +elem("63a2",head)+elem("23e383",20000000)
                   +elem("e1",elem("b5",struct.pack(">d",48000.))+elem("9f",2))))
+    def block(i,j):
+        payload=b"\x81"+struct.pack(">hB",j*20,0x80)+packets[(i*250+j)%1500]
+        if padded and i==35 and j==249:
+            return elem("a0",elem("a1",payload)+elem("75a2",5000000))
+        return elem("a3",payload)
     clusters = [elem("1f43b675",elem("e7",i*5000)+b"".join(
-        elem("a3",b"\x81"+struct.pack(">hB",j*20,0x80)+packets[(i*250+j)%1500])
+        block(i,j)
         for j in range(250))) for i in range(36)]
 
     def seek(offset):

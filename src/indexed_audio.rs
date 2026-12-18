@@ -6,7 +6,7 @@ use std::io;
 use std::io::{Read, Seek};
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use std::time::Duration;
 use symphonia::core::{
@@ -25,15 +25,24 @@ struct RangeProbe {
     input: Box<dyn MediaInput>,
     len: u64,
     ready: Arc<AtomicBool>,
+    padding: Option<veloce::transport::Padding>,
 }
 impl io::Read for RangeProbe {
     fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
-        self.input.read(dst)
+        let n = self.input.read(dst)?;
+        if let Some(p) = &mut self.padding {
+            p.observe(&dst[..n]);
+        }
+        Ok(n)
     }
 }
 impl io::Seek for RangeProbe {
     fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
-        self.input.seek(pos)
+        let at = self.input.seek(pos)?;
+        if let Some(p) = &mut self.padding {
+            p.seek(at);
+        }
+        Ok(at)
     }
 }
 impl symphonia::core::io::MediaSource for RangeProbe {
@@ -82,8 +91,10 @@ pub(super) struct IndexedAudio {
     time_base: TimeBase,
     buffer: SampleBuffer<f32>,
     spec: SignalSpec,
+    remaining: Option<u64>,
     offset: usize,
     duration: Option<Duration>,
+    padding: Arc<AtomicU64>,
     failure: Option<super::PlaybackFault>,
 }
 
@@ -139,8 +150,9 @@ impl IndexedAudio {
             }
         };
         let seekable = !fragmented && matches!(access, Access::Sequential);
-        let format = Self::range_format(Box::new(shared), len, webm, seekable)?;
-        Self::probe(format, access)
+        let padding = Arc::new(AtomicU64::new(0));
+        let format = Self::range_format(Box::new(shared), len, webm, seekable, &padding)?;
+        Self::probe(format, access, padding)
     }
 
     fn range_format(
@@ -148,12 +160,14 @@ impl IndexedAudio {
         len: u64,
         webm: bool,
         seekable: bool,
+        padding: &Arc<AtomicU64>,
     ) -> crate::Result<Box<dyn FormatReader>> {
         let ready = Arc::new(AtomicBool::new(seekable));
         let reader = RangeProbe {
             input,
             len,
             ready: ready.clone(),
+            padding: webm.then(|| veloce::transport::Padding::new(padding.clone())),
         };
         let format = Self::format(Box::new(reader), webm)?;
         ready.store(true, Ordering::Release);
@@ -177,7 +191,11 @@ impl IndexedAudio {
             .format)
     }
 
-    fn probe(format: Box<dyn FormatReader>, access: Access) -> crate::Result<Self> {
+    fn probe(
+        format: Box<dyn FormatReader>,
+        access: Access,
+        padding: Arc<AtomicU64>,
+    ) -> crate::Result<Self> {
         let track = format.default_track().ok_or("missing audio track")?;
         let id = track.id;
         let params = &track.codec_params;
@@ -241,8 +259,10 @@ impl IndexedAudio {
             time_base,
             buffer: SampleBuffer::new(0, spec),
             spec,
+            remaining: None,
             offset: 0,
             duration,
+            padding,
             failure: None,
         };
         if !audio.packet()? {
@@ -257,7 +277,16 @@ impl IndexedAudio {
                 return Err("edit exceeds stream".into());
             }
         }
+        audio.limit_edit(0.);
         Ok(audio)
+    }
+    fn limit_edit(&mut self, position: f64) {
+        if let Access::Dash { index, .. } = &self.access {
+            self.remaining = index.presentation().map(|end| {
+                ((end - position).max(0.) * f64::from(self.rate())).round() as u64
+                    * u64::from(self.channels())
+            });
+        }
     }
 
     fn samples(&self) -> &[f32] {
@@ -305,7 +334,21 @@ impl IndexedAudio {
                     let frames = decoder
                         .decode_float(packet.buf(), pcm, false)
                         .map_err(|_| "invalid Opus packet")?;
-                    pcm.truncate(frames * channels);
+                    let code = self.padding.load(Ordering::Acquire);
+                    let tail = if code >> 24 == packet.ts()
+                        && (code >> 16) & 255 == u64::from(self.track)
+                    {
+                        (code & 65535) as usize
+                    } else {
+                        packet.trim_end() as usize
+                    };
+                    if tail > frames {
+                        return Err("invalid Opus end padding".into());
+                    }
+                    if tail > 0 {
+                        veloce::startup::measure("opus_end_padding", tail as u64);
+                    }
+                    pcm.truncate((frames - tail) * channels);
                     let discard = (*skip).min(pcm.len());
                     *skip -= discard;
                     pcm.drain(..discard);
@@ -391,8 +434,9 @@ impl IndexedAudio {
                 // SeekHead may point to Cues at EOF. Follow it only on the
                 // first actual seek, then keep the indexed reader.
                 input.rewind()?;
-                let format = Self::range_format(Box::new(input.clone()), *len, true, true)
-                    .inspect_err(|_| veloce::startup::mark("webm_cues_probe_failed"))?;
+                let format =
+                    Self::range_format(Box::new(input.clone()), *len, true, true, &self.padding)
+                        .inspect_err(|_| veloce::startup::mark("webm_cues_probe_failed"))?;
                 self.format = format;
                 self.access = Access::Sequential;
                 veloce::startup::mark("webm_index");
@@ -419,8 +463,14 @@ impl IndexedAudio {
                             return Err(error.into());
                         }
                     };
-                    let format = Self::range_format(Box::new(window), index.length, false, false)
-                        .inspect_err(|_| veloce::startup::mark("sidx_probe_failed"))?;
+                    let format = Self::range_format(
+                        Box::new(window),
+                        index.length,
+                        false,
+                        false,
+                        &self.padding,
+                    )
+                    .inspect_err(|_| veloce::startup::mark("sidx_probe_failed"))?;
                     self.format = format;
                     *seconds = at;
                     *base = anchor;
@@ -491,6 +541,7 @@ impl IndexedAudio {
                 return Err("seek past end of media".into());
             }
         }
+        self.limit_edit(actual_secs + frames as f64 / f64::from(self.rate()));
         Ok(((actual_secs + frames as f64 / f64::from(self.rate())) * 1000.0).round() as u64)
     }
 }
@@ -499,6 +550,9 @@ impl Iterator for IndexedAudio {
     type Item = f32;
 
     fn next(&mut self) -> Option<f32> {
+        if let Some(n) = &mut self.remaining {
+            *n = n.checked_sub(1)?;
+        }
         if self.offset >= self.samples().len() {
             match self.packet() {
                 Ok(true) => {}

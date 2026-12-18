@@ -5,6 +5,7 @@
 mod cache;
 #[path = "audio_engine/cues.rs"]
 mod cues;
+pub use cues::padding::Padding;
 #[path = "audio_engine/freshness.rs"]
 mod freshness;
 use freshness::Policy;

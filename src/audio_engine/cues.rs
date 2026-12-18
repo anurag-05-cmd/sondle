@@ -1,5 +1,7 @@
 //! Read-only WebM hints. Symphonia still validates and performs the seek.
 //! No payload searching and no inferred offsets for missing cue points.
+#[path = "padding.rs"]
+pub mod padding;
 fn vint(bytes: &[u8], id: bool) -> Option<(u64, usize)> {
     let n = bytes.first()?.leading_zeros() as usize + 1;
     if n > if id { 4 } else { 8 } {

@@ -114,20 +114,27 @@ def capture_packets(stream,proc,hz,ch):
     return samples,packets
 
 
-def measure(exe,client,stream,ch,hz):
+def measure(exe,client,stream,ch,hz,boundary=False):
     with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryFile() as log:
         f=Path(tmp)/"codes.wav"
         signals=codes()
         src=array.array("h",[0])*(hz*4)
         hop=max(hz//6,6500)
-        for at,pattern in zip([0,hop,2*hz,2*hz+hop],signals):
+        split=hz+239
+        positions=([split-2*hop,split-hop,split,split+hop] if boundary else [0,hop,2*hz,2*hz+hop])
+        for at,pattern in zip(positions,signals):
             src[at:at+len(pattern)*24]=array.array("h",[round(s*11000) for s in code_wave(pattern)])
-        with wave.open(str(f),"wb") as w:
-            w.setparams((1,2,hz,0,"NONE","NONE"))
-            w.writeframes(src.tobytes())
+        parts=[src[:split],src[split:split+hz]] if boundary else [src]
+        paths=[]
+        for i,part in enumerate(parts):
+            paths.append(f.with_name(str(i)+".wav"))
+            with wave.open(str(paths[-1]),"wb") as w:
+                w.setparams((1,2,hz,0,"NONE","NONE"))
+                w.writeframes(part.tobytes())
+        command="end" if boundary else "ready,500,seek=2000,ready,700"
         call(client,10)
         try:
-            with subprocess.Popen([exe,"queue-device-probe","ready,500,seek=2000,ready,700",f],
+            with subprocess.Popen([exe,"queue-device-probe",command,*paths],
                     env=dict(os.environ,LOCALAPPDATA=tmp,SONDLE_PLAYBACK_TRACE="1"),
                     stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=log) as proc:
                 try:
@@ -142,12 +149,20 @@ def measure(exe,client,stream,ch,hz):
         events=[json.loads(l.split(b"=",1)[1]) for l in log if l.startswith(b"playback_trace=")]
         times={e["stage"]:e["us"] for e in events}
         values={e["stage"]:e["value"] for e in events}
-        skew=values["qpc_us"]-times["qpc_us"]
+        skew=0 if boundary else values["qpc_us"]-times["qpc_us"]
         def when(k):
             start,qpc,_,_=next(p for p in reversed(packets) if p[0]<=k)
             return qpc+(k-start)*1e6/hz-skew
         marks=[locate(samples,s) for s in signals]
         intervals=[marks[k+1]-marks[k]-hop for k in (0,2)]
+        if boundary:
+            gap=marks[2]-marks[1]-hop
+            discontinuities=sum(bool(p[3]&1) for p in packets[1:])
+            print(json.dumps(dict(rate=hz,boundary_error_frames=gap,sample_errors=intervals,
+                       packet_discontinuities=discontinuities,queued=values.get("boundary_queued"),
+                       epoch=values.get("boundary_epoch"))))
+            assert abs(gap)<=1 and not discontinuities and all(abs(x)<=1 for x in intervals)
+            return
         pulls=[e["value"] for e in events if e["stage"]=="first_pull_us"]
         assert len(pulls)==2 and values["landed_ms"]==2000
         rows=[]
@@ -168,11 +183,12 @@ if __name__=="__main__":
     group=parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--probe",action="store_true")
     group.add_argument("--measure",type=Path)
+    parser.add_argument("--boundary",action="store_true")
     args=parser.parse_args()
     try:
         with endpoint() as params:
             if args.measure:
-                measure(args.measure.resolve(strict=True),*params)
+                measure(args.measure.resolve(strict=True),*params,boundary=args.boundary)
             else:
                 print("Render loopback available",params[-1])
     except OSError as error:

@@ -71,7 +71,21 @@ fn edit_start(trak: &[u8]) -> Option<u64> {
     (start <= i64::MAX as u64 && integer(edit, rate)? == 65536).then_some(start)
 }
 
+// A single unit-rate edit expresses its end in the movie timescale.
+// A zero length is common for open-ended fragmented presentations.
+fn edit_duration(movie: &[u8], trak: &[u8]) -> Option<f64> {
+    let edit = child(child(trak, b"edts")?, b"elst")?;
+    let mvhd = child(movie, b"mvhd")?;
+    let scale = integer(mvhd, if *mvhd.first()? == 1 { 20 } else { 12 })?;
+    let duration = if *edit.first()? == 1 {
+        wide(edit, 8)?
+    } else {
+        u64::from(integer(edit, 8)?)
+    };
+    (duration > 0 && scale > 0).then(|| duration as f64 / f64::from(scale))
+}
 pub(super) struct Index {
+    presentation: Option<f64>,
     header: Arc<[u8]>,
     points: Vec<(u64, u64)>,
     duration: u64,
@@ -175,6 +189,10 @@ impl Index {
             ts += u64::from(ticks);
         }
         Some(Self {
+            presentation: edit_duration(movie?, trak).filter(|s| {
+                let diff = ts as f64 / f64::from(scale) - s;
+                (0.0..=1.0).contains(&diff)
+            }),
             header: Arc::from(&prefix[..end]),
             points,
             duration: ts,
@@ -188,7 +206,11 @@ impl Index {
         })
     }
     pub(super) fn duration(&self) -> f64 {
-        self.duration as f64 / f64::from(self.scale)
+        self.presentation
+            .unwrap_or(self.duration as f64 / f64::from(self.scale))
+    }
+    pub(super) fn presentation(&self) -> Option<f64> {
+        self.presentation
     }
     pub(super) fn anchor(&self, ms: u64) -> usize {
         let limit = ms.saturating_mul(u64::from(self.scale)) / 1000;
@@ -471,6 +493,7 @@ fn reads_split_headers_and_checks_absolute_trun() {
         ))))
     };
     let index = Index {
+        presentation: None,
         header: Arc::from([0; 8]),
         points: vec![(0, 20)],
         duration: 1,
