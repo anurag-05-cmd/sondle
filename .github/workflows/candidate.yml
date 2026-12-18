@@ -436,6 +436,42 @@ jobs:
     env:
       EXPECTED: ${{ needs.player.outputs.sha }}
     if: ${{ !startsWith(github.ref, 'refs/heads/dev/') && inputs.fast != true }}
+  instant:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+    - uses: actions/download-artifact@v8.0.2
+      with:
+        name: veloce.exe
+    - run: if ((Get-FileHash veloce.exe).Hash -ne $env:EXPECTED) { throw 'Player hash mismatch' }
+    - uses: actions/download-artifact@v8.0.2
+      with:
+        name: v2-codecs
+    - name: Verify both release binaries
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        if ((Get-FileHash veloce.exe).Hash -ne $env:EXPECTED) { throw 'Candidate mismatch' }
+        gh release download v0.2.4 --pattern veloce.exe --dir baseline
+        if ($LASTEXITCODE -or (Get-FileHash baseline/veloce.exe).Hash -ne '2ad2f0ac7d03e10333982ae352bb6637676120c7b7ebad88d8b8e37b090ab92b') { throw 'Baseline mismatch' }
+        gh release download audio-v2-experimental-4 --pattern Sondle-Audio-V2-Experimental.exe --dir baseline
+        if ($LASTEXITCODE -or (Get-FileHash baseline/Sondle-Audio-V2-Experimental.exe).Hash -ne 'f0b59b275a21447830909a7d47cb0e86d31e96082e1cd52e8cc372ce74d4aefb') { throw 'Experimental 4 mismatch' }
+    - run: python -u ci/instant.py baseline/veloce.exe baseline/Sondle-Audio-V2-Experimental.exe veloce.exe
+    - uses: actions/upload-artifact@v7.0.2
+      with:
+        name: v2-instant
+        path: instant.json
+        retention-days: 30
+        if-no-files-found: error
+    needs:
+    - player
+    - codecs
+    env:
+      EXPECTED: ${{ needs.player.outputs.sha }}
+    if: ${{ !startsWith(github.ref, 'refs/heads/dev/') && inputs.fast != true }}
   visual-inputs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
