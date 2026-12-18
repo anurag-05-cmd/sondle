@@ -4,19 +4,68 @@ This unsigned Windows x64 experiment uses a separate profile. Run the EXE
 directly or extract the portable ZIP. The optional per-user installer has a separate application ID.
 There is no automatic update. See AUDIO-V2.md for opt-in import. Keep the stable installation.
 
+## Playback reliability
+
+This build keeps the native player and the 5 MiB encoded page limit. It
+uses the original file coordinates for indexed AAC seeks. The reader checks
+fragment metadata before handing the target to Symphonia. A rejected
+fragment keeps its own reason and leaves the index available for later seeks.
+A rollback has a separate result. A failure after playback starts keeps the
+recording selected with its last confirmed consumer position.
+
+On a generated 240.74 s AAC recording with absolute fragment offsets, the
+published Experimental 2 binary needed 13, 17 and 29 requests for fresh
+seeks to 91, 120 and 209 s. The development build needed one 64 KiB request
+each. The old validator also rejected our prefixed and long-header variants.
+These are confirmed fixture failures. The original live traces did not
+record enough metadata to identify the specific rejected field.
+
+The old read-ahead decision required reusable history. The new player can
+prepare one transient forward range even when reuse is forbidden. In a
+paced development run, all 2,199,963 bytes arrived in 10 verified transfers
+under no-store. The packaged build must also have every subsequent transfer
+ready before decoder demand. See reliability.json for that check, a
+three-binary comparison, and per-layout rows of request count, verified
+bytes and milliseconds to the software consumer. Counts cover new requests
+through submission. Joining a pending transfer can still cost time.
+
+The intermittent one-minute stop remains unexplained. The supplied traces
+showed 204 successful 206 responses. There is no evidence in those sessions
+of a 1 MiB cutoff or 403 cause. Simulated refusal was terminal with tracing
+off or on and with stderr discarded or redirected. Tracing adds stderr I/O.
+The experiment cannot exclude scheduling, profile, process or network effects.
+
+## How to share a failure report
+
+1. Launch the experimental EXE normally. Automatic reports start enabled.
+2. After an unexpected stop, failed seek or repeated starvation, open
+   **Settings → Playback diagnostics → Export latest report**. Choose a new
+   JSON filename. Review it before sharing. Nothing is uploaded automatically.
+3. **Open diagnostics folder** shows `%LOCALAPPDATA%\SondleAudioV2\diagnostics`.
+   **Automatic reports** toggles recording. **Clear diagnostic reports**
+   asks for confirmation and removes saved reports in the profile.
+
+The recorder retains up to 60 seconds or 1,536 events. A failure starts one
+background writer with a short post-event interval. Nearby failures can
+share a report. Reports are limited to 192 KiB each, 10 files and 2 MiB
+total. A crash, full disk or force-quit can prevent saving. Operation and
+recording numbers are process-local. Events contain numeric timing, playback,
+buffer, network and container fields. URLs, library identities, credentials,
+queries and audio are excluded.
+
 ## Comparison
 
 The stable reference is the 0.2.4 executable published as veloce.exe,
 SHA-256 `2ad2f0ac7d03e10333982ae352bb6637676120c7b7ebad88d8b8e37b090ab92b`.
 Its digest matches the locally archived candidate. The base main commit is
 `50aba5f5f751144caf7c8a246965febde3db5158ed2eab194f62e24172e2143c`.
-The release job attaches comparison.json with the two executable hashes,
+The release job attaches comparison.json with hashes in stable, candidate and Experimental 2 order,
 100 samples per layout and operation, p50/p95/p99 latency, range counts,
 verified payload bytes, cumulative phase timings, accelerated process CPU,
 and short active memory samples. The stable and V2 consumer paths differ.
 A missing metric is unknown. Software consumption excludes WASAPI and hardware.
 
-### Local development observations
+### Historical engine and decoder measurements
 
 Windows GNU release decoder microbenchmark, 1,500 identical in-memory
 stereo packets repeated six times, 48 kHz, 20 ms. CPU includes checking the
@@ -54,7 +103,7 @@ at p50/p95/p99. Relative difference measured 89.18 dB.
 
 - No live-provider latency, audible gapless transition, physical device
   timing or complete UI parity claim. Verification and rate limits still apply.
-- Nonstandard fragment offsets, missing indexes, edit lists, priming and
+- Hierarchical references, complex edits, nonzero composition offsets and
   unusual channel layouts need additional corpus testing. Unindexed remote
   jumps have a transfer ceiling. Unsupported seeks can roll back or stop
   with the item selected. The resampler uses linear interpolation.

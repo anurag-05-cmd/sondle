@@ -77,7 +77,11 @@ def compare(app, server, kind, data, seconds, count, candidate):
             epochs=[o["pcm_epoch"] for o in seeks]
             assert epochs[0]<epochs[1]<epochs[2] and seeks[-1]["ranges"]==0,seeks
         rows["startup"].append(start)
-        rows["cold"].append(seeks[0])
+        cold = seeks[0]
+        if cold["ranges"] == 1 and "range_ready" in cold and "seek_mixer_pull" in cold:
+            cold["transfer_ms"] = cold["range_ready"] - cold["range_start"]
+            cold["after_transfer_ms"] = cold["seek_mixer_pull"] - cold["range_ready"]
+        rows["cold"].append(cold)
         rows["repeat"].append(seeks[-1])
         r=run(app,["queue-probe","prepared",url],interval=.01)
         assert not r["code"] and not r["timeout"]
@@ -97,7 +101,7 @@ def compare(app, server, kind, data, seconds, count, candidate):
             assert all("sidx_jump" in o for o in rows["cold"])
     for label,group in rows.items():
         keys = ["ranges","verified_bytes","worker","decoder_start","decoder_ready","decoded","range_start",
-                "range_headers","range_ready","seek_start","sidx_jump","landed_ms","seek_decoded",
+                "range_headers","range_ready","transfer_ms","after_transfer_ms","seek_start","sidx_jump","landed_ms","seek_decoded",
                 "seek_submitted","submitted","first_mixer_pull","seek_mixer_pull"]
         result[label]={k:stats([o[k] for o in group if k in o]) for k in keys if any(k in o for o in group)}
     return result
@@ -107,14 +111,19 @@ def main():
     p=argparse.ArgumentParser()
     p.add_argument("baseline",type=Path)
     p.add_argument("candidate",type=Path)
+    p.add_argument("--experimental2", type=Path)
     p.add_argument("--layout", choices=["aac", "opus", "opus-tail"])
     p.add_argument("--count",type=int,default=100)
     p.add_argument("--packets",default="packets.bin")
     p.add_argument("--report",default="comparison.json")
     args=p.parse_args()
     apps=[args.baseline.resolve(),args.candidate.resolve()]
+    if args.experimental2:
+        apps.append(args.experimental2.resolve())
     digests=[hashlib.sha256(a.read_bytes()).hexdigest() for a in apps]
     assert digests[0]==BASE
+    if args.experimental2:
+        assert digests[2]=="4098beaf6f0f04d4451cfb93643bb4f98bfc5e065e88428664323b7a17853452"
     report={"sha256":digests,"method":"Synthetic loopback. Times are cumulative milliseconds from dispatch. "
             "Cold seeks use 22–38 ms jitter and 1 MiB/s. Memory peaks cover 5 s paced playback. "
             "CPU is sampled process time over accelerated audio including HTTP. No physical or live claim."}
@@ -126,9 +135,9 @@ def main():
                 if args.layout and args.layout != kind:
                     continue
                 report[kind]={}
-                for i,name in enumerate(["baseline","v2"]):
+                for i,name in enumerate(["baseline","v2","experimental2"][:len(apps)]):
                     print(kind,name,flush=True)
-                    report[kind][name]=compare(apps[i],server,kind,*pair,args.count,bool(i))
+                    report[kind][name]=compare(apps[i],server,kind,*pair,args.count,i==1)
                     Path(args.report).write_text(json.dumps(report,indent=2),encoding="utf8")
         finally:
             server.shutdown()

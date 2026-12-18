@@ -30,6 +30,8 @@ def summarize(lines):
                 row["position"] = e["value"]
             if key == "range_headers" and e["value"] != 206:
                 row["http_failure"] = e["value"]
+            if key == "ahead_ready":
+                row["ahead_ready_count"] = row.get("ahead_ready_count", 0)+1
             if key == "sink_starved":
                 row["starvations"] = row.get("starvations", 0)+1
             if "submitted" not in row and "seek_submitted" not in row:

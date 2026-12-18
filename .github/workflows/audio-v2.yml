@@ -26,20 +26,26 @@ jobs:
         merge-multiple: true
     - uses: actions/download-artifact@v8.0.2
       with:
+        name: v2-reliability
+    - uses: actions/download-artifact@v8.0.2
+      with:
         name: memory-budget
     - uses: actions/download-artifact@v8.0.2
       with:
         name: v2-codecs
     - run: |-
+        $proof = Get-Content reliability.json -Raw | ConvertFrom-Json
+        if ($proof.sha256[2] -ne $env:EXPECTED -or !$proof.paced) { throw 'Missing playback proof' }
         $report = Get-Content aac.json -Raw | ConvertFrom-Json -AsHashtable
         foreach ($key in 'aac','opus','opus-tail') {
           $data = Get-Content "$key.json" -Raw | ConvertFrom-Json -AsHashtable
           if ($data.sha256[0] -ne '2ad2f0ac7d03e10333982ae352bb6637676120c7b7ebad88d8b8e37b090ab92b' -or $data.sha256[1] -ne $env:EXPECTED -or $data[$key].v2.repeat.seek_submitted.n -ne 100) { throw 'Incomplete or incorrect comparison' }
+          if ($data.sha256[2] -ne $proof.sha256[1] -or $data[$key].experimental2.cold.seek_mixer_pull.n -ne 100) { throw 'Missing previous release' }
           $report[$key] = $data[$key]
         }
         $report | ConvertTo-Json -Depth 24 | Set-Content comparison.json -Encoding utf8
         New-Item -ItemType Directory dist
-        Copy-Item Sondle-Audio-V2-Experimental.exe,Sondle-Audio-V2-Setup-x64.exe,Sondle-Audio-V2-Portable-x64.zip,comparison.json,budget.jsonl,codecs.txt,AUDIO-V2.md,AUDIO-V2-REPORT.md,OPUS-LICENSE.txt dist
+        Copy-Item Sondle-Audio-V2-Experimental.exe,Sondle-Audio-V2-Setup-x64.exe,Sondle-Audio-V2-Portable-x64.zip,comparison.json,reliability.json,budget.jsonl,codecs.txt,AUDIO-V2.md,AUDIO-V2-REPORT.md,OPUS-LICENSE.txt dist
         if ((Get-FileHash dist/Sondle-Audio-V2-Experimental.exe).Hash -ne $env:EXPECTED) { throw 'Candidate mismatch' }
         if ((Get-Content comparison.json -Raw | ConvertFrom-Json).sha256[1] -ne $env:EXPECTED) { throw 'Comparison mismatch' }
         "commit=$env:GITHUB_SHA`nrun=$env:GITHUB_RUN_ID`nsha256=$env:EXPECTED" | Set-Content dist/provenance.txt -Encoding ascii

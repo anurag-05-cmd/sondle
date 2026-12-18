@@ -25,7 +25,7 @@ The startup path races device creation with a bounded provider preparation.
 Resolver sessions and HTTP jobs use a shared Tokio runtime (two workers,
 four blocking threads). Three admitted transfers include at most two
 background transfers. A source has one pending verified range and one
-speculative job. An overlapping read joins that job. A distant seek can
+forward job. An overlapping read joins that job. A distant seek can
 take a foreground slot. TCP connect, stalled read and whole-request deadlines
 are 3, 4 and 12 seconds. Retries are limited to transient errors. HTTP
 status, full range length and a strong validator or provider-pinned revision
@@ -39,11 +39,22 @@ speculative recording keeps only a prefix. Staging is separate (normally
 16–64 KiB startup, 64 KiB seek and up to 256 KiB sequential, Commons up to
 512 KiB). Download history is disabled. Index metadata and parser allocation,
 allocator slack, TLS, stacks and the UI are additional process costs.
-Conservative cache-control handling can disable replay. No new disk cache.
+Cache restrictions disable replay. The active consumer can still request
+one forward range for immediate playback. Watermarks account for bitrate,
+recent elapsed transfer time and throughput, clamped to 64–256 KiB.
+There is no new disk cache. An explicit refusal prevents new requests.
+Playback can drain already verified active bytes without retrying a denial.
 
 For fragmented AAC, validated sidx references permit binary search. Track,
-timescale, bounds, tfdt and relative addressing are checked before a stitched
-init-plus-suffix view replaces the old demuxer. Provider ranges can extend
+timescale, bounds, tfdt, signed trun deltas and explicit or implicit tfhd
+bases are checked. A sparse free box fills the skipped interval so absolute
+sample coordinates remain valid. Within an anchor the demuxer is reused.
+The validation scan is limited to 32 boxes and 64 KiB. A single unit-rate
+edit can trim priming. Missing tfdt uses the indexed timeline. The reference
+model follows [ISO/IEC 14496-12](https://www.iso.org/obp/ui/#iso:std:iso-iec:14496:-12:ed-8:v1:en)
+and [MOV demuxer handling of tfhd](https://ffmpeg.org/doxygen/trunk/mov_8c_source.html).
+[Media Source Extensions](https://www.w3.org/TR/mse-byte-stream-format-isobmff/)
+uses a narrower relative-addressing profile. Provider ranges can extend
 the index probe on demand. Symphonia handles conventional sample tables,
 WebM Cues and progressive discovery. Its internal lookup complexity can
 vary. When a full index is absent, new network reads stop after 32 urgent
