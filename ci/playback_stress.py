@@ -76,8 +76,9 @@ def stress(binary, server):
         r = run(binary, [mode, *args], timeout=110)
         assert not r["timeout"] and r["code"] == 0, (mode, str(args[0])[:100], r["error"], r["operations"][-2:])
         if r["samples"]:
-            peaks.append(max(s[4] for s in r["samples"]))
-            assert peaks[-1] < 150 * 1024**2
+            peak=max(r["samples"],key=lambda s:s[4])
+            peaks.append(peak[4])
+            assert peak[4] < 150 * 1024**2, (mode, "tree WS peak", peak, "first", r["samples"][0],"last",r["samples"][-1])
         return r
 
     def queue(script, *paths):
