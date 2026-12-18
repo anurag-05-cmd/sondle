@@ -540,6 +540,11 @@ impl ResumableReader {
         self.block_start = old;
         result
     }
+    pub fn resume_after_seek(&mut self) {
+        if self.seek_started.take().is_some() {
+            self.replenish();
+        }
+    }
     pub fn prepare_bytes(&mut self, intent: Option<(u64, Option<u64>)>, stable: bool) {
         self.expire_history();
         if !self.streaming
@@ -631,7 +636,7 @@ impl ResumableReader {
         }
     }
     fn replenish(&mut self) {
-        if self.ahead.is_some() {
+        if self.seek_started.is_some() || self.ahead.is_some() {
             return;
         }
         let end = if self.pending.get_ref().is_empty() {

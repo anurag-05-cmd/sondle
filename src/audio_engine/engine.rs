@@ -152,6 +152,8 @@ pub(super) fn play_track(
         if !first
             && !control.accelerated
             && Instant::now() >= warm_at
+            && clock.position(epoch).is_some()
+            && !clock.paused.load(Acquire)
             && let media::Completion::Http(reader, _) = completion
         {
             warm_at = Instant::now() + Duration::from_millis(60);
@@ -170,10 +172,9 @@ pub(super) fn play_track(
                     };
                     (ms, at)
                 });
-            reader
-                .lock()
-                .unwrap()
-                .prepare_bytes(intent, started.elapsed() > Duration::from_secs(2));
+            let mut reader = reader.lock().unwrap();
+            reader.resume_after_seek();
+            reader.prepare_bytes(intent, started.elapsed() > Duration::from_secs(2));
         }
         let request = {
             let mut s = control.state.lock().unwrap();
@@ -242,6 +243,10 @@ pub(super) fn play_track(
             s.epoch = epoch;
             s.awaiting_pull = true;
             last_prediction = None;
+            // Let the consumer confirm this epoch before requesting more
+            // forward data. A short dwell avoids waste on repeated jumps.
+            // Demand reads remain available throughout.
+            warm_at = Instant::now() + Duration::from_millis(180);
             s.anchor_ms = landed;
             s.decoded_ms = landed;
             count = landed * u64::from(rate) / 1000 * u64::from(channels);
