@@ -144,6 +144,9 @@ pub(super) fn play_track(
     let mut pull = None;
     let mut deadline = None;
     let mut rollback = false;
+    // A superseded seek may already have mutated the decoder. In that
+    // case only a full seek/rollback can synchronize it with audible PCM.
+    let mut decoder_aligned = true;
     let mut starves = std::collections::VecDeque::with_capacity(3);
     let mut next_sample = 0;
     let mut next_context = 0;
@@ -216,11 +219,52 @@ pub(super) fn play_track(
             startup::measure("target_ms", target);
             startup::measure("previous_ms", prior);
             last_request = op.id();
-            rollback = false;
-            if let media::Completion::Http(source, _) = completion {
-                source.lock().unwrap().start_seek();
-            }
             let target = duration.map_or(target, |d| target.min(d.saturating_sub(50)));
+            if let media::Completion::Http(reader, _) = completion {
+                let mut r = reader.lock().unwrap();
+                let at = match &source {
+                    PlaybackDecoder::Indexed(decoder) => decoder.new_fragment(target),
+                    _ => None,
+                };
+                if decoder_aligned && (r.denial().is_some() || at.is_some()) {
+                    if r.denial().is_some() || at.is_some_and(|at| r.stage_fragment(at).is_err()) {
+                        let terminal = r.failure.get().is_some();
+                        drop(r);
+                        let mut s = control.state.lock().unwrap();
+                        if s.action != Action::Run {
+                            return Ok(None);
+                        }
+                        if terminal {
+                            return Err(PlaybackFault::Seek.into());
+                        }
+                        if s.pending_seek.is_some() {
+                            startup::mark("seek_superseded");
+                            continue;
+                        }
+                        s.seek_failed = true;
+                        if let Some(token) = &s.cancel {
+                            token.end_seek();
+                        }
+                        s.phase = if s.paused {
+                            Phase::Paused
+                        } else {
+                            Phase::Playing
+                        };
+                        clock.paused.store(s.paused, Release);
+                        drop(s);
+                        startup::mark("seek_failed");
+                        startup::measure("seek_preserved_ms", prior);
+                        startup::measure("preserved_epoch", epoch);
+                        diagnostics::trigger(Fault::Seek);
+                        deadline = None;
+                        continue;
+                    }
+                } else {
+                    r.start_seek();
+                }
+            }
+            rollback = false;
+            decoder_aligned = false;
             let landed = match source.seek(target) {
                 Ok(at) => at,
                 Err(_) => {
@@ -257,6 +301,7 @@ pub(super) fn play_track(
                 continue;
             }
             // seek() has already decoded the target packet and discarded preroll.
+            decoder_aligned = true;
             epoch = clock.invalidate();
             clock.paused.store(s.paused, Release);
             s.epoch = epoch;

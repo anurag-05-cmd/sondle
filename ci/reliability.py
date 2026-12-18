@@ -143,10 +143,16 @@ def proof(app, server, addr):
         env.pop("SONDLE_PLAYBACK_TRACE",None)
         if flag:
             env["SONDLE_PLAYBACK_TRACE"]="1"
-        r=subprocess.run([app,"queue-probe","ready,seek=209000,failed",addr+"?token=private-canary",addr+"/never"],
+        r=subprocess.run([app,"queue-probe","ready,seek=209000,ready,1600,past=1100",addr+"?token=private-canary",addr+"/never"],
                          stdout=subprocess.PIPE,stderr=subprocess.PIPE if redirect else subprocess.DEVNULL,
                          env=env,timeout=20)
-        assert r.returncode==0 and b"failure_preserved" in r.stdout,(r.returncode,r.stdout[-200:])
+        assert r.returncode==0 and b"queue_probe=complete" in r.stdout,(r.returncode,r.stdout[-200:])
+        if flag:
+            events=[json.loads(line.split(b"=",1)[1]) for line in r.stderr.splitlines()
+                    if line.startswith(b"playback_trace=")]
+            kept=next(e for e in events if e["stage"]=="preserved_epoch")
+            assert any(e["stage"]=="epoch" and e["value"]==kept["value"] and e["us"]>kept["us"] for e in events)
+            assert not any(e["stage"] in ("landed_ms","rollback_ms","prepared_epoch","queue_failure_skip") for e in events)
         assert sum(int(span[6:].split("-")[0])>=1048576 for span in server.ranges)==1,server.ranges
     server.refuse=False
     # Close the pipe before launch, independent of which thread runs first.
@@ -174,7 +180,7 @@ def proof(app, server, addr):
         assert any(e[2] in ("sidx_timeline_mismatch","transfer_denied","range_headers") for e in record["events"])
     (reports/"disabled").touch()
     server.refuse=True
-    r=run(app,["queue-probe","ready,seek=209000,failed",addr],timeout=20)
+    r=run(app,["queue-probe","ready,seek=209000,ready,800,past=500,failed",addr,addr+"/never"],timeout=65)
     assert r["code"]==0 and len(list(reports.glob("audio-*.json")))==4
     server.refuse=False
     (reports/"disabled").unlink()

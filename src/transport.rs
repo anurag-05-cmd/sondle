@@ -489,6 +489,63 @@ impl ResumableReader {
             self.drop_history();
         }
     }
+    /// Stage the first indexed fragment before touching the active demuxer.
+    /// On failure the original cursor, PCM and in-flight sequential work stay
+    /// live. A ticket refusal still forbids all further network transfers.
+    pub fn stage_fragment(&mut self, at: u64) -> io::Result<()> {
+        self.expire_history();
+        self.cancel.check()?;
+        if let Some(reason) = self.denial() {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, reason));
+        }
+        if self.failure.get().is_some() || at >= self.byte_len() {
+            return Err(protocol("cannot stage fragment"));
+        }
+        if self.retain
+            && (self.cache.next(at) == Some(at)
+                || (self.block_start..self.block_start + self.pending.get_ref().len() as u64)
+                    .contains(&at)
+                || [&self.ahead, &self.warm]
+                    .into_iter()
+                    .flatten()
+                    .any(|job| (job.start..job.end).contains(&at)))
+        {
+            self.start_seek();
+            return Ok(());
+        }
+        let started = std::time::Instant::now();
+        let previous = std::mem::replace(&mut self.offset, at);
+        let block = self.block_start;
+        let old = std::mem::take(&mut self.pending);
+        let reusable = self.retain;
+        crate::startup::measure("stage_fragment", at);
+        // fetch validates the complete range before changing identity or
+        // pending. Unlike Read, a failed probe is not a decoder failure.
+        let result = self.fetch();
+        self.offset = previous;
+        if let Err(error) = result {
+            self.pending = old;
+            self.block_start = block;
+            if error.get_ref().is_some_and(|e| e.is::<RevisionChanged>()) {
+                let _ = self.failure.set(error.kind());
+            }
+            self.cancel.0.recovering.store(false, Ordering::Release);
+            return Err(error);
+        }
+        if reusable && self.retain {
+            self.cache.put(block, old.get_ref(), previous);
+        } else {
+            self.ahead = None;
+        }
+        // Index::window explicitly seeks to 'at'. Park the validated block
+        // without replaying or caching a no-store response.
+        self.pending
+            .set_position(self.pending.get_ref().len() as u64);
+        self.latest_preview = None;
+        self.seek_requests = 1;
+        self.seek_started = Some(started);
+        Ok(())
+    }
     pub fn start_seek(&mut self) {
         self.latest_preview = None;
         self.expire_history();
@@ -785,6 +842,22 @@ impl ResumableReader {
             self.expire_history();
             self.archive();
             if let Some(reason) = self.denial() {
+                // A failed jump can leave one already completed sequential
+                // response. Drain only that contiguous playback buffer. Never
+                // wait for a new transfer, replay history or renew the ticket.
+                if !self.cancel.0.seeking.load(Ordering::Acquire)
+                    && self
+                        .ahead
+                        .as_ref()
+                        .is_some_and(|j| j.start == self.offset && j.ready())
+                {
+                    let mut job = self.ahead.take().unwrap();
+                    let reply = job.wait(&self.cancel)?;
+                    if reply.result.is_ok() {
+                        self.accept(reply, job.start)?;
+                        return self.pending.read(out);
+                    }
+                }
                 return Err(io::Error::new(io::ErrorKind::PermissionDenied, reason));
             }
             if self

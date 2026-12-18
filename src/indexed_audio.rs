@@ -404,6 +404,14 @@ impl IndexedAudio {
         }
     }
 
+    pub(super) fn new_fragment(&self, ms: u64) -> Option<u64> {
+        if let Access::Dash { index, base, .. } = &self.access {
+            let anchor = index.anchor(ms.saturating_sub(self.preroll()));
+            return (anchor != *base).then(|| index.offset(anchor));
+        }
+        None
+    }
+
     fn prepare_seek(&mut self, ms: u64) -> crate::Result<f64> {
         match &mut self.access {
             Access::Sequential => Ok(0.),
@@ -481,13 +489,16 @@ impl IndexedAudio {
         }
     }
 
-    pub(super) fn seek(&mut self, ms: u64) -> crate::Result<u64> {
-        let preroll = if matches!(self.decoder, AudioDecoder::Opus { .. }) {
+    fn preroll(&self) -> u64 {
+        if matches!(self.decoder, AudioDecoder::Opus { .. }) {
             80
         } else {
             25
-        };
-        let target = ms.saturating_sub(preroll);
+        }
+    }
+
+    pub(super) fn seek(&mut self, ms: u64) -> crate::Result<u64> {
+        let target = ms.saturating_sub(self.preroll());
         veloce::startup::measure("preroll_ms", ms - target);
         let base = self.prepare_seek(target)?;
         let relative = (target as f64 / 1000.0 - base).max(0.);

@@ -59,7 +59,10 @@ fn origin(
                 assert!(lines.contains(&format!("if-range: {STAMP}").to_lowercase()));
             }
             spans.push((a, b));
-            if spans.len() == 2 && matches!(fault, "403" | "429") {
+            if (spans.len() == 2 && matches!(fault, "403" | "429"))
+                || (a == 1_064_960 && fault == "deny-jump")
+            {
+                let fault = if fault == "deny-jump" { "403" } else { fault };
                 write!(
                     stream,
                     "HTTP/1.1 {fault} Refused\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -99,6 +102,70 @@ fn wait(job: &scheduler::Flight) {
     while !job.ready() {
         assert!(now.elapsed() < Duration::from_secs(5));
         thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn refused_fragment_preserves_sequential_pcm_input_without_retrying() {
+    for policy in [FRESH, "no-store"] {
+        let (mut r, server) = origin(policy, "deny-jump", 3);
+        r.read_exact(&mut [0; 67]).unwrap();
+        r.stream();
+        wait(r.ahead.as_ref().unwrap());
+        r.cancel.begin_seek();
+        assert_eq!(
+            r.stage_fragment(1_064_960).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(r.stream_position().unwrap(), 67);
+        assert_eq!(r.denial(), Some(ProviderError::MediaForbidden));
+        assert!(r.failure.get().is_none());
+        r.cancel.end_seek();
+        let mut data = vec![0xff; 278528 - 67];
+        r.read_exact(&mut data).unwrap();
+        assert!(data[..16384 - 67].iter().all(|&b| b == 0));
+        assert!(data[16384 - 67..].iter().all(|&b| b == (16384 % 251) as u8));
+        assert_eq!(
+            r.read(&mut [0]).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(r.metrics().requests, 3);
+        assert_eq!(
+            server.join().unwrap(),
+            [(0, 16383), (16384, 278527), (1064960, 1130495)]
+        );
+    }
+}
+
+#[test]
+fn rejected_probe_is_transactional_but_revision_change_is_terminal() {
+    for fault in ["malformed", "revision", "429"] {
+        let (mut r, server) = origin(FRESH, fault, 2);
+        r.read_exact(&mut [0; 91]).unwrap();
+        r.cancel.begin_seek();
+        assert!(r.stage_fragment(1_064_960).is_err());
+        r.cancel.end_seek();
+        assert_eq!(r.stream_position().unwrap(), 91);
+        assert_eq!(r.read_exact(&mut [0; 512]).is_err(), fault == "revision");
+        assert_eq!(r.denial().is_some(), fault == "429");
+        assert_eq!(server.join().unwrap().len(), 2);
+    }
+}
+
+#[test]
+fn staged_seek_reads_the_verified_reply_once_even_for_no_store() {
+    for policy in [FRESH, "no-store"] {
+        let (mut r, server) = origin(policy, "", 2);
+        r.read_exact(&mut [0; 83]).unwrap();
+        r.cancel.begin_seek();
+        r.stage_fragment(1_064_960).unwrap();
+        assert_eq!(r.stream_position().unwrap(), 83);
+        r.seek(SeekFrom::Start(1_064_960)).unwrap();
+        let mut data = [0; 64];
+        r.read_exact(&mut data).unwrap();
+        assert_eq!(data, [(1_064_960 % 251) as u8; 64]);
+        assert_eq!(r.metrics().requests, 2);
+        assert_eq!(server.join().unwrap().len(), 2);
     }
 }
 
