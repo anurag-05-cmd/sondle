@@ -241,16 +241,7 @@ pub(super) fn play_track(
                             startup::mark("seek_superseded");
                             continue;
                         }
-                        s.seek_failed = true;
-                        if let Some(token) = &s.cancel {
-                            token.end_seek();
-                        }
-                        s.phase = if s.paused {
-                            Phase::Paused
-                        } else {
-                            Phase::Playing
-                        };
-                        clock.paused.store(s.paused, Release);
+                        control.preserve_seek_epoch(&mut s);
                         drop(s);
                         startup::mark("seek_failed");
                         startup::measure("seek_preserved_ms", prior);

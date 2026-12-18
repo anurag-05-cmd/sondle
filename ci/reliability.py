@@ -143,7 +143,9 @@ def proof(app, server, addr):
         env.pop("SONDLE_PLAYBACK_TRACE",None)
         if flag:
             env["SONDLE_PLAYBACK_TRACE"]="1"
-        r=subprocess.run([app,"queue-probe","ready,seek=209000,ready,1600,past=1100",addr+"?token=private-canary",addr+"/never"],
+        script = ("ready,300,pause,paused,seek=209000,paused,200,resume,ready,1600,past=1400"
+                  if flag else "ready,seek=209000,ready,1600,past=1100")
+        r=subprocess.run([app,"queue-probe",script,addr+"?token=private-canary",addr+"/never"],
                          stdout=subprocess.PIPE,stderr=subprocess.PIPE if redirect else subprocess.DEVNULL,
                          env=env,timeout=20)
         assert r.returncode==0 and b"queue_probe=complete" in r.stdout,(r.returncode,r.stdout[-200:])
@@ -151,7 +153,9 @@ def proof(app, server, addr):
             events=[json.loads(line.split(b"=",1)[1]) for line in r.stderr.splitlines()
                     if line.startswith(b"playback_trace=")]
             kept=next(e for e in events if e["stage"]=="preserved_epoch")
-            assert any(e["stage"]=="epoch" and e["value"]==kept["value"] and e["us"]>kept["us"] for e in events)
+            resumed=next(e for e in events if e["stage"]=="resume")
+            assert resumed["us"]>kept["us"]
+            assert any(e["stage"]=="epoch" and e["value"]==kept["value"] and e["us"]>resumed["us"] for e in events)
             assert not any(e["stage"] in ("landed_ms","rollback_ms","prepared_epoch","queue_failure_skip") for e in events)
         assert sum(int(span[6:].split("-")[0])>=1048576 for span in server.ranges)==1,server.ranges
     server.refuse=False

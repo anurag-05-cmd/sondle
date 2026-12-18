@@ -210,6 +210,19 @@ impl Control {
         self.changed.notify_all();
     }
 
+    // No epoch was committed. Leave pause to the user's pause latch.
+    // Phase::Paused means a *new* seek awaits its first submission. Using
+    // it here would keep the consumer stopped on Resume, even with a full
+    // ring that the producer cannot write to until the consumer advances.
+    fn preserve_seek_epoch(&self, state: &mut State) {
+        state.seek_failed = true;
+        if let Some(token) = &state.cancel {
+            token.end_seek();
+        }
+        state.phase = Phase::Playing;
+        self.clock.paused.store(state.paused, Ordering::Release);
+    }
+
     fn seek(&self, ms: u64) {
         let mut state = self.state.lock().unwrap();
         if self.gui && state.track != 0 && state.action == Action::Run {
@@ -1678,6 +1691,33 @@ pub fn indexed_seek_smoke(path: &std::ffi::OsStr) -> crate::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paused_refusal_resumes_existing_ring_without_a_producer_push() {
+        let control = Control {
+            gui: true,
+            ..Control::default()
+        };
+        control.begin(1);
+        let epoch = control.clock.epoch.load(Ordering::Acquire);
+        control.command("pause", None);
+        control.seek(111000);
+        {
+            let mut state = control.state.lock().unwrap();
+            assert_eq!(state.pending_seek.take(), Some(111000));
+            control.preserve_seek_epoch(&mut state);
+            assert!(state.paused && state.seek_failed);
+            assert!(control.clock.paused.load(Ordering::Acquire));
+        }
+        control.command("resume", None);
+        assert!(!control.clock.paused.load(Ordering::Acquire));
+        assert_eq!(control.clock.epoch.load(Ordering::Acquire), epoch);
+        // A committed paused seek still waits for the first new PCM.
+        control.command("pause", None);
+        control.state.lock().unwrap().phase = Phase::Paused;
+        control.command("resume", None);
+        assert!(control.clock.paused.load(Ordering::Acquire));
+    }
 
     #[test]
     fn queue_edits_on_either_side_of_consumer_boundary() {
