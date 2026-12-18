@@ -186,6 +186,12 @@ pub(crate) fn available_offline(entry: &Entry) -> bool {
 }
 
 pub fn open(entry: &Entry, attach: impl Fn(Cancel)) -> crate::Result<Prepared> {
+    let token = Cancel::default();
+    attach(token.clone());
+    open_with(entry, token)
+}
+
+pub fn open_with(entry: &Entry, token: Cancel) -> crate::Result<Prepared> {
     #[cfg(studio_frontend)]
     if let Entry::External(id) = entry {
         let saved = SAVED.read().ok().and_then(|index| index.get(id).cloned());
@@ -193,7 +199,7 @@ pub fn open(entry: &Entry, attach: impl Fn(Cancel)) -> crate::Result<Prepared> {
             && std::fs::symlink_metadata(&copy.path)
                 .is_ok_and(|m| m.is_file() && m.len() == copy.bytes)
         {
-            let mut local = open(&Entry::File(copy.path.into_os_string()), attach)?;
+            let mut local = open_with(&Entry::File(copy.path.into_os_string()), token)?;
             local.hint = Some(if copy.webm { "webm" } else { "m4a" });
             if let Completion::File(_, duration) = &mut local.completion {
                 *duration = Some(copy.seconds);
@@ -205,8 +211,6 @@ pub fn open(entry: &Entry, attach: impl Fn(Cancel)) -> crate::Result<Prepared> {
     if !matches!(entry, Entry::File(_)) && local_only() {
         return Err("Play a download or local file in this mode".into());
     }
-    let token = Cancellation::default();
-    attach(token.clone());
     token.check()?;
     match entry {
         Entry::File(path) => {
@@ -331,6 +335,45 @@ fn coalesce(
     }
 }
 
+#[cfg(studio_frontend)]
+static WARMING: Mutex<Option<Cancellation>> = Mutex::new(None);
+
+#[cfg(studio_frontend)]
+pub(crate) fn warm_visitor() {
+    if local_only() {
+        return;
+    }
+    let Ok(mut slot) = WARMING.try_lock() else {
+        return;
+    };
+    if slot.is_some() {
+        return;
+    }
+    let Ok(runtime) = veloce::transport::runtime() else {
+        return;
+    };
+    let stop = Cancellation::default();
+    stop.set_background(true);
+    *slot = Some(stop.clone());
+    runtime.spawn_blocking(move || {
+        let _scope = veloce::startup::Trace::start("search_warm").enter();
+        if !local_only() {
+            let _ = LeanProvider::prime_visitor(stop);
+        }
+        if let Ok(mut slot) = WARMING.lock() {
+            *slot = None;
+        }
+    });
+}
+#[cfg(studio_frontend)]
+pub(crate) fn cancel_warmup() {
+    if let Ok(slot) = WARMING.lock()
+        && let Some(stop) = slot.as_ref()
+    {
+        stop.cancel();
+    }
+}
+
 pub(crate) fn recording(id: &str, stop: Cancellation) -> crate::Result<Recording> {
     if OFFLINE.load(Ordering::Acquire) {
         return Err("Offline Mode".into());
@@ -372,6 +415,7 @@ fn resolve(id: &str, stop: Cancellation) -> Answer {
     if guard.is_none() {
         *guard = Some(LeanProvider::new()?);
     }
+    veloce::startup::measure("resolver_wait_us", start.elapsed().as_micros() as u64);
     let provider = guard.as_mut().ok_or(ProviderError::ResolverFailed)?;
     let (requests, bytes) = provider.metrics();
     let answer = provider.recording(id, stop);
@@ -384,15 +428,10 @@ fn resolve(id: &str, stop: Cancellation) -> Answer {
     answer
 }
 
-impl Prepared {
-    pub fn reusable(&self) -> bool {
-        matches!(&self.completion,Completion::Http(reader,_) if reader.lock().unwrap().signed_range_fresh())
-    }
-}
-
 pub(crate) fn native_open(id: &str, stop: Cancellation) -> crate::Result<Prepared> {
     veloce::startup::stderr_line(format_args!("playback_provider=innertube"));
     let record = recording(id, stop.clone())?;
+    veloce::startup::mark("l1_resolved");
     let backup = record.alternative();
     let first = open_recording(record, stop.clone());
     if let Ok(mut prepared) = first {

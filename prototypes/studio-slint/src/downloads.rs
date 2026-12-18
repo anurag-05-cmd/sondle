@@ -634,6 +634,7 @@ impl State {
             12 => {
                 d.downloaded_only = !d.downloaded_only;
                 crate::media::DOWNLOADED_ONLY.store(d.downloaded_only, Ordering::Release);
+                if d.downloaded_only { crate::media::cancel_warmup(); }
                 d.status = if d.offline {
                     "Offline Mode is on."
                 } else if d.downloaded_only {
@@ -646,6 +647,7 @@ impl State {
             0 => {
                 d.offline = !d.offline;
                 crate::media::OFFLINE.store(d.offline, Ordering::Release);
+                if d.offline { crate::media::cancel_warmup(); }
                 if d.offline {
                     d.queue.clear();
                     d.paused = false;

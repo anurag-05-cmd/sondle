@@ -453,26 +453,32 @@ fn run_track_with(
         .as_mut()
         .and_then(|(_, next)| std::mem::take(*next).native);
     #[cfg(studio_frontend)]
-    let job = job.filter(|_| !media::available_offline(entry));
+    let job =
+        job.filter(|_| !matches!(entry, Entry::External(_)) || !media::available_offline(entry));
     let mut prepared = match job
         .map(|job| job.take(entry, control))
         .transpose()?
         .flatten()
     {
         Some(prepared) => prepared,
-        None => media::open(entry, |cancel| control.attach_cancel(cancel))?,
+        None => media::open(entry, |cancel| control.attach_cancel(cancel))?.into(),
     };
     loop {
         startup::mark("source_ready");
-        let media::Prepared {
+        let Seed {
             alternative,
-            reader,
+            input,
             byte_len,
             hint,
             mut completion,
         } = prepared;
         let foreground = control.state.lock().unwrap().cancel.clone();
-        let may_prefetch = matches!(entry, Entry::External(_) | Entry::File(_));
+        let may_prefetch = predictable(entry)
+            && (!matches!(entry, Entry::Http(_)) || hint.is_some())
+            && match &completion {
+                media::Completion::File(..) => true,
+                media::Completion::Http(reader, _) => reader.lock().unwrap().promotable(),
+            };
         if control.gui {
             veloce::startup::stderr_line(format_args!(
                 "audio_source_open_ms={}",
@@ -482,7 +488,7 @@ fn run_track_with(
         let mut first_submission = None;
         let decoded = play_track(
             control,
-            reader,
+            input,
             byte_len,
             hint,
             &completion,
@@ -532,7 +538,7 @@ fn run_track_with(
         {
             cancel.check()?;
             startup::mark("decoder_fallback");
-            prepared = media::open_recording(*other, cancel)?;
+            prepared = media::open_recording(*other, cancel)?.into();
             continue;
         }
         let finished = finished?;
@@ -979,6 +985,83 @@ struct Lookahead {
     checked: Option<Instant>,
 }
 
+enum Input {
+    Raw(Box<dyn MediaInput>),
+    Ready(PlaybackDecoder),
+}
+struct Seed {
+    input: Input,
+    byte_len: Option<u64>,
+    hint: Option<&'static str>,
+    completion: media::Completion,
+    alternative: Option<Box<veloce::providers::youtube::Recording>>,
+}
+impl From<media::Prepared> for Seed {
+    fn from(p: media::Prepared) -> Self {
+        Self {
+            input: Input::Raw(p.reader),
+            byte_len: p.byte_len,
+            hint: p.hint,
+            completion: p.completion,
+            alternative: p.alternative,
+        }
+    }
+}
+impl Seed {
+    fn fresh(&self, entry: &Entry) -> bool {
+        match &self.completion {
+            media::Completion::File(..) => matches!(entry, Entry::File(_)),
+            media::Completion::Http(r, _) => {
+                let r = r.lock().unwrap();
+                if matches!(entry, Entry::External(_)) {
+                    r.signed_range_fresh()
+                } else {
+                    r.promotable()
+                }
+            }
+        }
+    }
+    // The active engine alone opens the decoder. Probing a speculative
+    // prefix cannot wait for a second range or seize a foreground permit.
+    fn prime(mut self) -> Self {
+        use std::io::Seek;
+        if !matches!(self.input, Input::Raw(_)) {
+            return self;
+        }
+        if let media::Completion::Http(r, _) = &self.completion {
+            if self.hint.is_none() {
+                return self;
+            }
+            r.lock().unwrap().prefix_only(true);
+        }
+        let Input::Raw(reader) = self.input else {
+            unreachable!()
+        };
+        let mut shared = SharedInput::new(reader);
+        let result = PlaybackDecoder::open(
+            Box::new(shared.clone()),
+            self.byte_len,
+            self.hint,
+            &self.completion,
+        );
+        if let media::Completion::Http(r, _) = &self.completion {
+            r.lock().unwrap().prefix_only(false);
+        }
+        self.input = match result {
+            Ok(decoder) => {
+                startup::mark("l3_ready");
+                Input::Ready(decoder)
+            }
+            Err(_) => {
+                startup::mark("l3_deferred");
+                let _ = shared.rewind();
+                Input::Raw(Box::new(shared))
+            }
+        };
+        self
+    }
+}
+
 type OpenResult = Result<media::Prepared, ProviderError>;
 struct Preparation {
     entry: Entry,
@@ -986,9 +1069,14 @@ struct Preparation {
     started: Instant,
     speculative: bool,
     handle: Option<tokio::task::JoinHandle<OpenResult>>,
+    seed: Option<Result<Seed, ProviderError>>,
 }
 impl Drop for Preparation {
     fn drop(&mut self) {
+        if self.seed.is_some() {
+            self.stop.cancel();
+            startup::mark("seed_discarded");
+        }
         if let Some(handle) = self.handle.take() {
             self.stop.cancel();
             // Abort queued work. A running blocking closure holds its own
@@ -1000,14 +1088,14 @@ impl Drop for Preparation {
 }
 impl Preparation {
     fn launch(entry: &Entry, foreground: Option<Trace>) -> Option<Self> {
-        let Entry::External(id) = entry else {
-            return None;
-        };
-        #[cfg(studio_frontend)]
-        if media::available_offline(entry) {
+        if foreground.is_some() && !matches!(entry, Entry::External(_)) {
             return None;
         }
-        if media::local_only() {
+        #[cfg(studio_frontend)]
+        if matches!(entry, Entry::External(_)) && media::available_offline(entry) {
+            return None;
+        }
+        if media::local_only() && !matches!(entry, Entry::File(_)) {
             return None;
         }
         static SPEC: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
@@ -1018,7 +1106,7 @@ impl Preparation {
         let stop = Cancel::default();
         stop.set_background(foreground.is_none());
         let worker = stop.clone();
-        let id = id.clone();
+        let pending = entry.clone();
         let started = Instant::now();
         let handle = veloce::transport::runtime().ok()?.spawn_blocking(move || {
             let _permit = permit;
@@ -1026,11 +1114,16 @@ impl Preparation {
                 .unwrap_or_else(|| Trace::start("prefetch"))
                 .enter();
             startup::mark("prepare_start");
-            let result = media::native_open(&id, worker).map_err(|e| {
+            let result = media::open_with(&pending, worker).map_err(|e| {
                 e.downcast_ref::<ProviderError>()
                     .copied()
                     .unwrap_or(ProviderError::ResolverFailed)
             });
+            if let Ok(prepared) = &result
+                && let media::Completion::Http(r, _) = &prepared.completion
+            {
+                startup::measure("l2_prefix", r.lock().unwrap().metrics().received_bytes)
+            }
             startup::mark(if result.is_ok() {
                 "prepare_done"
             } else {
@@ -1043,12 +1136,36 @@ impl Preparation {
             stop,
             started,
             speculative: foreground.is_none(),
+            seed: None,
             handle: Some(handle),
         })
     }
 
-    fn take(mut self, entry: &Entry, control: &Control) -> crate::Result<Option<media::Prepared>> {
-        if &self.entry != entry || media::local_only() {
+    fn collect(&mut self) -> crate::Result<()> {
+        if let Some(handle) = self.handle.take() {
+            let result = veloce::transport::runtime()?
+                .block_on(handle)
+                .map_err(|_| ProviderError::ResolverFailed)?;
+            self.seed = Some(result.map(Seed::from));
+        }
+        Ok(())
+    }
+    fn preheat(&mut self) {
+        if self.handle.as_ref().is_some_and(|h| h.is_finished()) && self.collect().is_ok() {
+            self.seed = self.seed.take().map(|s| {
+                s.map(|seed| {
+                    if seed.fresh(&self.entry) {
+                        seed.prime()
+                    } else {
+                        seed
+                    }
+                })
+            })
+        }
+    }
+    fn take(mut self, entry: &Entry, control: &Control) -> crate::Result<Option<Seed>> {
+        let offline = || media::local_only() && !matches!(entry, Entry::File(_));
+        if &self.entry != entry || offline() {
             startup::mark("discarded");
             return Ok(None);
         }
@@ -1056,17 +1173,15 @@ impl Preparation {
         // original network call, and dropping this wrapper leaves its reader live.
         self.stop.set_background(false);
         control.attach_cancel(self.stop.clone());
-        let ready = self.handle.as_ref().unwrap().is_finished();
-        while !self.handle.as_ref().unwrap().is_finished() {
+        let ready = self.handle.as_ref().is_none_or(|h| h.is_finished());
+        while self.handle.as_ref().is_some_and(|h| !h.is_finished()) {
             self.stop.check()?;
             std::thread::sleep(Duration::from_millis(2));
         }
-        let handle = self.handle.take().unwrap();
-        let result = veloce::transport::runtime()?
-            .block_on(handle)
-            .map_err(|_| ProviderError::ResolverFailed)?;
+        self.collect()?;
+        let result = self.seed.take().ok_or(ProviderError::ResolverFailed)?;
         self.stop.check()?;
-        if media::local_only() {
+        if offline() {
             return Err("Offline Mode".into());
         }
         // A speculative fetch is not a playback attempt. Do one normal
@@ -1084,13 +1199,26 @@ impl Preparation {
             other => other?,
         };
         if self.speculative {
-            if self.started.elapsed() >= Duration::from_secs(900) || !prepared.reusable() {
+            if let media::Completion::Http(r, _) = &prepared.completion
+                && let Some(denial) = r.lock().unwrap().denial()
+            {
+                return Err(denial.into());
+            }
+            if self.started.elapsed() >= Duration::from_secs(900) || !prepared.fresh(entry) {
                 startup::mark("stale_prefix");
                 return Ok(None);
             }
             startup::mark(if ready { "prefix_hit" } else { "promoted" });
         }
         Ok(Some(prepared))
+    }
+}
+// Direct third-party media is user initiated. Only loopback fixtures,
+// explicit local files and native catalogue entries support prediction.
+fn predictable(entry: &Entry) -> bool {
+    match entry {
+        Entry::Http(url) => url.starts_with("http://127.0.0.1:"),
+        _ => true,
     }
 }
 impl Lookahead {
@@ -1110,7 +1238,7 @@ impl Lookahead {
             return;
         }
         self.checked = Some(Instant::now());
-        if !eligible || media::local_only() {
+        if !eligible || (media::local_only() && !matches!(current, Entry::File(_))) {
             self.native = None;
             return;
         }
@@ -1125,7 +1253,7 @@ impl Lookahead {
                         .upcoming
                         .front()
                         .map(|i| &i.entry)
-                        .filter(|e| matches!(e, Entry::External(_)) && *e != current)
+                        .filter(|e| predictable(e) && *e != current)
                         .cloned()
                 };
             (
@@ -1134,15 +1262,27 @@ impl Lookahead {
             )
         };
         if self.attempted != candidate {
+            if self.native.is_some() {
+                startup::mark("speculation_discarded");
+            }
             self.native = None;
             self.attempted = None;
         }
-        // Resolve close to the transition. Preparing at the beginning of a
-        // long track ages tickets and lets unrelated network outages persist.
-        let Some(remaining) = duration.map(|ms| ms.saturating_sub(position)) else {
+        let remaining = duration
+            .map(|ms| ms.saturating_sub(position))
+            .unwrap_or(u64::MAX);
+        if let Some(job) = &mut self.native {
+            if remaining <= 2500 {
+                job.preheat()
+            }
             return;
-        };
-        if remaining > 15_000 || (remaining > 3000 && elapsed < Duration::from_millis(750)) {
+        }
+        // An early manual skip is more likely than a full podcast play.
+        // Keep a single verified prefix, never a page of search results.
+        if elapsed < Duration::from_millis(850) && remaining > 3000 {
+            return;
+        }
+        if elapsed < Duration::from_millis(100) && remaining > 500 {
             return;
         }
         if let Some(entry) = candidate
@@ -1349,7 +1489,7 @@ pub fn queue_probe(entries: Vec<Entry>, script: &str, headless: bool) -> crate::
         let _scope = Trace::start("prepared_dispatch").enter();
         play_track(
             &control,
-            ready.reader,
+            Input::Raw(ready.reader),
             ready.byte_len,
             ready.hint,
             &ready.completion,
@@ -1465,6 +1605,7 @@ mod tests {
             stop,
             speculative: true,
             started: Instant::now(),
+            seed: None,
             handle: Some(
                 veloce::transport::runtime()
                     .unwrap()
@@ -1595,14 +1736,18 @@ mod tests {
         });
         let token = job.stop.clone();
         let worker = control.clone();
-        let join = std::thread::spawn(move || job.take(&entry, &worker).is_err());
-        let start = Instant::now();
-        while control.state.lock().unwrap().cancel.is_none() {
-            assert!(start.elapsed() < Duration::from_secs(2));
-            std::thread::yield_now()
-        }
-        control.command("skip", None);
-        assert!(join.join().unwrap());
+        // Decoder state stays on the engine thread. The second thread
+        // represents the UI issuing a skip while promotion is in progress.
+        let join = std::thread::spawn(move || {
+            let start = Instant::now();
+            while worker.state.lock().unwrap().cancel.is_none() {
+                assert!(start.elapsed() < Duration::from_secs(2));
+                std::thread::yield_now()
+            }
+            worker.command("skip", None);
+        });
+        assert!(job.take(&entry, &control).is_err());
+        join.join().unwrap();
         assert!(token.check().is_err());
     }
 

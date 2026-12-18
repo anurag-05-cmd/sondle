@@ -183,6 +183,11 @@ impl LeanProvider {
         })
     }
 
+    pub fn prime_visitor(stop: Cancellation) -> Result<()> {
+        let mut session = Session::new()?;
+        session.stop = stop;
+        session.ensure_visitor()
+    }
     pub fn metrics(&self) -> (u64, u64) {
         (self.session.requests, self.session.bytes)
     }
@@ -202,8 +207,10 @@ impl LeanProvider {
     fn remember(&mut self, recording: &Recording) {
         if recording.ticket.expires_at.is_some() {
             if self.cache.len() >= 4 {
+                crate::startup::mark("ticket_eviction");
                 self.cache.pop_front();
             }
+            crate::startup::measure("ticket_count", self.cache.len() as u64 + 1);
             self.cache.push_back(Cached {
                 created: Instant::now(),
                 recording: recording.clone(),

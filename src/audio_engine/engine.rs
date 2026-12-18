@@ -53,7 +53,7 @@ fn wait_for_space(control: &Control, output: &Output, limit: usize) -> crate::Re
 
 pub(super) fn play_track(
     control: &Control,
-    reader: Box<dyn MediaInput>,
+    input: Input,
     byte_len: Option<u64>,
     hint: Option<&str>,
     completion: &media::Completion,
@@ -74,7 +74,13 @@ pub(super) fn play_track(
     startup::mark("bytes_available");
     startup::mark("decoder_start");
     control.state.lock().unwrap().phase = Phase::Preparing;
-    let mut source = PlaybackDecoder::open(reader, byte_len, hint, completion)?;
+    let mut source = match input {
+        Input::Raw(reader) => PlaybackDecoder::open(reader, byte_len, hint, completion)?,
+        Input::Ready(source) => {
+            startup::mark("decoder_hit");
+            source
+        }
+    };
     startup::mark("decoder_ready");
     let expected = match completion {
         media::Completion::Http(_, d) | media::Completion::File(_, d) => *d,

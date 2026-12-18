@@ -3,6 +3,7 @@ use super::{ProviderError, Result};
 use crate::transport::Cancellation;
 use reqwest::{Client, RequestBuilder};
 use serde_json::{Value, json};
+use std::sync::{Mutex, OnceLock, TryLockError};
 use std::time::{Duration, Instant};
 
 const MAX_RESPONSE: usize = 1024 * 1024;
@@ -57,17 +58,24 @@ pub(super) struct Session {
 impl Session {
     /// No network request or JS runtime until the first search/resolve.
     pub(super) fn new() -> Result<Self> {
-        let client = Client::builder()
-            .connect_timeout(Duration::from_secs(5))
-            .timeout(Duration::from_secs(15))
-            .pool_max_idle_per_host(1)
-            .redirect(reqwest::redirect::Policy::none())
-            .pool_idle_timeout(Duration::from_secs(45))
-            .retry(reqwest::retry::never())
-            .https_only(true)
-            .user_agent("Sondle (https://github.com/anurag-05-cmd/sondle)")
-            .build()
-            .map_err(|_| ProviderError::Network)?;
+        // Same anonymous profile, TLS and redirect restrictions in both
+        // resolver lanes. No cookie store, login state or catalogue identity.
+        static HTTP: OnceLock<Result<Client>> = OnceLock::new();
+        let client = HTTP
+            .get_or_init(|| {
+                Client::builder()
+                    .connect_timeout(Duration::from_secs(5))
+                    .timeout(Duration::from_secs(15))
+                    .pool_max_idle_per_host(2)
+                    .redirect(reqwest::redirect::Policy::none())
+                    .pool_idle_timeout(Duration::from_secs(45))
+                    .retry(reqwest::retry::never())
+                    .https_only(true)
+                    .user_agent("Sondle (https://github.com/anurag-05-cmd/sondle)")
+                    .build()
+                    .map_err(|_| ProviderError::Network)
+            })
+            .clone()?;
         Ok(Self {
             runtime: crate::transport::runtime().map_err(|_| ProviderError::Network)?,
             requests: 0,
@@ -97,6 +105,7 @@ impl Session {
                             ProviderError::Network
                         }
                     })?;
+                    crate::startup::measure("resolver_headers", r.status().as_u16().into());
                     check_status(r.status().as_u16())?;
                     if r.content_length().is_some_and(|n| n > limit as u64) {
                         return Err(ProviderError::OversizedResponse);
@@ -112,6 +121,7 @@ impl Session {
                         *received += chunk.len() as u64;
                         append(&mut bytes, &chunk, limit)?;
                     }
+                    crate::startup::measure("resolver_body", bytes.len() as u64);
                     Ok(bytes)
                 };
                 self.runtime
@@ -161,16 +171,56 @@ impl Session {
             .and_then(|(_, at)| (at.elapsed() < Duration::from_secs(1800)).then_some(*at))
     }
 
+    pub(super) fn ensure_visitor(&mut self) -> Result<()> {
+        if self.visitor_start().is_some() {
+            crate::startup::mark("visitor_hit");
+            return Ok(());
+        }
+        // Only the anonymous playback identity participates. Concurrent
+        // clients wait cancellably and share both success and short backoff.
+        type Bootstrap = Option<(Result<String>, Instant)>;
+        static VISITOR_FLIGHT: Mutex<Bootstrap> = Mutex::new(None);
+        let mut slot = loop {
+            self.stop
+                .check()
+                .map_err(|_| ProviderError::ResolverFailed)?;
+            match VISITOR_FLIGHT.try_lock() {
+                Ok(guard) => break guard,
+                Err(TryLockError::Poisoned(_)) => return Err(ProviderError::ResolverFailed),
+                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(3)),
+            }
+        };
+        if let Some((result, at)) = slot.as_ref() {
+            let ttl = match result {
+                Ok(_) => 1800,
+                Err(ProviderError::TransientNetwork | ProviderError::Network) => 2,
+                Err(_) => 60,
+            };
+            if at.elapsed() < Duration::from_secs(ttl) {
+                crate::startup::mark("visitor_shared");
+                self.visitor = Some((result.clone()?, *at));
+                return Ok(());
+            }
+        }
+        crate::startup::mark("visitor_start");
+        let request = self.player_request(VISITOR, json!({"context":player_context()}));
+        let response = self.fetch(request, MAX_BOOTSTRAP).and_then(|bytes| {
+            let reply =
+                serde_json::from_slice(&bytes).map_err(|_| ProviderError::InvalidResponse)?;
+            visitor_data(&reply)
+        });
+        let now = Instant::now();
+        if self.stop.check().is_ok() {
+            *slot = Some((response.clone(), now));
+        }
+        self.visitor = Some((response?, now));
+        crate::startup::mark("visitor_ready");
+        Ok(())
+    }
+
     pub(super) fn player(&mut self, id: &str) -> Result<Value> {
         let mut context = player_context();
-        if self.visitor_start().is_none() {
-            let request = self.player_request(VISITOR, json!({"context":context}));
-            let data = self.fetch(request, MAX_BOOTSTRAP)?;
-            let reply =
-                serde_json::from_slice(&data).map_err(|_| ProviderError::InvalidResponse)?;
-            self.visitor = Some((visitor_data(&reply)?, Instant::now()));
-            crate::startup::mark("visitor_ready");
-        }
+        self.ensure_visitor()?;
         let (visitor, _) = self
             .visitor
             .as_ref()

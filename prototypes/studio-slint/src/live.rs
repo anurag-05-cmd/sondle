@@ -1207,6 +1207,9 @@ impl State {
         let (tx, rx) = mpsc::sync_channel(1);
         let fixture = self.fixture;
         let request = query.clone();
+        if !fixture && !self.downloads.local_only() {
+            crate::media::warm_visitor();
+        }
         let expand = self.search_expand;
         self.search = Some((query, expand, rx));
         let weak = ui.as_weak();

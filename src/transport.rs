@@ -194,6 +194,7 @@ pub struct ResumableReader {
     cache: cache::Cache,
     ahead: Option<scheduler::Flight>,
     streaming: bool,
+    prefix_only: bool,
     seek_requests: u8,
     seek_started: Option<std::time::Instant>,
     pub index_range: Option<(u64, u64)>,
@@ -303,6 +304,7 @@ impl ResumableReader {
             cache: Default::default(),
             ahead: None,
             streaming: false,
+            prefix_only: false,
             seek_requests: 0,
             seek_started: None,
             index_range: None,
@@ -341,6 +343,16 @@ impl ResumableReader {
         self.block_start == 0 && fragmented_aac(self.pending.get_ref())
     }
 
+    pub fn prefix_only(&mut self, enabled: bool) {
+        self.prefix_only = enabled;
+    }
+    pub fn promotable(&self) -> bool {
+        self.retain
+            && self.failure.get().is_none()
+            && self.denial().is_none()
+            && self.deadline.is_some_and(|t| t > std::time::Instant::now())
+            && (self.renewal.is_none() || self.signed_range_fresh())
+    }
     pub fn signed_range_fresh(&self) -> bool {
         self.retain
             && self
@@ -871,6 +883,15 @@ impl Read for ResumableReader {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         if out.is_empty() {
             return Ok(0);
+        }
+        if self.prefix_only
+            && self.pending.position() >= self.pending.get_ref().len() as u64
+            && self.offset < self.byte_len()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "prefix exhausted",
+            ));
         }
         if let Some(kind) = self.failure.get() {
             return Err(io::Error::new(*kind, "transport already failed"));
