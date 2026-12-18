@@ -73,9 +73,11 @@ def measure(proc, warmup, duration):
         time.sleep(.05)
     result = samples.report()
     result["private_ws_peak"] = max(private_resident, default=None)
+    result["private_ws_mean"] = sum(private_resident)//len(private_resident) if private_resident else None
     if first and last and last[0] > first[0]:
         elapsed = last[0] - first[0]
         result["elapsed_s"] = round(elapsed, 3)
+        result["native_core_percent"]=round(100*(last[1]-first[1])/elapsed,4)
         result["native_system_cpu_percent"] = round(
             100 * (last[1] - first[1]) / elapsed / (os.cpu_count() or 1), 3
         )

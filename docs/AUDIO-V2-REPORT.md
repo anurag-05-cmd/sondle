@@ -4,6 +4,16 @@ This unsigned Windows x64 experiment uses a separate profile. Run the EXE
 directly or extract the portable ZIP. The optional per-user installer has a separate application ID.
 There is no automatic update. See AUDIO-V2.md for opt-in import. Keep the stable installation.
 
+## Experimental 8
+
+Prepared natural transitions use the existing CPAL stream. Queue history advances at the consumer boundary. Explicit changes can revoke an unconsumed transition. Validation compares a continuous waveform with the same 96,017 frames split across three WAVs. The fingerprint is calculated after the software consumer reads each frame. Tests also check pause, rate changes, single-edit fragmented AAC and WebM with Opus pre-skip and final padding. There is no crossfade. Unknown padding, insufficient preparation, unavailable successors and unsupported layouts can still produce a gap. Edge samples are extended separately for each resampled track.
+
+At 44.1 to 48 kHz the new 24-tap filter produced exactly 48,000 frames for 44,100 input frames. On a local optimized Rust probe, linear and sinc took 0.39 and 1.25 ms per second respectively for a stereo 10 kHz sine. Signal-to-error ratio against the analytical sine rose from 15.03 to 59.86 dB, excluding 32 frames at each edge. The shared bank uses 15 KiB. See ci/resample_probe.rs for reproduction. No global timer or scheduling policy changed.
+
+Run `python ci/loopback_trials.py <exe> results.json --count 10` on a quiet Windows render device to measure dispatch, worker, available bytes, decode, submission, CPAL pull and WASAPI marker detection. The local synthetic probe uses QueryPerformanceCounter aligned to the monotonic playback clock. It reports invalid signals and capture discontinuities separately. It stores numerical results only. Command dispatch excludes pointer processing, and the endpoint excludes physical speaker delay.
+
+See installed.jsonl for isolated profiles on the installed candidate after upgrade. See budget.jsonl for the standalone binary. The UI retains artwork quality and existing bounds on decoded images, pending requests and searches.
+
 ## Experimental 7
 
 Scrub movement now offers an uncommitted target after 100 ms of dwell. The engine caches one verified target range at a time, using the original AAC segment coordinates or WebM cue offsets. It continues to play until release. The engine warms missing small indexes, keeps one urgent forward transfer and can gradually fill ordinary tracks up to about 90 seconds ahead after two seconds of healthy playback. Paused seeks keep their separate prepared position. Consumer acknowledgement requires a matching epoch while running. No-store and expired representations are excluded from predictions.
@@ -133,7 +143,7 @@ at p50/p95/p99. Relative difference measured 89.18 dB.
 - Hierarchical references, complex edits, nonzero composition offsets and
   unusual channel layouts need additional corpus testing. Unindexed remote
   jumps have a transfer ceiling. Unsupported seeks can roll back or stop
-  with the item selected. The resampler uses linear interpolation.
+  with the item selected. Uncommon ratios retain linear interpolation.
 - Cached bytes are private to one open representation. Reopening a queue
   can require new HTTP requests. Download ownership and credentials are
   deliberately excluded from stable profile import.

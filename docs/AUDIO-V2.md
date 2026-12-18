@@ -25,19 +25,23 @@ The startup path races device creation with a bounded provider preparation.
 Resolver sessions and HTTP jobs use a shared Tokio runtime (two workers,
 four blocking threads). Three admitted transfers include at most two
 background transfers. A source has one pending verified range and one
-forward job. An overlapping read joins that job. A distant seek can
+forward job. A separate speculative slot can warm a verified index, a
+scrub anchor, or nearby audio. A matching read joins an existing job.
+Private HTTP freshness uses Date, Age, response delay and the strictest
+deadline. Stale bytes are refetched. Ticket expiry is checked independently. A distant seek can
 take a foreground slot. TCP connect, stalled read and whole-request deadlines
 are 3, 4 and 12 seconds. Retries are limited to transient errors. HTTP
 status, full range length and a strong validator or provider-pinned revision
 must match before admission. Cache ownership never crosses a representation.
 The resolver checks format, ID, length, revision and ticket before renewal.
 
-The engine uses 32 KiB pages with 160 global credits. Ordinary recordings use
-a slab and bitmap with partial-page intervals. Sparse storage uses at most
+The engine uses 32 KiB pages with 160 global credits. Tracks up to 1 MiB use
+a slab. Larger ordinary tracks grow lazily to the shared limit. Both retain
+a bitmap and exact coverage within pages. Long recordings use at most
 128 pages and preserves the first two pages and active neighborhood. A
 speculative recording keeps only a prefix. Staging is separate (normally
 16–64 KiB startup, 64 KiB seek and up to 256 KiB sequential, Commons up to
-512 KiB). Download history is disabled. Index metadata and parser allocation,
+512 KiB, plus one 64 KiB speculative block). Download history is disabled. Index metadata and parser allocation,
 allocator slack, TLS, stacks and the UI are additional process costs.
 Cache restrictions disable replay. The active consumer can still request
 one forward range for immediate playback. Watermarks account for bitrate,
@@ -67,8 +71,24 @@ A 48-slot rtrb queue holds 512 stereo frames per block, about 194 KiB.
 The producer resamples, applies speed, DSP and gain, and stamps each block.
 CPAL consumes only eligible frames, retaining a partial block and emitting
 silence on underrun. Only the consumer discards old blocks. Output persists
-across seeks and natural queue changes. The final block drains before
-playlist advancement. The diagnostic headless path uses the same consumer.
+across seeks and natural queue changes. On healthy playback a single
+lookahead can resolve, fetch a prefix and open a decoder. After validating
+the previous recording, the producer can append up to six blocks from
+the successor with a reserved epoch. Its decoder, DSP and resampler
+continue from that exact position. A queue mutation can disarm the
+transition until the consumer switches epochs at the first new block.
+The engine or next snapshot commits playlist history exactly once.
+If unprepared, the queue drains first. The diagnostic headless path
+uses the same consumer.
+
+The 147/160 input step for mono and stereo uses 160 phases of a
+24-tap Lanczos-windowed sinc kernel. It needs 12 frames of lookahead
+and flushes its remaining samples once. Other ratios use interpolation.
+Single-rate DASH edits can trim both ends. WebM playback honors OpusHead
+pre-skip and a bounded observer for positive DiscardPadding on a final
+unlaced BlockGroup at a known cluster end. It never reads ahead itself.
+Complex edits, unknown-size clusters, laced padding and unmarked encoder
+silence do not have a sample-accurate guarantee.
 
 The dispatch-to-output trace separates worker wake, index, request start,
 response headers, verified body, decode, submission and first pull.

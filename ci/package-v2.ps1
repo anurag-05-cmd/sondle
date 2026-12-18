@@ -45,6 +45,12 @@ Test-V2Player "$root\$name"
 Set-Content -LiteralPath "$root\$name" -Value 'older candidate'
 Invoke-V2Setup $setup
 Test-V2Player "$root\$name"
+# Run the installed binary after upgrade. The probe owns fresh temporary
+# profiles and must leave both sentinel libraries untouched.
+python ci/check_budget.py "$root\$name" --seconds 10 --combined --import-playback | Tee-Object -FilePath dist/installed.jsonl
+if ($LASTEXITCODE) { throw 'Installed desktop budget validation failed' }
+$reports=Get-Content dist/installed.jsonl | ForEach-Object { $_ | ConvertFrom-Json }
+if ($reports.Count -ne 5 -or ($reports | Where-Object sha256 -ne $env:EXPECTED)) { throw 'Installed player mismatch' }
 $reg = Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\org.sondle.audio-v2.experimental_is1'
 if ($reg.DisplayVersion -ne "0.2.4.$env:GITHUB_RUN_NUMBER") { throw 'Incorrect version' }
 Invoke-V2Setup "$root\unins000.exe"
