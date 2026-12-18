@@ -121,6 +121,7 @@ export component Range inherits Rectangle {
         width: 66px * Theme.ui-scale; height: 28px * Theme.ui-scale; background: Theme.hover; border-radius: 7px * Theme.ui-scale;
         Label { text: "\{floor(parent.stamp/60.0)}:\{mod(parent.stamp,60) < 10 ? "0" : ""}\{mod(parent.stamp,60)}"; font-size: 13px * Theme.ui-scale; }
     }
+    callback started();
     callback changed(float);
     height: (22px * Theme.ui-scale);
     Rectangle { x: (6px * Theme.ui-scale); width: parent.width - (12px * Theme.ui-scale); height: (hit.has-hover || hit.pressed ? 7px : 4px) * Theme.ui-scale; animate height { duration: Theme.fast; } y: (parent.height - self.height)/2; border-radius: (3px * Theme.ui-scale); background: Theme.line;
@@ -133,6 +134,7 @@ export component Range inherits Rectangle {
             if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
                 root.preview = root.fraction(self.mouse-x);
                 root.dragging = true;
+                if root.commit-only { root.started(); }
             }
             if e.kind == PointerEventKind.up && e.button == PointerEventButton.left && root.dragging {
                 root.value = root.fraction(self.mouse-x);

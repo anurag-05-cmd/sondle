@@ -19,7 +19,7 @@ from endpoint_meter import call, interface, guid, ole, P
 
 
 @contextmanager
-def endpoint():
+def endpoint(quiet=False):
     ole.CoInitializeEx(None, 0)
     try:
         devices = P()
@@ -27,6 +27,15 @@ def endpoint():
                              guid("a95664d2-9614-4f35-a746-de8db63617e6"), c.byref(devices))
         try:
             with interface(devices,4,c.c_int(0),c.c_int(0)) as device:
+                if quiet:
+                    peak=c.c_float()
+                    meter_id=guid("c02216f6-8c67-4b5b-9d00-d008e73e0064")
+                    with interface(device,3,c.pointer(meter_id),c.c_int(1),P()) as meter:
+                        for _ in range(10):
+                            time.sleep(.05)
+                            call(meter,3,c.pointer(peak))
+                            if peak.value>1e-4:
+                                raise OSError("Other output is active")
                 iid = guid("1cb9ad4c-dbfa-4c32-b178-c2f568a703b2")
                 with interface(device,3,c.pointer(iid),c.c_int(1),P()) as client:
                     fmt=P()
@@ -114,7 +123,7 @@ def capture_packets(stream,proc,hz,ch):
     return samples,packets
 
 
-def measure(exe,client,stream,ch,hz,boundary=False):
+def measure(exe,client,stream,ch,hz,boundary=False,skip=False):
     with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryFile() as log:
         f=Path(tmp)/"codes.wav"
         signals=codes()
@@ -125,6 +134,8 @@ def measure(exe,client,stream,ch,hz,boundary=False):
         for at,pattern in zip(positions,signals):
             src[at:at+len(pattern)*24]=array.array("h",[round(s*11000) for s in code_wave(pattern)])
         parts=[src[:split],src[split:split+hz]] if boundary else [src]
+        if skip:
+            parts=[src[:2*hz],src[2*hz:]]
         paths=[]
         for i,part in enumerate(parts):
             paths.append(f.with_name(str(i)+".wav"))
@@ -132,6 +143,8 @@ def measure(exe,client,stream,ch,hz,boundary=False):
                 w.setparams((1,2,hz,0,"NONE","NONE"))
                 w.writeframes(part.tobytes())
         command="end" if boundary else "ready,500,seek=2000,ready,700"
+        if skip:
+            command="ready,1300,next,ready,700"
         call(client,10)
         try:
             with subprocess.Popen([exe,"queue-device-probe",command,*paths],
@@ -164,14 +177,22 @@ def measure(exe,client,stream,ch,hz,boundary=False):
             assert abs(gap)<=1 and not discontinuities and all(abs(x)<=1 for x in intervals)
             return
         pulls=[e["value"] for e in events if e["stage"]=="first_pull_us"]
-        assert len(pulls)==2 and values["landed_ms"]==2000
+        if skip:
+            assert "decoder_hit" in times and "prefix_hit" in times
+        else:
+            assert values["landed_ms"]==2000
+        assert len(pulls)==2
         rows=[]
         for k,stages in enumerate([("dispatch","worker","bytes_available","decoded","submitted"),
                                   ("seek_command","seek_start","seek_bytes_available","seek_decoded","seek_submitted")]):
-            ts=[times[s] for s in stages]+[pulls[k],when(marks[k*2])]
+            if skip and k==1:
+                stages=("command","worker","bytes_available","decoded","submitted")
+            op_id=next(m["op"] for m in events if m["stage"]==stages[0])
+            seq={e["stage"]:e["us"] for e in events if e["op"]==op_id}
+            ts=[seq[s] for s in stages]+[pulls[k],when(marks[k*2])]
             rows.append([round((t-ts[0])/1000,3) for t in ts])
         discontinuities=sum(bool(p[3]&1) for p in packets[1:])
-        print(json.dumps(dict(rate=hz,start_ms=rows[0],seek_ms=rows[1],
+        print(json.dumps(dict(rate=hz,start_ms=rows[0],**{('skip_ms' if skip else 'seek_ms'):rows[1]},
               sample_errors=intervals,packet_discontinuities=discontinuities,
               endpoint_after_pull_ms=[round(r[6]-r[5],3) for r in rows])))
         assert all(abs(x)<=1 for x in intervals) and not discontinuities
@@ -183,12 +204,14 @@ if __name__=="__main__":
     group=parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--probe",action="store_true")
     group.add_argument("--measure",type=Path)
-    parser.add_argument("--boundary",action="store_true")
+    mode=parser.add_mutually_exclusive_group()
+    mode.add_argument("--boundary",action="store_true")
+    mode.add_argument("--skip",action="store_true")
     args=parser.parse_args()
     try:
-        with endpoint() as params:
+        with endpoint(quiet=bool(args.measure)) as params:
             if args.measure:
-                measure(args.measure.resolve(strict=True),*params,boundary=args.boundary)
+                measure(args.measure.resolve(strict=True),*params,boundary=args.boundary,skip=args.skip)
             else:
                 print("Render loopback available",params[-1])
     except OSError as error:

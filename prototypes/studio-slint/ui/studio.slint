@@ -455,6 +455,7 @@ export component Studio inherits Window {
     in property <string> release-notes;
     in property <bool> hidden-track;
     in property <bool> can-hide;
+    callback scrub-started();
     callback anticipate(float);
     changed scrub-preview => { if root.seeking { root.anticipate(root.scrub-preview); } }
     callback seek(float);
@@ -1116,6 +1117,7 @@ export component Studio inherits Window {
         if !root.history-tab: IconButton { available: root.queue-count > 0; label: "Clear queue"; x: parent.width - (45px * Theme.ui-scale); y: parent.height - (47px * Theme.ui-scale); glyph: @image-url("assets/trash.svg"); clicked => { root.confirm-clear = true; } }
     }
         seek-range := Range {
+            started => { root.scrub-started(); }
             x: root.show-deck ? deck.margin - (6px * Theme.ui-scale) : parent.left-w + 36px * Theme.ui-scale;
             y: root.show-deck ? deck.controls-y : (60px * Theme.ui-scale);
             width: root.show-deck ? parent.width - self.x * 2 : parent.center-w - 72px * Theme.ui-scale;

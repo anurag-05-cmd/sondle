@@ -4166,25 +4166,35 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
     {
         let weak = ui.as_weak();
         let state = state.clone();
-        let dwell=slint::Timer::default();
+        ui.on_scrub_started(|| {
+            veloce::startup::Trace::start("scrub_down");
+        });
+        let dwell = slint::Timer::default();
         ui.on_anticipate(move |fraction| {
-            let Some(w)=weak.upgrade() else{return};
-            let id=w.get_current().id;
-            let window=weak.clone();
-            let state=state.clone();
-            dwell.start(slint::TimerMode::SingleShot,std::time::Duration::from_millis(100),move ||{
-                if let Some(w)=window.upgrade() && w.get_seeking() && w.get_current().id==id {
-                    let s=state.borrow();
-                    if let (Some(total),Some(playback))=(s.duration(),&s.playback) {
-                        playback.preview((fraction.clamp(0.,1.) as f64 * total as f64) as u64);
+            let Some(w) = weak.upgrade() else { return };
+            let id = w.get_current().id;
+            let window = weak.clone();
+            let state = state.clone();
+            dwell.start(
+                slint::TimerMode::SingleShot,
+                std::time::Duration::from_millis(100),
+                move || {
+                    if let Some(w) = window.upgrade()
+                        && w.get_seeking()
+                        && w.get_current().id == id
+                        && (w.get_scrub_preview() - fraction).abs() <= f32::EPSILON
+                        && let Ok(s) = state.try_borrow()
+                        && let (Some(total), Some(playback)) = (s.duration(), &s.playback)
+                    {
+                        playback.preview((fraction.clamp(0., 1.) as f64 * total as f64) as u64);
                     }
-                }
-            });
+                },
+            );
         });
     }
     {
-        let weak=ui.as_weak();
-        let state=state.clone();
+        let weak = ui.as_weak();
+        let state = state.clone();
         ui.on_seek(move |fraction| {
             let _trace = veloce::startup::Trace::start("scrub_release").enter();
             if let Some(w) = weak.upgrade() {

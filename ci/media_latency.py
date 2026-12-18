@@ -168,7 +168,7 @@ def gestures(root,app,server,kind,duration_ms=190000):
                     # Wait until the window has received the last SetCursorPos.
                     # The timing interval starts at the subsequent button-up.
                     wait(lambda s:s["held_seek"] and abs(s["preview"]-target)<.004)
-                    if i==2:
+                    if i==3:
                         time.sleep(.35)
                         wait(lambda s:s["held_seek"] and s["commits"]==i)
                 finally:user.mouse_event(4,0,0,0,0)
@@ -183,6 +183,12 @@ def gestures(root,app,server,kind,duration_ms=190000):
         [click]=[o for o in ops if o["origin"]=="on_toggle_play" and "submitted" in o]
         drags=[o for o in ops if o["origin"]=="scrub_release"]
         assert len(drags)==8 and all("seek_mixer_pull" in o and "seek_failed" not in o for o in drags),drags
+        down=[o["start"] for o in ops if o["origin"]=="scrub_down"]
+        if down:
+            assert len(down)==len(drags)
+            print("SCRUB",kind,"down to pull ms / release to pull ms / requests",
+                  [(round((o["start"]-at)/1000+o["seek_mixer_pull"],2),o["seek_mixer_pull"],o["ranges"])
+                   for at,o in zip(down,drags)])
         print("GESTURE",kind,"click to mixer",click["first_mixer_pull"],"drag ms",quant([o["seek_mixer_pull"] for o in drags]),
               "requests",quant([o["ranges"] for o in drags]),"background",server.background)
         assert max(o["seek_mixer_pull"] for o in drags)<1000 and click["first_mixer_pull"]<1000
