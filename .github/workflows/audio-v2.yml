@@ -66,39 +66,7 @@ jobs:
     env:
       EXPECTED: ${{ needs.checks.outputs.sha }}
     if: inputs.fast != true
-  prerelease:
-    needs:
-    - checks
-    - assemble
-    if: github.ref == 'refs/heads/experimental/audio-engine-v2' && github.event_name == 'push'
-    permissions:
-      contents: write
-      actions: read
-    runs-on: windows-2025
-    steps:
-    - uses: actions/download-artifact@v8.0.2
-      with:
-        name: validated-v2
-        path: dist
-    - name: Publish only this experimental commit
-      env:
-        GH_TOKEN: ${{ github.token }}
-        EXPECTED: ${{ needs.checks.outputs.sha }}
-      run: |
-        if ((Get-FileHash dist/Sondle-Audio-V2-Experimental.exe).Hash -ne $env:EXPECTED) { throw 'Artifact mismatch' }
-        $head = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/heads/experimental/audio-engine-v2" --jq .object.sha
-        if ($head -ne $env:GITHUB_SHA) { throw 'Candidate superseded' }
-        $phase = 9
-        $tag = "audio-v2-experimental-$phase"
-        $files = (Get-ChildItem dist -File).FullName
-        gh release create $tag @files --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --prerelease --latest=false --title "Sondle Audio Engine V2 Experimental #$phase" --notes-file dist/AUDIO-V2-REPORT.md
-
-        if ($LASTEXITCODE) { throw 'Release creation failed' }
-        foreach ($file in Get-ChildItem dist -File) {
-          $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag/$($file.Name)"
-          curl.exe -q --proto '=https' -fsSL --retry 5 --retry-all-errors --max-time 120 -o check.bin $url
-          if ($LASTEXITCODE -or (Get-FileHash check.bin).Hash -ne (Get-FileHash $file).Hash) { throw 'Anonymous verification failed' }
-        }
+# Investigation builds end at the verified CI artifact. No publication permission.
 'on':
   push:
     paths-ignore:

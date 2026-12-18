@@ -14,7 +14,7 @@ def validate(lines):
         path = stack + [name]
         if name in {"eframe", "egui", "quick-js", "opus-decoder"}:
             raise ValueError("Unexpected production dependency " + " -> ".join(path))
-        if name == "rquickjs" and stack[-1:] != ["rustypipe"]:
+        if name in {"rquickjs", "rquickjs-core", "rquickjs-sys", "libquickjs-sys", "boa_engine", "v8", "deno_core"}:
             raise ValueError("Unexpected JS consumer " + " -> ".join(path))
         stack.append(name)
     if not stack:

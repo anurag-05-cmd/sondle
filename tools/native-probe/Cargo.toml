@@ -1,0 +1,21 @@
+[package]
+name = "sondle-native-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+reqwest = { version = "=0.12.28", default-features = false, features = ["blocking", "native-tls"] }
+tokio = { version = "=1.54.1", features = ["rt", "rt-multi-thread", "time", "sync"] }
+httpdate = "=1.0.3"
+getrandom = "=0.3.4"
+serde_json = "=1.0.157"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = {version = "=0.61.2",features = ["Win32_System_Threading","Win32_System_JobObjects","Win32_Security"]}
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("catalog"))'] }
+
+[profile.release]
+strip = true

@@ -25,6 +25,7 @@ legacy-gui = ["dep:eframe"]
 catalog = ["dep:rustypipe"]
 
 [dependencies.rustypipe]
+path = "vendor/rustypipe-catalog"
 version = "=0.11.4"
 optional = true
 
