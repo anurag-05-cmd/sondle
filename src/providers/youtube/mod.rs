@@ -57,16 +57,32 @@ impl Recording {
         &self,
         stop: Cancellation,
     ) -> std::io::Result<crate::transport::ResumableReader> {
+        self.open_for(stop, None)
+    }
+
+    pub fn open_playback(
+        &self,
+        stop: Cancellation,
+    ) -> std::io::Result<crate::transport::ResumableReader> {
+        self.open_for(stop, Some(self.ticket.bitrate))
+    }
+
+    fn open_for(
+        &self,
+        stop: Cancellation,
+        rate: Option<u64>,
+    ) -> std::io::Result<crate::transport::ResumableReader> {
         let expected = self.version.map(|v| {
             let date = std::time::UNIX_EPOCH + Duration::from_micros(v.modified_us);
             (v.length, httpdate::fmt_http_date(date))
         });
-        crate::transport::ResumableReader::open_with_headers(
+        crate::transport::ResumableReader::open_ticket(
             &self.ticket.url,
             stop,
             self.ticket.headers.clone(),
             expected,
             self.denial.clone(),
+            rate,
         )
     }
 }

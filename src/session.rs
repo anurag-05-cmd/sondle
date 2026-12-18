@@ -1358,7 +1358,7 @@ impl Lookahead {
             .map(|ms| ms.saturating_sub(position))
             .unwrap_or(u64::MAX);
         if let Some(job) = &mut self.native {
-            if remaining <= 2500 {
+            if remaining <= 4000 {
                 job.preheat()
             }
             return;

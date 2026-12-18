@@ -18,6 +18,15 @@ fn origin(
     fault: &'static str,
     requests: usize,
 ) -> (ResumableReader, thread::JoinHandle<Vec<Span>>) {
+    origin_for(policy, fault, requests, None)
+}
+
+fn origin_for(
+    policy: &'static str,
+    fault: &'static str,
+    requests: usize,
+    rate: Option<u64>,
+) -> (ResumableReader, thread::JoinHandle<Vec<Span>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/videoplayback", listener.local_addr().unwrap());
     listener.set_nonblocking(true).unwrap();
@@ -54,7 +63,7 @@ fn origin(
                 b.parse::<u64>().unwrap().min(SIZE - 1),
             );
             if spans.is_empty() {
-                assert_eq!((a, b), (0, 16383));
+                assert_eq!((a, b), (0, if rate.is_some() { 40959 } else { 16383 }));
             } else {
                 assert!(lines.contains(&format!("if-range: {STAMP}").to_lowercase()));
             }
@@ -86,15 +95,52 @@ fn origin(
         }
         spans
     });
-    let reader = ResumableReader::open_with_headers(
+    let reader = ResumableReader::open_ticket(
         &url,
         Default::default(),
         Default::default(),
         Some((SIZE, STAMP.to_owned())),
         Default::default(),
+        rate,
     )
     .unwrap();
     (reader, server)
+}
+
+#[test]
+fn validated_ticket_combines_fragment_and_sample_then_serves_the_gap() {
+    let (mut r, server) = origin_for(FRESH, "", 2, Some(131072));
+    r.read_exact(&mut [0; 128]).unwrap();
+    r.cancel.begin_seek();
+    let fragment = 324438;
+    r.stage_fragment(fragment, 163840 + 32768).unwrap();
+    for offset in [fragment, 460044, 401334, fragment] {
+        r.seek(SeekFrom::Start(offset)).unwrap();
+        let mut data = [0; 48];
+        r.read_exact(&mut data).unwrap();
+        assert_eq!(data, [(fragment % 251) as u8; 48]);
+    }
+    assert_eq!(r.seek_span, BLOCK);
+    assert_eq!(
+        server.join().unwrap(),
+        [(0, 40959), (fragment, fragment + 196607)]
+    );
+    assert_eq!(r.metrics().requests, 2);
+}
+
+#[test]
+fn signed_low_lead_uses_short_verified_steps_even_without_history() {
+    for (used, step) in [(7000, BLOCK), (31752, BLOCK / 2)] {
+        let (mut r, server) = origin_for("no-store", "", 2, Some(131072));
+        r.read_exact(&mut vec![0; used]).unwrap();
+        r.stream();
+        wait(r.ahead.as_ref().unwrap());
+        assert_eq!(
+            server.join().unwrap(),
+            [(0, 40959), (40960, 40960 + step - 1)]
+        );
+        assert!(!r.retain);
+    }
 }
 
 fn wait(job: &scheduler::Flight) {
@@ -114,7 +160,7 @@ fn refused_fragment_preserves_sequential_pcm_input_without_retrying() {
         wait(r.ahead.as_ref().unwrap());
         r.cancel.begin_seek();
         assert_eq!(
-            r.stage_fragment(1_064_960).unwrap_err().kind(),
+            r.stage_fragment(1_064_960, BLOCK).unwrap_err().kind(),
             io::ErrorKind::PermissionDenied
         );
         assert_eq!(r.stream_position().unwrap(), 67);
@@ -143,7 +189,7 @@ fn rejected_probe_is_transactional_but_revision_change_is_terminal() {
         let (mut r, server) = origin(FRESH, fault, 2);
         r.read_exact(&mut [0; 91]).unwrap();
         r.cancel.begin_seek();
-        assert!(r.stage_fragment(1_064_960).is_err());
+        assert!(r.stage_fragment(1_064_960, BLOCK).is_err());
         r.cancel.end_seek();
         assert_eq!(r.stream_position().unwrap(), 91);
         assert_eq!(r.read_exact(&mut [0; 512]).is_err(), fault == "revision");
@@ -158,7 +204,7 @@ fn staged_seek_reads_the_verified_reply_once_even_for_no_store() {
         let (mut r, server) = origin(policy, "", 2);
         r.read_exact(&mut [0; 83]).unwrap();
         r.cancel.begin_seek();
-        r.stage_fragment(1_064_960).unwrap();
+        r.stage_fragment(1_064_960, BLOCK).unwrap();
         assert_eq!(r.stream_position().unwrap(), 83);
         r.seek(SeekFrom::Start(1_064_960)).unwrap();
         let mut data = [0; 64];

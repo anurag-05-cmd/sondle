@@ -221,6 +221,19 @@ impl Index {
     pub(super) fn offset(&self, i: usize) -> u64 {
         self.points[i].1
     }
+    // Use the validated SIDX extent, never an estimated byte position.
+    // Deep jumps can otherwise require a second RTT inside the same fragment.
+    pub(super) fn seek_span(&self, i: usize, ms: u64) -> u64 {
+        let (ts, start) = self.points[i];
+        let end = self.points.get(i + 1).map_or(self.last_end, |p| p.1);
+        let elapsed = ms.saturating_sub(ts.saturating_mul(1000) / u64::from(self.scale));
+        let len = end.saturating_sub(start);
+        if elapsed >= 1500 && len <= 224 * 1024 {
+            (len + 32 * 1024).max(64 * 1024)
+        } else {
+            64 * 1024
+        }
+    }
     pub(super) fn trim(&self) -> f64 {
         self.priming as f64 / f64::from(self.media)
     }
@@ -511,4 +524,12 @@ fn reads_split_headers_and_checks_absolute_trun() {
     assert_eq!(&data[12..16], b"free");
     assert_eq!(data[88], 42);
     assert!(index.window(make(90), 0).is_err());
+    let index = Index {
+        points: vec![(0, 20), (10, 163860)],
+        last_end: 600000,
+        ..index
+    };
+    assert_eq!(index.seek_span(0, 300), 65536);
+    assert_eq!(index.seek_span(0, 8319), 196608);
+    assert_eq!(index.seek_span(1, 19000), 65536);
 }

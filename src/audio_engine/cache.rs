@@ -4,12 +4,14 @@ use std::sync::atomic::{AtomicUsize, Ordering::*};
 const PAGE: usize = 32 * 1024;
 const LIMIT: usize = 160; // 5 MiB, leaving room for verified prefix and transfer staging
 static USED: AtomicUsize = AtomicUsize::new(0);
-fn reserve(n: usize) -> bool {
-    USED.try_update(AcqRel, Acquire, |v| (v + n <= LIMIT).then_some(v + n))
+fn reserve(used: &AtomicUsize, n: usize) -> bool {
+    used.try_update(AcqRel, Acquire, |v| (v + n <= LIMIT).then_some(v + n))
         .is_ok()
 }
 #[derive(Default)]
 pub(super) struct Cache {
+    #[cfg(test)]
+    test_pool: Option<&'static AtomicUsize>,
     slab: Vec<u8>,
     full: [u64; 3],
     pages: Vec<Page>,
@@ -30,10 +32,17 @@ impl Drop for Cache {
         } else {
             self.slab.len().div_ceil(PAGE)
         };
-        USED.fetch_sub(n, AcqRel);
+        self.pool().fetch_sub(n, AcqRel);
     }
 }
 impl Cache {
+    fn pool(&self) -> &'static AtomicUsize {
+        #[cfg(test)]
+        if let Some(pool) = self.test_pool {
+            return pool;
+        }
+        &USED
+    }
     pub fn pin(&mut self, at: u64) {
         self.pinned = Some(at / PAGE as u64);
     }
@@ -64,7 +73,7 @@ impl Cache {
         // after the first range. Ordinary recordings can grow to 160 pages.
         if (33..=LIMIT as u64).contains(&n) {
             self.lazy_track = true;
-        } else if n <= 32 && reserve(n as usize) {
+        } else if n <= 32 && reserve(self.pool(), n as usize) {
             self.slab = vec![0; len as usize];
             self.pages = (0..n)
                 .map(|id| Page {
@@ -93,7 +102,7 @@ impl Cache {
         // Sparse podcasts leave 1 MiB free. A predicted prefix uses a
         // separate 64 KiB staging block until foreground promotion.
         let limit = if self.lazy_track { LIMIT } else { 128 };
-        if self.pages.len() < limit && reserve(1) {
+        if self.pages.len() < limit && reserve(self.pool(), 1) {
             self.pages.push(Page {
                 id,
                 stamp: 0,
@@ -121,7 +130,7 @@ impl Cache {
         Some(i)
     }
     pub fn put(&mut self, mut at: u64, mut data: &[u8], active: u64) {
-        crate::startup::measure("reserved_pages", USED.load(Relaxed) as u64);
+        crate::startup::measure("reserved_pages", self.pool().load(Relaxed) as u64);
         while !data.is_empty() {
             let id = at / PAGE as u64;
             let a = at as usize % PAGE;
@@ -201,7 +210,11 @@ mod tests {
     #[test]
     fn arbitrary_holes_evictions_and_overlaps() {
         for len in [PAGE * 5 + 117, PAGE * 154, PAGE * 350] {
+            // This stress test deliberately saturates the entire budget.
+            // Do not steal the verified pages of concurrently running fixtures.
+            static STRESS: AtomicUsize = AtomicUsize::new(0);
             let mut c = Cache::default();
+            c.test_pool = Some(&STRESS);
             c.init(len as u64);
             let mut model = vec![0u8; len];
             let mut seed = 399u64;
@@ -218,7 +231,10 @@ mod tests {
                     assert!(!out[..got].contains(&0));
                 }
                 assert!(c.pages.len() <= LIMIT);
+                assert_eq!(STRESS.load(Acquire), c.pages.len());
             }
+            drop(c);
+            assert_eq!(STRESS.load(Acquire), 0);
         }
     }
 }

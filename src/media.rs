@@ -362,6 +362,7 @@ pub(crate) fn warm_visitor() {
     runtime.spawn_blocking(move || {
         let _scope = veloce::startup::Trace::start("search_warm").enter();
         if !local_only() {
+            veloce::transport::warm_client();
             let _ = LeanProvider::prime_visitor(stop);
         }
         if let Ok(mut slot) = WARMING.lock() {
@@ -382,7 +383,10 @@ pub(crate) fn recording(id: &str, stop: Cancellation) -> crate::Result<Recording
     if OFFLINE.load(Ordering::Acquire) {
         return Err("Offline Mode".into());
     }
-    coalesce(id, &stop, || resolve(id, stop.clone()))
+    let start = std::time::Instant::now();
+    let result = coalesce(id, &stop, || resolve(id, stop.clone()));
+    veloce::startup::measure("resolver_total_us", start.elapsed().as_micros() as u64);
+    result
 }
 
 fn resolve(id: &str, stop: Cancellation) -> Answer {
@@ -486,14 +490,13 @@ pub(crate) fn open_recording(record: Recording, stop: Cancellation) -> crate::Re
     {
         veloce::startup::measure("ticket_remaining_s", until.saturating_sub(now.as_secs()));
     }
-    let mut source = record.open_audio(stop).map_err(|error| {
+    let mut source = record.open_playback(stop).map_err(|error| {
         record.denial.get().copied().unwrap_or(match error.kind() {
             io::ErrorKind::TimedOut => veloce::providers::ProviderError::TransientNetwork,
             _ => veloce::providers::ProviderError::InvalidResponse,
         })
     })?;
     source.index_range = record.index;
-    source.set_bitrate(record.ticket.bitrate);
     let duration = record.song.duration_ms;
     if let Some(expiry) = record.ticket.expires_at {
         let id = record.song.id.clone();

@@ -68,7 +68,7 @@ impl Session {
                     .timeout(Duration::from_secs(15))
                     .pool_max_idle_per_host(2)
                     .redirect(reqwest::redirect::Policy::none())
-                    .pool_idle_timeout(Duration::from_secs(45))
+                    .pool_idle_timeout(Duration::from_secs(90))
                     .retry(reqwest::retry::never())
                     .https_only(true)
                     .user_agent("Sondle (https://github.com/anurag-05-cmd/sondle)")
@@ -98,6 +98,7 @@ impl Session {
                 crate::startup::mark("resolver_request");
                 let received = &mut self.bytes;
                 let response = async {
+                    let start = std::time::Instant::now();
                     let mut r = request.send().await.map_err(|e| {
                         if e.is_timeout() || e.is_connect() {
                             ProviderError::TransientNetwork
@@ -105,6 +106,10 @@ impl Session {
                             ProviderError::Network
                         }
                     })?;
+                    crate::startup::measure(
+                        "resolver_headers_us",
+                        start.elapsed().as_micros() as u64,
+                    );
                     crate::startup::measure("resolver_headers", r.status().as_u16().into());
                     check_status(r.status().as_u16())?;
                     if r.content_length().is_some_and(|n| n > limit as u64) {
@@ -121,6 +126,10 @@ impl Session {
                         *received += chunk.len() as u64;
                         append(&mut bytes, &chunk, limit)?;
                     }
+                    crate::startup::measure(
+                        "resolver_response_us",
+                        start.elapsed().as_micros() as u64,
+                    );
                     crate::startup::measure("resolver_body", bytes.len() as u64);
                     Ok(bytes)
                 };

@@ -28,7 +28,7 @@ pub fn client(local: bool) -> io::Result<reqwest::Client> {
                 .read_timeout(Duration::from_secs(4))
                 .timeout(REQUEST_TIMEOUT)
                 .pool_max_idle_per_host(2)
-                .pool_idle_timeout(Duration::from_secs(45))
+                .pool_idle_timeout(Duration::from_secs(90))
                 .user_agent("Sondle (https://github.com/anurag-05-cmd/sondle)");
             if local {
                 b = b.no_proxy()
@@ -86,14 +86,38 @@ impl ResumableReader {
         let version = self.expected.clone();
         let mut next = self.cache.next(start);
         if cancel.0.seeking.load(Ordering::Acquire) {
-            next = Some(next.unwrap_or(u64::MAX).min(start.saturating_add(BLOCK)));
+            next = Some(
+                next.unwrap_or(u64::MAX)
+                    .min(start.saturating_add(self.seek_span)),
+            );
         }
         let block = if predictive {
             BLOCK
         } else if commons(&url) {
             COMMONS_BLOCK
         } else if identity.is_none() && version.is_some() {
-            16384
+            // Only the selected stream pays for a larger prefix. Allow
+            // 8 KiB for init/index and about two seconds for audio.
+            if self.playback_ticket && !background {
+                (8192 + 2 * self.bytes_per_second)
+                    .next_multiple_of(8192)
+                    .clamp(16384, 49152)
+            } else {
+                16384
+            }
+        } else if self.playback_ticket && self.seek_span > BLOCK {
+            self.seek_span
+        } else if self.playback_ticket && ahead && self.metrics.retries == 0 {
+            // A response cannot be played until its entire range validates.
+            // Use independent short ranges until the reader has enough lead.
+            let lead_ms =
+                start.saturating_sub(self.offset).saturating_mul(1000) / self.bytes_per_second;
+            match lead_ms {
+                0..=1199 => 32 * 1024,
+                1200..=2999 => BLOCK,
+                3000..=3599 => 2 * BLOCK,
+                _ => 4 * BLOCK,
+            }
         } else if (ahead || version.is_some()) && start != 0 && self.metrics.retries == 0 {
             256 * 1024
         } else {
@@ -136,6 +160,7 @@ impl ResumableReader {
                         None
                     };
                     let _slot = ALL.acquire().await.unwrap();
+                    trace.value("scheduler_wait_us", queued.elapsed().as_micros() as u64);
                     if let Some(error) = denial.get() {
                         return Err(io::Error::new(io::ErrorKind::PermissionDenied, *error));
                     }

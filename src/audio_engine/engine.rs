@@ -75,6 +75,7 @@ pub(super) fn play_track(
         _ => "native_media",
     });
     startup::mark("bytes_available");
+    let decoder_start = Instant::now();
     startup::mark("decoder_start");
     control.state.lock().unwrap().phase = Phase::Preparing;
     let mut carry = None;
@@ -86,6 +87,10 @@ pub(super) fn play_track(
             source
         }
     };
+    startup::measure(
+        "decoder_prepare_us",
+        decoder_start.elapsed().as_micros() as u64,
+    );
     startup::mark("decoder_ready");
     let expected = match completion {
         media::Completion::Http(_, d) | media::Completion::File(_, d) => *d,
@@ -114,7 +119,15 @@ pub(super) fn play_track(
         s.duration_ms = duration;
         s.indexed_ready = matches!(source, PlaybackDecoder::Indexed(_));
     }
-    let mut input = Vec::with_capacity(FRAMES * ch);
+    // Device callbacks can exceed one 512-frame producer block. Prepare a
+    // short contiguous batch before releasing the new epoch to the callback.
+    let prime_frames = if output.headless() {
+        FRAMES
+    } else {
+        (rate as usize * 35 / 1000).clamp(FRAMES, 3072)
+    };
+    let mut staged = false;
+    let mut input = Vec::with_capacity(prime_frames * ch);
     let mut converted =
         Vec::with_capacity((FRAMES * 2 * output.rate as usize).div_ceil(rate as usize) + 2);
     let mut resampler = Resampler::default();
@@ -227,7 +240,9 @@ pub(super) fn play_track(
                     _ => None,
                 };
                 if decoder_aligned && (r.denial().is_some() || at.is_some()) {
-                    if r.denial().is_some() || at.is_some_and(|at| r.stage_fragment(at).is_err()) {
+                    if r.denial().is_some()
+                        || at.is_some_and(|(at, span)| r.stage_fragment(at, span).is_err())
+                    {
                         let terminal = r.failure.get().is_some();
                         drop(r);
                         let mut s = control.state.lock().unwrap();
@@ -256,7 +271,27 @@ pub(super) fn play_track(
             }
             rollback = false;
             decoder_aligned = false;
-            let landed = match source.seek(target) {
+            staged = false;
+            let mut prepare = |ms| -> crate::Result<u64> {
+                let at = source.seek(ms)?;
+                if !output.headless() {
+                    input.clear();
+                    input.extend(source.by_ref().take(prime_frames * ch));
+                    if let Some(fault) = source.take_failure() {
+                        return Err(fault.into());
+                    }
+                    if input.is_empty()
+                        || !input.len().is_multiple_of(ch)
+                        || input.iter().any(|v| !v.is_finite())
+                    {
+                        return Err(PlaybackFault::PrematureEnd.into());
+                    }
+                    staged = true;
+                    startup::measure("seek_prime_frames", (input.len() / ch) as u64);
+                }
+                Ok(at)
+            };
+            let landed = match prepare(target) {
                 Ok(at) => at,
                 Err(_) => {
                     let mut s = control.state.lock().unwrap();
@@ -279,7 +314,7 @@ pub(super) fn play_track(
                             r.start_seek();
                         }
                     }
-                    match source.seek(prior) {
+                    match prepare(prior) {
                         Ok(at) => at,
                         Err(_) if control.state.lock().unwrap().pending_seek.is_some() => continue,
                         Err(_) => return Err(PlaybackFault::Seek.into()),
@@ -301,7 +336,8 @@ pub(super) fn play_track(
             // Let the consumer confirm this epoch before requesting more
             // forward data. A short dwell avoids waste on repeated jumps.
             // Demand reads remain available throughout.
-            warm_at = Instant::now() + Duration::from_millis(180);
+            let urgent = matches!(completion,media::Completion::Http(reader,_) if reader.lock().unwrap().urgent_after_seek());
+            warm_at = Instant::now() + Duration::from_millis(if urgent { 0 } else { 180 });
             s.anchor_ms = landed;
             s.decoded_ms = landed;
             count = landed * u64::from(rate) / 1000 * u64::from(channels);
@@ -346,7 +382,7 @@ pub(super) fn play_track(
         if !wait_for_space(control, output, limit)? {
             continue;
         }
-        let underruns = clock.underruns.load(Relaxed);
+        let underruns = clock.underruns.load(Acquire);
         if dry != underruns {
             let now = startup::micros();
             while starves
@@ -356,6 +392,7 @@ pub(super) fn play_track(
                 starves.pop_front();
             }
             starves.push_back(now);
+            startup::measure("starved_epoch", clock.starved_epoch.load(Relaxed));
             startup::measure("starvation_frames", clock.starved_frames.load(Relaxed));
             startup::measure("underrun_total", underruns);
             startup::measure("queued_at_starvation", output.depth() as u64);
@@ -367,10 +404,15 @@ pub(super) fn play_track(
             startup::mark("sink_starved");
             control.state.lock().unwrap().phase = Phase::Buffering;
         }
-        input.clear();
-        {
+        let prime = !output.headless() && (first || staged);
+        if !std::mem::take(&mut staged) {
+            input.clear();
             let _scope = trace.map(Trace::enter);
-            input.extend(source.by_ref().take(FRAMES * ch));
+            input.extend(
+                source
+                    .by_ref()
+                    .take(if first { prime_frames } else { FRAMES } * ch),
+            );
         }
         if let Some(fault) = source.take_failure() {
             if control.state.lock().unwrap().pending_seek.is_some() {
@@ -422,15 +464,14 @@ pub(super) fn play_track(
         resampler.convert(&input, ch, step, gain, &mut converted);
         count += input.len() as u64;
         let span = micros(count.saturating_sub(resampler.delay() * ch as u64)) - base;
-        for (i, frames) in converted.chunks(FRAMES).enumerate() {
-            if !wait_for_space(control, output, limit)? {
+        let burst = if prime { 3 } else { 1 };
+        for (i, batch) in converted.chunks(burst * FRAMES).enumerate() {
+            let blocks = batch.len().div_ceil(FRAMES);
+            if !wait_for_space(control, output, limit + 1 - blocks)? {
                 continue 'produce;
             }
             let time = |n: usize| base + span * n as u64 / converted.len() as u64;
-            let mut b = Block::new(epoch, time(i * FRAMES));
-            b.len = frames.len();
-            b.end_us = time(i * FRAMES + b.len);
-            b.data[..frames.len()].copy_from_slice(frames);
+            let start = i * burst * FRAMES;
             let mut s = control.state.lock().unwrap();
             while s.paused && s.action == Action::Run && s.pending_seek.is_none() {
                 s = control.changed.wait(s).unwrap();
@@ -442,7 +483,7 @@ pub(super) fn play_track(
                 continue 'produce;
             }
             clock.paused.store(false, Release);
-            s.decoded_ms = b.end_us / 1000;
+            s.decoded_ms = time(start + batch.len()) / 1000;
             s.phase = Phase::Playing;
             if let Some(op) = trace {
                 op.mark(if rollback {
@@ -454,7 +495,19 @@ pub(super) fn play_track(
             if first {
                 startup::mark("submitted")
             }
-            output.push(b);
+            for (j, frames) in batch.chunks(FRAMES).enumerate() {
+                let at = start + j * FRAMES;
+                let mut b = Block::new(epoch, time(at));
+                b.len = frames.len();
+                b.end_us = time(at + b.len);
+                b.data[..b.len].copy_from_slice(frames);
+                output.push_batch(b, j + 1 == blocks);
+            }
+            if first || trace.is_some() {
+                trace
+                    .unwrap_or_else(Trace::current)
+                    .value("pcm_submitted_frames", batch.len() as u64);
+            }
             submitted = true;
             if let Some(op) = trace.take() {
                 if output.headless() {

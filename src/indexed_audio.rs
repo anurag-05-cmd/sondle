@@ -404,10 +404,10 @@ impl IndexedAudio {
         }
     }
 
-    pub(super) fn new_fragment(&self, ms: u64) -> Option<u64> {
+    pub(super) fn new_fragment(&self, ms: u64) -> Option<(u64, u64)> {
         if let Access::Dash { index, base, .. } = &self.access {
             let anchor = index.anchor(ms.saturating_sub(self.preroll()));
-            return (anchor != *base).then(|| index.offset(anchor));
+            return (anchor != *base).then(|| (index.offset(anchor), index.seek_span(anchor, ms)));
         }
         None
     }

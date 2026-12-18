@@ -17,6 +17,10 @@ use reqwest::header::{
     LAST_MODIFIED, RANGE,
 };
 pub use scheduler::runtime;
+
+pub fn warm_client() {
+    let _ = scheduler::client(false);
+}
 use std::future::{Future, poll_fn};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -205,6 +209,8 @@ pub struct ResumableReader {
     prefix_only: bool,
     seek_requests: u8,
     seek_started: Option<std::time::Instant>,
+    playback_ticket: bool,
+    seek_span: u64,
     pub index_range: Option<(u64, u64)>,
     retain: bool,
     history_disabled: bool,
@@ -307,6 +313,17 @@ impl ResumableReader {
         expected: Option<(u64, String)>,
         denial: TicketDenial,
     ) -> io::Result<Self> {
+        Self::open_ticket(url, cancel, headers, expected, denial, None)
+    }
+
+    pub(crate) fn open_ticket(
+        url: &str,
+        cancel: Cancellation,
+        headers: reqwest::header::HeaderMap,
+        expected: Option<(u64, String)>,
+        denial: TicketDenial,
+        playback_rate: Option<u64>,
+    ) -> io::Result<Self> {
         cancel.check()?;
         let url = reqwest::Url::parse(url).map_err(|_| protocol("invalid media URL"))?;
         let local = matches!(url.host_str(), Some("127.0.0.1" | "[::1]"));
@@ -330,7 +347,6 @@ impl ResumableReader {
             url,
             cancel,
             failure: Arc::default(),
-            expected,
             identity: None,
             offset: 0,
             block_start: 0,
@@ -346,6 +362,9 @@ impl ResumableReader {
             prefix_only: false,
             seek_requests: 0,
             seek_started: None,
+            playback_ticket: playback_rate.is_some() && expected.is_some(),
+            seek_span: BLOCK,
+            expected,
             index_range: None,
             retain: true,
             history_disabled: false,
@@ -358,6 +377,7 @@ impl ResumableReader {
             metrics: Metrics::default(),
         };
         crate::startup::mark("client_ready");
+        reader.set_bitrate(playback_rate.unwrap_or_default());
         reader.fetch()?;
         if reader.webm() && reader.retain {
             reader.cues = cues::Cues::probe(reader.pending.get_ref(), reader.byte_len());
@@ -492,7 +512,7 @@ impl ResumableReader {
     /// Stage the first indexed fragment before touching the active demuxer.
     /// On failure the original cursor, PCM and in-flight sequential work stay
     /// live. A ticket refusal still forbids all further network transfers.
-    pub fn stage_fragment(&mut self, at: u64) -> io::Result<()> {
+    pub fn stage_fragment(&mut self, at: u64, span: u64) -> io::Result<()> {
         self.expire_history();
         self.cancel.check()?;
         if let Some(reason) = self.denial() {
@@ -500,6 +520,9 @@ impl ResumableReader {
         }
         if self.failure.get().is_some() || at >= self.byte_len() {
             return Err(protocol("cannot stage fragment"));
+        }
+        if self.retain && self.playback_ticket {
+            self.cache.pin(at);
         }
         if self.retain
             && (self.cache.next(at) == Some(at)
@@ -521,7 +544,11 @@ impl ResumableReader {
         crate::startup::measure("stage_fragment", at);
         // fetch validates the complete range before changing identity or
         // pending. Unlike Read, a failed probe is not a decoder failure.
+        if self.playback_ticket {
+            self.seek_span = span.clamp(BLOCK, 256 * 1024);
+        }
         let result = self.fetch();
+        self.seek_span = BLOCK;
         self.offset = previous;
         if let Err(error) = result {
             self.pending = old;
@@ -769,8 +796,18 @@ impl ResumableReader {
         if self.pending.get_ref().is_empty() {
             self.cache.through(self.offset)
         } else {
-            self.block_start + self.pending.get_ref().len() as u64
+            let end = self.block_start + self.pending.get_ref().len() as u64;
+            if self.retain && self.playback_ticket {
+                self.cache.through(end)
+            } else {
+                end
+            }
         }
+    }
+    pub fn urgent_after_seek(&self) -> bool {
+        self.playback_ticket
+            && self.forward_boundary().saturating_sub(self.offset) * 1000 / self.bytes_per_second
+                < 1500
     }
     fn replenish(&mut self) {
         if self.seek_started.is_some() || self.ahead.is_some() {
@@ -905,7 +942,11 @@ impl ResumableReader {
                 self.ahead = None;
             }
             self.expire_history();
+            let lookup = std::time::Instant::now();
             let hit = self.cache.get(self.offset, out);
+            if self.seek_started.is_some() {
+                crate::startup::measure("cache_lookup_us", lookup.elapsed().as_micros() as u64);
+            }
             if hit != 0 {
                 self.metrics.cache_hits += 1;
                 crate::startup::measure("seek_cache_hit", self.offset);
@@ -1066,6 +1107,7 @@ async fn fetch_block(
         crate::startup::measure("range_start", start);
         crate::startup::measure("range_end", end);
         crate::startup::measure("received_bytes", metrics.received_bytes);
+        let hop = std::time::Instant::now();
         let response = request.send().await.map_err(|error| {
             if error.is_timeout() || error.is_connect() || error.is_request() {
                 crate::startup::mark(if error.is_timeout() {
@@ -1078,6 +1120,7 @@ async fn fetch_block(
                 protocol("media request failed")
             }
         })?;
+        crate::startup::measure("hop_headers_us", hop.elapsed().as_micros() as u64);
         crate::startup::measure("range_headers", response.status().as_u16().into());
         if !matches!(response.status().as_u16(), 302 | 307 | 308) {
             break response;
@@ -1102,6 +1145,7 @@ async fn fetch_block(
         };
         hops += 1;
         metrics.requests += 1;
+        crate::startup::measure("redirect_elapsed_us", sent.elapsed().as_micros() as u64);
         crate::startup::mark("media_redirect");
         target = next;
     };
@@ -1206,6 +1250,7 @@ async fn fetch_block(
     }
     // A fragmented first response should never grow the buffer past one block.
     // The validated span above bounds expected by the selected block size.
+    let body_start = std::time::Instant::now();
     bytes.reserve_exact(expected as usize);
     while let Some(chunk) = match response.chunk().await {
         Ok(chunk) => chunk,
@@ -1217,6 +1262,7 @@ async fn fetch_block(
         }
     } {
         if bytes.is_empty() {
+            crate::startup::measure("first_body_us", sent.elapsed().as_micros() as u64);
             crate::startup::mark("range_body");
         }
         metrics.received_bytes += chunk.len() as u64;
@@ -1233,6 +1279,8 @@ async fn fetch_block(
         return Err(transient("short range body"));
     }
     metrics.verified_blocks += 1;
+    crate::startup::measure("body_us", body_start.elapsed().as_micros() as u64);
+    crate::startup::measure("range_total_us", sent.elapsed().as_micros() as u64);
     crate::startup::measure("range_ready", expected);
     Ok(cacheable)
 }

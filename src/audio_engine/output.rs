@@ -88,11 +88,16 @@ impl Output {
         self.clock.queued.load(Acquire) as usize
     }
     pub fn push(&mut self, b: Block) {
+        self.push_batch(b, true);
+    }
+    pub fn push_batch(&mut self, b: Block, release: bool) {
         let n = b.len;
         self.clock.queued.fetch_add(1, Release);
         // Capacity checked before producing. The consumer can only free space.
         assert!(self.tx.push(b).is_ok());
-        self.clock.running.store(true, Release);
+        if release {
+            self.clock.running.store(true, Release);
+        }
         if let Some(reader) = &mut self.soft {
             let got = if let Some((frames, hash)) = &mut self.proof {
                 reader.render(n, |_, samples| {

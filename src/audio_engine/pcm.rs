@@ -36,6 +36,7 @@ pub struct Clock {
     pub paused: AtomicBool,
     pub running: AtomicBool,
     pub underruns: AtomicU64,
+    pub starved_epoch: AtomicU64,
     pub first_pull_us: AtomicU64,
     pub starved_frames: AtomicU64,
     pub queued: AtomicU64,
@@ -107,8 +108,10 @@ impl Reader {
             }
             let Some(b) = &self.block else {
                 if c.running.load(Acquire) && !c.paused.load(Acquire) {
-                    c.underruns.fetch_add(1, Relaxed);
+                    c.starved_epoch
+                        .store(c.epoch.load(Acquire) & !ARMED, Relaxed);
                     c.starved_frames.fetch_add((frames - done) as u64, Relaxed);
+                    c.underruns.fetch_add(1, Release);
                 }
                 break;
             };
@@ -170,6 +173,21 @@ mod tests {
         b.data[..4].fill([id as f32; 2]);
         c.queued.fetch_add(1, Relaxed);
         assert!(p.push(b).is_ok());
+    }
+    #[test]
+    fn prime_before_first_variable_callback() {
+        let c = Arc::new(Clock::default());
+        let (mut tx, mut rx) = ring(c.clone());
+        let epoch = c.invalidate();
+        for _ in 0..3 {
+            send(&mut tx, &c, epoch);
+            assert_eq!(rx.render(9, |_, _| panic!()), 0);
+            assert_eq!(c.position(epoch), None);
+        }
+        c.running.store(true, Release);
+        assert_eq!(rx.render(9, |_, s| assert_eq!(s, [1.; 2])), 9);
+        assert_eq!(c.underruns.load(Acquire), 0);
+        assert_eq!(c.queued.load(Acquire), 1);
     }
     #[test]
     fn partial_pause_and_stale_suffix() {
