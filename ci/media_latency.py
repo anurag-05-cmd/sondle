@@ -168,6 +168,9 @@ def gestures(root,app,server,kind,duration_ms=190000):
                     # Wait until the window has received the last SetCursorPos.
                     # The timing interval starts at the subsequent button-up.
                     wait(lambda s:s["held_seek"] and abs(s["preview"]-target)<.004)
+                    if i==2:
+                        time.sleep(.35)
+                        wait(lambda s:s["held_seek"] and s["commits"]==i)
                 finally:user.mouse_event(4,0,0,0,0)
                 wait(lambda s:s["commits"]==i+1 and not s["pending"] and abs(s["position"]-target*duration_ms)<1500)
             assert not task.done() and server.background>5, "missing transfer overlap"

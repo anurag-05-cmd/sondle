@@ -4,6 +4,14 @@ This unsigned Windows x64 experiment uses a separate profile. Run the EXE
 directly or extract the portable ZIP. The optional per-user installer has a separate application ID.
 There is no automatic update. See AUDIO-V2.md for opt-in import. Keep the stable installation.
 
+## Experimental 7
+
+Scrub movement now offers an uncommitted target after 100 ms of dwell. The engine caches one verified target range at a time, using the original AAC segment coordinates or WebM cue offsets. It continues to play until release. The engine warms missing small indexes, keeps one urgent forward transfer and can gradually fill ordinary tracks up to about 90 seconds ahead after two seconds of healthy playback. Paused seeks keep their separate prepared position. Consumer acknowledgement requires a matching epoch while running. No-store and expired representations are excluded from predictions.
+
+See instant.json for 112 s jumps with zero or 420 ms of preparation on absolute and relative AAC plus front and tail WebM indexes. Movement, network transfer and release time are distinct. A short drag or unsupported index can still require a network request. A 64 KiB transfer at 256 KiB/s alone costs 250 ms before RTT.
+
+On a local optimized Windows cache probe, the original 154-page slab committed 5.91 MB after two pages versus 0.91 MB for lazy storage. Total working set was similar at 4.74 and 4.73 MB. The lazy track eventually held all 154 pages with 4,000/4,000 hits, compared with 3,324 for a 128-page window. At full occupancy it cost 5.97 MB commit versus 5.92 MB and 8.45 vs 5.64 ms per 4,000 page reads in single runs. Slabs remain for tracks up to 1 MiB. Long media retain the rolling window. Process numbers include the harness. Allocator fragmentation was not measured independently. The shared 160-page limit excludes transport staging, including one additional speculative block up to 64 KiB and up to 4,096 cue hints.
+
 ## Experimental 6
 
 One anonymous playback visitor is initialized on relevant online search, with a shared connection pool, single-flight initialization and bounded failure backoff. Catalogue identity and credentials stay separate. The existing two resolver lanes, four tickets per lane and recording single-flight are retained. An eligible queue gets one predicted prefix after about a second of stable playback. Near the end the engine can open the indexed decoder against that prefix without further network reads. Promotion checks identity, restrictions and freshness. Local files participate. Direct third-party URLs and page-wide prediction are excluded. Repeat-one uses the normal path. See [Media3 preload prioritization](https://developer.android.com/media/media3/exoplayer/preloading-media/preloadmanager) for a related approach.

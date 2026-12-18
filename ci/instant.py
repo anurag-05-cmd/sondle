@@ -86,6 +86,32 @@ def profiles(server,app,data,targets,repeats):
     return rows
 
 
+def scrubs(server,app,packets):
+    rows={}
+    for key,data in [("absolute",dash("absolute")[0]),("relative",dash("relative")[0]),
+                     ("front",webm(packets)[0]),("tail",webm(packets,True)[0])]:
+        server.case=data,.060,1024*1024
+        server.policy="private, max-age=60"
+        server.jitter=.001
+        samples=[]
+        for action in ["","preview=112000,420,","preview=56000,preview=83000,preview=112000,420,"]:
+            ops=trial(server,app,"ready,900,"+action+"seek=112000,ready,100")
+            [op]=[o for o in ops if "seek_submitted" in o]
+            assert "seek_failed" not in op and abs(op["position"]-112000)<40,op
+            assert op["ranges"]==(0 if action else 1), (key,action,op,server.ranges)
+            assert len(server.ranges)<=3+(key=="tail"),(key,server.ranges)
+            assert any("scrub_anchor" in o for o in ops)==bool(action)
+            samples.append(dict(held_ms=420 if action else 0,release_ms=op["seek_mixer_pull"],
+                         requests=op["ranges"],foreground_bytes=op["verified_bytes"],
+                         total_requests=len(server.ranges),total_requested_bytes=sum(
+                         int(r.split("-")[1])-int(r.split("=")[1].split("-")[0])+1 for r in server.ranges)))
+        rows[key]=samples
+    server.policy="no-store"
+    ops=trial(server,app,"ready,900,preview=112000,400")
+    assert not any({"scrub_anchor","warm_index","fill_range"} & o.keys() for o in ops)
+    return rows
+
+
 def main():
     files=[Path(x).resolve() for x in sys.argv[1:4]]
     hashes=[hashlib.sha256(p.read_bytes()).hexdigest() for p in files]
@@ -98,6 +124,8 @@ def main():
         try:
             for key,app in zip(["stable","experimental4","candidate"],files):
                 player=report[key]={}
+                if key=="candidate":
+                    player["scrubs"]=scrubs(server,app,"packets.bin")
                 player["switch"]=switching(server,app,key=="candidate",6)
                 print(key,player["switch"],flush=True)
                 for name,data in (("aac",dash("relative")[0]),("opus",webm("packets.bin")[0])):
