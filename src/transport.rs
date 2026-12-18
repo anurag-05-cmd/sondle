@@ -1,6 +1,8 @@
 //! Strict resumable HTTP transport for explicitly authorized range sources.
 //! A complete block is validated before any bytes enter the decoder. No URL
 //! rewriting, authorization refresh, disk staging, or retry of denied requests.
+#[path = "audio_engine/access.rs"]
+mod access;
 #[path = "audio_engine/cache.rs"]
 mod cache;
 #[path = "audio_engine/cues.rs"]
@@ -325,7 +327,11 @@ impl ResumableReader {
         playback_rate: Option<u64>,
     ) -> io::Result<Self> {
         cancel.check()?;
-        let url = reqwest::Url::parse(url).map_err(|_| protocol("invalid media URL"))?;
+        let raw = url;
+        let url = reqwest::Url::parse(raw).map_err(|_| protocol("invalid media URL"))?;
+        if expected.is_some() {
+            crate::startup::measure("ticket_url_roundtrip", u64::from(url.as_str() == raw));
+        }
         let local = matches!(url.host_str(), Some("127.0.0.1" | "[::1]"));
         if !(url.scheme() == "https" || (url.scheme() == "http" && local))
             || url.host_str().is_none()
@@ -1149,6 +1155,18 @@ async fn fetch_block(
         crate::startup::mark("media_redirect");
         target = next;
     };
+    crate::startup::mark(match response.version() {
+        reqwest::Version::HTTP_2 => "http_2",
+        reqwest::Version::HTTP_11 => "http_11",
+        _ => "http_other",
+    });
+    if expected_version.is_some() {
+        access::observe(
+            &response,
+            (start, end),
+            identity.as_ref().map(|(_, tag)| tag),
+        );
+    }
     match response.status().as_u16() {
         206 => {}
         401 | 403 => {
@@ -1201,11 +1219,6 @@ async fn fetch_block(
     crate::startup::measure("representation_bytes", total);
     crate::startup::measure("returned_start", actual_start);
     crate::startup::measure("returned_end", actual_end);
-    crate::startup::mark(match response.version() {
-        reqwest::Version::HTTP_2 => "http_2",
-        reqwest::Version::HTTP_11 => "http_11",
-        _ => "http_other",
-    });
     let cacheable = freshness::evaluate(
         headers,
         std::time::SystemTime::now(),

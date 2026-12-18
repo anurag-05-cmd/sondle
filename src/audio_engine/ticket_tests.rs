@@ -70,8 +70,13 @@ fn origin_for(
             spans.push((a, b));
             if (spans.len() == 2 && matches!(fault, "403" | "429"))
                 || (a == 1_064_960 && fault == "deny-jump")
+                || (a == 892_928 && fault == "deny-ahead")
             {
-                let fault = if fault == "deny-jump" { "403" } else { fault };
+                let fault = if matches!(fault, "deny-jump" | "deny-ahead") {
+                    "403"
+                } else {
+                    fault
+                };
                 write!(
                     stream,
                     "HTTP/1.1 {fault} Refused\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -162,6 +167,46 @@ fn healthy_forward_transfer_escapes_the_small_range_loop() {
         server.join().unwrap(),
         [(0, 40959), (40960, 106495), (106496, 368639)]
     );
+}
+
+#[test]
+fn same_forward_span_distinguishes_denial_from_success_and_eof() {
+    // Reproduce the last two ranges of the sequential Windows failure.
+    // Both origins get the same If-Range and byte coordinates.
+    for fault in ["deny-ahead", ""] {
+        let (mut r, server) = origin_for(FRESH, fault, 3, Some(131072));
+        r.seek(SeekFrom::Start(630_784)).unwrap();
+        r.read_exact(&mut vec![0; 200_000]).unwrap();
+        r.throughput = 1_000_000;
+        r.stream();
+        wait(r.ahead.as_ref().unwrap());
+        assert_eq!(
+            server.join().unwrap(),
+            [(0, 40959), (630_784, 892_927), (892_928, 1_155_071)]
+        );
+        // Finish the verified block regardless of the next HTTP status.
+        let mut tail = vec![0; 62_144];
+        r.read_exact(&mut tail).unwrap();
+        assert!(tail.iter().all(|v| *v == (630_784 % 251) as u8));
+        assert_eq!(r.stream_position().unwrap(), 892_928);
+        let mut sample = [0];
+        if fault.is_empty() {
+            assert_eq!(r.read(&mut sample).unwrap(), 1);
+            assert_eq!(sample[0], (892_928 % 251) as u8);
+            assert!(r.denial().is_none());
+        } else {
+            assert_eq!(r.denial(), Some(ProviderError::MediaForbidden));
+            for _ in 0..2 {
+                assert_eq!(
+                    r.read(&mut sample).unwrap_err().kind(),
+                    io::ErrorKind::PermissionDenied
+                );
+            }
+            assert_eq!(r.metrics().requests, 3);
+            assert_eq!(r.metrics().retries, 0);
+            assert!(!r.at_end());
+        }
+    }
 }
 
 fn wait(job: &scheduler::Flight) {

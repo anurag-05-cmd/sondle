@@ -423,7 +423,21 @@ pub(super) fn play_track(
             if control.state.lock().unwrap().pending_seek.is_some() {
                 continue;
             }
-            startup::mark("decoder_packet_failure");
+            // The demuxer also returns a packet error when its byte source
+            // stops at a refused range. Do not diagnose that as codec failure.
+            let refused = match completion {
+                media::Completion::Http(reader, _) => {
+                    let reader = reader.lock().unwrap();
+                    reader.failure.get() == Some(&std::io::ErrorKind::PermissionDenied)
+                        && reader.denial().is_some()
+                }
+                _ => false,
+            };
+            startup::mark(if refused {
+                "media_read_refused"
+            } else {
+                "decoder_packet_failure"
+            });
             return Err(fault.into());
         }
         if input.is_empty() && resampler.delay() == 0 {
