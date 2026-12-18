@@ -69,7 +69,8 @@ enum Access {
     Dash {
         input: SharedInput,
         index: Index,
-        base: u64,
+        base: usize,
+        seconds: f64,
     },
 }
 
@@ -120,8 +121,12 @@ impl IndexedAudio {
                     input: shared.clone(),
                     index,
                     base: 0,
+                    seconds: 0.,
                 }
             } else {
+                if fragmented {
+                    veloce::startup::mark("sidx_unavailable_in_prefix");
+                }
                 if let Some(range) = range.filter(|&(_, end)| end <= len && end > n as u64) {
                     Access::Deferred {
                         input: shared.clone(),
@@ -177,7 +182,7 @@ impl IndexedAudio {
         let id = track.id;
         let params = &track.codec_params;
         let time_base = params.time_base.ok_or("missing audio time base")?;
-        let duration = params.n_frames.filter(|n| *n > 0).map(|n| {
+        let mut duration = params.n_frames.filter(|n| *n > 0).map(|n| {
             let t = time_base.calc_time(n);
             Duration::from_secs_f64(t.seconds as f64 + t.frac)
         });
@@ -220,6 +225,14 @@ impl IndexedAudio {
                 symphonia::default::get_codecs().make(params, &DecoderOptions::default())?,
             )
         };
+        let mut trim = 0.;
+        if let Access::Dash { index, .. } = &access {
+            let seconds = index.duration();
+            if seconds.is_finite() && seconds > 0. && seconds < 31_536_000. {
+                duration = Some(Duration::from_secs_f64(seconds));
+            }
+            trim = index.trim();
+        }
         let mut audio = Self {
             access,
             format,
@@ -234,6 +247,15 @@ impl IndexedAudio {
         };
         if !audio.packet()? {
             return Err("empty audio stream".into());
+        }
+        let mut discard = (trim * f64::from(audio.rate())).round() as usize;
+        while discard > 0 {
+            let n = discard.min(audio.samples().len() / usize::from(audio.channels()));
+            audio.offset = n * usize::from(audio.channels());
+            discard -= n;
+            if audio.offset == audio.samples().len() && !audio.packet()? {
+                return Err("edit exceeds stream".into());
+            }
         }
         Ok(audio)
     }
@@ -337,6 +359,9 @@ impl IndexedAudio {
             Access::Sequential => Ok(0.),
             Access::Deferred { input, len, range } => {
                 let pos = input.stream_position()?;
+                if range.1 > 256 * 1024 {
+                    return Err("index range exceeds budget".into());
+                }
                 let mut buf = vec![0; range.1 as usize];
                 input.rewind()?;
                 let result = input.read_exact(&mut buf);
@@ -351,6 +376,7 @@ impl IndexedAudio {
                     input: input.clone(),
                     index,
                     base: 0,
+                    seconds: 0.,
                 };
                 self.prepare_seek(ms)
             }
@@ -358,53 +384,42 @@ impl IndexedAudio {
                 // SeekHead may point to Cues at EOF. Follow it only on the
                 // first actual seek, then keep the indexed reader.
                 input.rewind()?;
-                let format = Self::range_format(Box::new(input.clone()), *len, true, true)?;
+                let format = Self::range_format(Box::new(input.clone()), *len, true, true)
+                    .inspect_err(|_| veloce::startup::mark("webm_cues_probe_failed"))?;
                 self.format = format;
                 self.access = Access::Sequential;
                 veloce::startup::mark("webm_index");
                 Ok(0.)
             }
-            Access::Dash { input, index, base } => {
+            Access::Dash {
+                input,
+                index,
+                base,
+                seconds,
+            } => {
                 let anchor = index.anchor(ms);
-                if anchor.0 != *base {
-                    // Rebase just the demuxer. Reuse decoder, transport, PCM
-                    // allocation and the original output device.
+                if anchor != *base {
                     let old = input.stream_position()?;
-                    let make = || -> crate::Result<_> {
-                        if let Some((window, len)) = index.window(input.clone(), anchor)? {
-                            let format = Self::range_format(Box::new(window), len, false, false)?;
-                            Ok(Some(format))
-                        } else {
-                            Ok(None)
+                    let result = index.window(input.clone(), anchor).inspect_err(|e| {
+                        if e.kind() != io::ErrorKind::Unsupported {
+                            veloce::startup::mark("sidx_metadata_io")
+                        }
+                    });
+                    let (window, at) = match result {
+                        Ok(part) => part,
+                        Err(error) => {
+                            input.seek(io::SeekFrom::Start(old))?;
+                            return Err(error.into());
                         }
                     };
-                    match make() {
-                        Ok(Some(format)) => {
-                            self.format = format;
-                            *base = anchor.0;
-                            veloce::startup::measure("sidx_jump", anchor.1);
-                        }
-                        Ok(None) => {
-                            // Unsupported layout. Return to the complete
-                            // representation and the original accurate path.
-                            input.rewind()?;
-                            self.format = Self::range_format(
-                                Box::new(input.clone()),
-                                index.length,
-                                false,
-                                false,
-                            )?;
-                            self.access = Access::Sequential;
-                            veloce::startup::mark("sidx_rejected");
-                            return Ok(0.);
-                        }
-                        Err(e) => {
-                            input.seek(io::SeekFrom::Start(old))?;
-                            return Err(e);
-                        }
-                    }
+                    let format = Self::range_format(Box::new(window), index.length, false, false)
+                        .inspect_err(|_| veloce::startup::mark("sidx_probe_failed"))?;
+                    self.format = format;
+                    *seconds = at;
+                    *base = anchor;
+                    veloce::startup::measure("sidx_jump", index.offset(anchor));
                 }
-                Ok(index.seconds(*base))
+                Ok(*seconds - index.trim())
             }
         }
     }
@@ -419,13 +434,24 @@ impl IndexedAudio {
         let base = self.prepare_seek(target)?;
         let relative = (target as f64 / 1000.0 - base).max(0.);
         let time = Time::new(relative as u64, relative.fract());
-        let found = self.format.seek(
-            SeekMode::Accurate,
-            SeekTo::Time {
-                time,
-                track_id: Some(self.track),
-            },
-        )?;
+        veloce::startup::mark("decoder_seek");
+        let found = self
+            .format
+            .seek(
+                SeekMode::Accurate,
+                SeekTo::Time {
+                    time,
+                    track_id: Some(self.track),
+                },
+            )
+            .inspect_err(|_| {
+                veloce::startup::mark(if matches!(self.decoder, AudioDecoder::Opus { .. }) {
+                    "webm_seek_failed"
+                } else {
+                    "mp4_seek_failed"
+                })
+            })?;
+        veloce::startup::mark("decoder_reset");
         match &mut self.decoder {
             AudioDecoder::Native(decoder) => decoder.reset(),
             AudioDecoder::Opus { decoder, skip, .. } => {
