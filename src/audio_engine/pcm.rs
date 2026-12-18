@@ -113,7 +113,7 @@ impl Reader {
                 break;
             };
             let current = c.epoch.load(Acquire);
-            if current & ARMED != 0 && b.epoch > current & !ARMED {
+            if current & ARMED != 0 && b.epoch > (current & !ARMED) {
                 if c.paused.load(Acquire) || !c.running.load(Acquire) {
                     break;
                 }

@@ -141,48 +141,6 @@ fn stream<T: cpal::SizedSample + cpal::FromSample<f32>>(
     )
 }
 
-/// Continuous fractional source phase across block boundaries. Reset on seek.
-#[derive(Default)]
-pub struct Resampler {
-    previous: Option<[f32; 2]>,
-    next: f64,
-    pub gain: f32,
-}
-impl Resampler {
-    pub fn convert(
-        &mut self,
-        src: &[f32],
-        ch: usize,
-        step: f64,
-        gain: f32,
-        out: &mut Vec<[f32; 2]>,
-    ) {
-        out.clear();
-        for s in src.chunks_exact(ch) {
-            let mut curr = [s[0], s[1.min(ch - 1)]];
-            if ch > 2 {
-                for (i, &sample) in s.iter().enumerate().skip(2) {
-                    if i == 2 {
-                        curr[0] += sample * 0.707;
-                        curr[1] += sample * 0.707
-                    } else if i != 3 {
-                        curr[i % 2] += sample * 0.5
-                    }
-                }
-            }
-            let prev = self.previous.replace(curr).unwrap_or(curr);
-            while self.next <= 0. {
-                let a = (1. + self.next) as f32;
-                self.gain += (gain - self.gain) * 0.01;
-                if (gain - self.gain).abs() < 1e-5 {
-                    self.gain = gain
-                }
-                out.push(std::array::from_fn(|i| {
-                    ((prev[i] + (curr[i] - prev[i]) * a) * self.gain).clamp(-1., 1.)
-                }));
-                self.next += step;
-            }
-            self.next -= 1.;
-        }
-    }
-}
+#[path = "resampler.rs"]
+mod resampler;
+pub use resampler::Resampler;

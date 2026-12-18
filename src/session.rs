@@ -1679,6 +1679,54 @@ pub fn indexed_seek_smoke(path: &std::ffi::OsStr) -> crate::Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn queue_edits_on_either_side_of_consumer_boundary() {
+        let control = Control::default();
+        control.begin(1);
+        let old = control.clock.epoch.load(Ordering::Acquire);
+        let a = Entry::File("first.wav".into());
+        let b = Entry::File("second.wav".into());
+        let mut list = Playlist::from_entries(vec![a.clone(), b.clone()]);
+        list.advance(false);
+        let mut q = LiveQueue {
+            list: Arc::new(list),
+            boundary: None,
+            accepting: true,
+            skipped: 0,
+            skip_failed: false,
+            deferred_seek: None,
+        };
+        for edit in [true, false] {
+            let id = control.clock.reserve();
+            assert!(control.clock.arm(old));
+            q.boundary = Some(Boundary {
+                trace: Trace::default(),
+                old,
+                next: id,
+                cancel: Cancel::default(),
+            });
+            q.settle(&control, edit);
+            assert_eq!(q.list.current.as_ref().unwrap().entry, a);
+            if edit {
+                assert!(!control.clock.armed());
+                continue;
+            }
+            let (mut tx, mut reader) = pcm::ring(control.clock.clone());
+            let mut block = pcm::Block::new(id, 0);
+            block.len = 1;
+            block.end_us = 21;
+            control.clock.running.store(true, Ordering::Release);
+            control.clock.queued.store(1, Ordering::Release);
+            assert!(tx.push(block).is_ok());
+            assert_eq!(reader.render(1, |_, _| {}), 1);
+            q.settle(&control, true);
+            q.settle(&control, false);
+            assert_eq!(q.list.current.as_ref().unwrap().entry, b);
+            assert_eq!(q.list.history.len(), 1);
+            assert_eq!(control.clock.position(id), Some(21));
+        }
+    }
+
     fn preparation(
         entry: Entry,
         work: impl FnOnce(Cancel) -> OpenResult + Send + 'static,

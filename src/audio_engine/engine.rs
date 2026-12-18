@@ -338,7 +338,7 @@ pub(super) fn play_track(
             startup::mark("decoder_packet_failure");
             return Err(fault.into());
         }
-        if input.is_empty() {
+        if input.is_empty() && resampler.delay() == 0 {
             if control.state.lock().unwrap().pending_seek.is_some() {
                 continue;
             }
@@ -372,13 +372,15 @@ pub(super) fn play_track(
             op.mark("seek_decoded")
         }
         #[cfg(studio_frontend)]
-        dsp.process(&mut input, ch, rate, profile);
+        if !input.is_empty() {
+            dsp.process(&mut input, ch, rate, profile);
+        }
         let gain = control.volume.lock().unwrap().unwrap_or(1.);
         let step = f64::from(rate) * f64::from(speed) / f64::from(output.rate);
+        let base = micros(count.saturating_sub(resampler.delay() * ch as u64));
         resampler.convert(&input, ch, step, gain, &mut converted);
-        let base = micros(count);
         count += input.len() as u64;
-        let span = micros(count) - base;
+        let span = micros(count.saturating_sub(resampler.delay() * ch as u64)) - base;
         for (i, frames) in converted.chunks(FRAMES).enumerate() {
             if !wait_for_space(control, output, limit)? {
                 continue 'produce;

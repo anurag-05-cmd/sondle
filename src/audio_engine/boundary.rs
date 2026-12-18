@@ -46,6 +46,7 @@ fn render_prefix(
     dsp.process(&mut input, channels, rate, profile);
     let mut converted = Vec::with_capacity(6 * FRAMES);
     resampler.convert(&input, channels, step, gain, &mut converted);
+    let audible = frames as u64 - resampler.delay();
     Some((
         Lead {
             count: count as u64,
@@ -54,7 +55,7 @@ fn render_prefix(
             dsp,
         },
         converted,
-        frames as u64 * 1_000_000 / u64::from(rate),
+        audible * 1_000_000 / u64::from(rate),
     ))
 }
 
@@ -125,12 +126,16 @@ pub(crate) fn finish_queue(
                 while control.clock.armed() {
                     output.check()?;
                     let s = control.state.lock().unwrap();
-                    drop(
-                        control
-                            .changed
-                            .wait_timeout(s, Duration::from_millis(2))
-                            .unwrap(),
-                    );
+                    if s.paused && control.clock.armed() {
+                        drop(control.changed.wait(s).unwrap());
+                    } else {
+                        drop(
+                            control
+                                .changed
+                                .wait_timeout(s, Duration::from_millis(2))
+                                .unwrap(),
+                        );
+                    }
                 }
                 if control.clock.epoch.load(Acquire) == id {
                     let Input::Ready(_, lead) = &mut seed.input else {
