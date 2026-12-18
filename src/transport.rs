@@ -3,6 +3,8 @@
 //! rewriting, authorization refresh, disk staging, or retry of denied requests.
 #[path = "audio_engine/cache.rs"]
 mod cache;
+#[path = "audio_engine/cues.rs"]
+mod cues;
 #[path = "audio_engine/freshness.rs"]
 mod freshness;
 use freshness::Policy;
@@ -193,6 +195,11 @@ pub struct ResumableReader {
     pending: io::Cursor<Vec<u8>>,
     cache: cache::Cache,
     ahead: Option<scheduler::Flight>,
+    warm: Option<scheduler::Flight>,
+    cues: Option<cues::Cues>,
+    latest_preview: Option<(u64, Option<u64>)>,
+    metadata_tried: bool,
+    last_fill: Option<std::time::Instant>,
     streaming: bool,
     prefix_only: bool,
     seek_requests: u8,
@@ -303,6 +310,11 @@ impl ResumableReader {
             pending: io::Cursor::new(Vec::new()),
             cache: Default::default(),
             ahead: None,
+            warm: None,
+            cues: None,
+            latest_preview: None,
+            metadata_tried: false,
+            last_fill: None,
             streaming: false,
             prefix_only: false,
             seek_requests: 0,
@@ -318,6 +330,9 @@ impl ResumableReader {
         };
         crate::startup::mark("client_ready");
         reader.fetch()?;
+        if reader.webm() && reader.retain {
+            reader.cues = cues::Cues::probe(reader.pending.get_ref(), reader.byte_len());
+        }
         Ok(reader)
     }
 
@@ -370,6 +385,7 @@ impl ResumableReader {
     pub fn disable_history(&mut self) {
         self.retain = false;
         self.cache = Default::default();
+        self.warm = None;
         self.ahead = None;
     }
     pub fn metrics(&self) -> Metrics {
@@ -440,6 +456,7 @@ impl ResumableReader {
         }
     }
     pub fn start_seek(&mut self) {
+        self.latest_preview = None;
         self.expire_history();
         if !self.retain {
             // A committed navigation cannot replay bytes held for the prior read.
@@ -489,15 +506,139 @@ impl ResumableReader {
             }
         }
         crate::startup::measure("retain_history", u64::from(self.retain));
+        let len = self.byte_len();
+        if let Some(cues) = &mut self.cues {
+            cues.observe(start, &reply.data, len);
+        }
         self.block_start = start;
         self.pending = io::Cursor::new(reply.data);
         Ok(())
     }
-    fn replenish(&mut self) {
-        if self.pending.get_ref().is_empty() || self.ahead.is_some() {
+    // This is an engine tick, never a device callback. A ready prediction
+    // goes through normal identity, policy and response checks, without
+    // disturbing the decoder cursor. At most one speculative range exists.
+    fn collect_warm(&mut self, required: bool) -> io::Result<()> {
+        let Some(mut job) = self.warm.take() else {
+            return Ok(());
+        };
+        if !required && !job.ready() {
+            self.warm = Some(job);
+            return Ok(());
+        }
+        if required {
+            crate::startup::mark("prediction_join");
+        }
+        let reply = job.wait(&self.cancel)?;
+        let saved = std::mem::take(&mut self.pending);
+        let old = self.block_start;
+        let result = self.accept(reply, job.start);
+        if result.is_ok() {
+            crate::startup::measure("prediction_verified", self.pending.get_ref().len() as u64);
+            self.archive();
+        }
+        self.pending = saved;
+        self.block_start = old;
+        result
+    }
+    pub fn prepare_bytes(&mut self, intent: Option<(u64, Option<u64>)>, stable: bool) {
+        self.expire_history();
+        if !self.streaming
+            || !self.promotable()
+            || commons(&self.url)
+            || self.cancel.superseded()
+            || self.cancel.background()
+            || self.cancel.0.seeking.load(Ordering::Acquire)
+        {
+            return;
+        }
+        // A running transfer may finish, but only the latest intent for
+        // this cursor can enqueue work. Seeking revokes pending intent.
+        if intent.is_some() {
+            self.latest_preview = intent;
+        }
+        if let Err(e) = self.collect_warm(false) {
+            crate::startup::mark("prediction_failed");
+            if e.kind() == io::ErrorKind::InvalidData {
+                let _ = self.failure.set(e.kind());
+            }
+            return;
+        }
+        if self.warm.is_some() || !self.promotable() || self.cancel.constrained() {
             return;
         }
         let end = self.block_start + self.pending.get_ref().len() as u64;
+        let ahead = self
+            .ahead
+            .as_ref()
+            .filter(|j| j.start == end)
+            .map_or(end, |j| j.end);
+        let metadata = self
+            .cues
+            .as_ref()
+            .and_then(cues::Cues::missing)
+            .or_else(|| {
+                self.index_range
+                    .filter(|&(_, b)| b <= 256 * 1024 && b > end)
+                    .map(|(a, _)| a.max(end))
+            });
+        let target = if let Some((ms, anchor)) = self.latest_preview.take() {
+            let Some(at) = anchor.or_else(|| self.cues.as_ref()?.anchor(ms)) else {
+                return;
+            };
+            crate::startup::measure("scrub_anchor", at);
+            at
+        } else if let Some(at) = metadata
+            && !self.metadata_tried
+        {
+            self.metadata_tried = true;
+            self.cache.pin(at);
+            crate::startup::measure("warm_index", at);
+            at
+        } else {
+            // Fill small recordings gradually after startup. Protect the
+            // active range and avoid preloading multi-hour sparse sources.
+            if !stable
+                || !self.cache.ordinary()
+                || self.throughput < self.bytes_per_second * 4
+                || self
+                    .last_fill
+                    .is_some_and(|t| t.elapsed() < Duration::from_millis(750))
+                || self.ahead.as_ref().is_some_and(|f| !f.ready())
+            {
+                return;
+            }
+            let at = self.cache.through(ahead.max(self.offset));
+            if at >= self.byte_len() || at.saturating_sub(self.offset) > self.bytes_per_second * 90
+            {
+                return;
+            }
+            self.last_fill = Some(std::time::Instant::now());
+            crate::startup::measure("fill_range", at);
+            at
+        };
+        if (self.block_start..end).contains(&target)
+            || self
+                .ahead
+                .as_ref()
+                .is_some_and(|j| (j.start..j.end).contains(&target))
+            || self.cache.next(target) == Some(target)
+        {
+            return;
+        }
+        if let Ok(job) = self.schedule(target, false, true) {
+            self.metrics.requests += 1;
+            self.warm = Some(job);
+        }
+    }
+    fn replenish(&mut self) {
+        if self.ahead.is_some() {
+            return;
+        }
+        let end = if self.pending.get_ref().is_empty() {
+            self.cache.through(self.offset)
+        } else {
+            self.block_start + self.pending.get_ref().len() as u64
+        };
         let remaining = end.saturating_sub(self.offset);
         // One forward transfer only. Allow at least four seconds of lead
         // or two recent transfer times, including admission and body latency.
@@ -525,7 +666,10 @@ impl ResumableReader {
             "ahead_renewal"
         } else if end >= self.byte_len() {
             "ahead_end"
-        } else if self.offset < self.block_start || self.offset > end || remaining > watermark {
+        } else if (!self.pending.get_ref().is_empty() && self.offset < self.block_start)
+            || self.offset > end
+            || remaining > watermark
+        {
             "ahead_buffered"
         } else if self.cache.next(end) == Some(end) {
             "ahead_cached"
@@ -539,7 +683,11 @@ impl ResumableReader {
             self.last_decision = decision;
         }
         if matches!(decision, "ahead_playback" | "ahead_transient_only")
-            && let Ok(job) = self.schedule(end, true)
+            && !self
+                .warm
+                .as_ref()
+                .is_some_and(|f| (f.start..f.end).contains(&end))
+            && let Ok(job) = self.schedule(end, true, false)
         {
             crate::startup::measure(
                 "buffered_ms_estimate",
@@ -557,6 +705,18 @@ impl ResumableReader {
             self.archive();
             if let Some(reason) = self.denial() {
                 return Err(io::Error::new(io::ErrorKind::PermissionDenied, reason));
+            }
+            if self
+                .warm
+                .as_ref()
+                .is_some_and(|j| (j.start..j.end).contains(&self.offset))
+            {
+                match self.collect_warm(true) {
+                    Err(e) if e.kind() == io::ErrorKind::TimedOut => {
+                        crate::startup::mark("prediction_timeout")
+                    }
+                    r => r?,
+                }
             }
             if self.ahead.as_ref().is_some_and(|j| {
                 (self.retain && j.ready()) || j.start <= self.offset && self.offset < j.end
@@ -666,7 +826,7 @@ impl ResumableReader {
             let cancel = self.cancel.clone();
             let started = std::time::Instant::now();
             let result = with_media_slot(&self.url.clone(), Some(&cancel), || {
-                let mut job = self.schedule(self.offset, false)?;
+                let mut job = self.schedule(self.offset, false, false)?;
                 let reply = job.wait(&cancel)?;
                 self.accept(reply, job.start)
             });

@@ -455,6 +455,8 @@ export component Studio inherits Window {
     in property <string> release-notes;
     in property <bool> hidden-track;
     in property <bool> can-hide;
+    callback anticipate(float);
+    changed scrub-preview => { if root.seeking { root.anticipate(root.scrub-preview); } }
     callback seek(float);
     callback seek-relative(int);
     in property <image> transfer-cover;

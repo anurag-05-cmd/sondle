@@ -354,6 +354,13 @@ impl IndexedAudio {
         self.failure.take()
     }
 
+    pub(super) fn prediction(&self, ms: u64) -> Option<u64> {
+        match &self.access {
+            Access::Dash { index, .. } => Some(index.offset(index.anchor(ms.saturating_sub(25)))),
+            _ => None,
+        }
+    }
+
     fn prepare_seek(&mut self, ms: u64) -> crate::Result<f64> {
         match &mut self.access {
             Access::Sequential => Ok(0.),

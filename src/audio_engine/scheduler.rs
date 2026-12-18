@@ -73,12 +73,12 @@ impl Flight {
     }
 }
 impl ResumableReader {
-    pub(super) fn schedule(&self, start: u64, ahead: bool) -> io::Result<Flight> {
+    pub(super) fn schedule(&self, start: u64, ahead: bool, predictive: bool) -> io::Result<Flight> {
         static ALL: Semaphore = Semaphore::const_new(3);
         static BACKGROUND: Semaphore = Semaphore::const_new(2);
         let cancel = self.cancel.clone();
         // The next range for current playback is foreground too.
-        let background = cancel.background();
+        let background = cancel.background() || predictive;
         let client = self.client.clone();
         let url = self.url.clone();
         let headers = self.headers.clone();
@@ -88,7 +88,9 @@ impl ResumableReader {
         if cancel.0.seeking.load(Ordering::Acquire) {
             next = Some(next.unwrap_or(u64::MAX).min(start.saturating_add(BLOCK)));
         }
-        let block = if commons(&url) {
+        let block = if predictive {
+            BLOCK
+        } else if commons(&url) {
             COMMONS_BLOCK
         } else if identity.is_none() && version.is_some() {
             16384
@@ -97,6 +99,12 @@ impl ResumableReader {
         } else {
             BLOCK
         };
+        if !predictive
+            && let Some(job) = &self.warm
+            && job.start > start
+        {
+            next = Some(next.unwrap_or(u64::MAX).min(job.start));
+        }
         let end = start
             .saturating_add(block)
             .min(next.unwrap_or(u64::MAX))

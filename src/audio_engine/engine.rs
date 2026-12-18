@@ -132,6 +132,8 @@ pub(super) fn play_track(
     #[cfg(studio_frontend)]
     let mut last_profile = None;
     let mut dry = clock.underruns.load(Relaxed);
+    let mut warm_at = started + Duration::from_millis(400);
+    let mut last_prediction: Option<u64> = None;
     'produce: loop {
         if let Some(t) = pull
             && clock.position(epoch).is_some()
@@ -147,6 +149,32 @@ pub(super) fn play_track(
             return Ok(None);
         }
         output.check()?;
+        if !first
+            && !control.accelerated
+            && Instant::now() >= warm_at
+            && let media::Completion::Http(reader, _) = completion
+        {
+            warm_at = Instant::now() + Duration::from_millis(60);
+            let intent = control
+                .state
+                .lock()
+                .unwrap()
+                .preview
+                .take()
+                .filter(|ms| last_prediction.is_none_or(|prior| prior.abs_diff(*ms) >= 500))
+                .map(|ms| {
+                    last_prediction = Some(ms);
+                    let at = match &source {
+                        PlaybackDecoder::Indexed(decoder) => decoder.prediction(ms),
+                        _ => None,
+                    };
+                    (ms, at)
+                });
+            reader
+                .lock()
+                .unwrap()
+                .prepare_bytes(intent, started.elapsed() > Duration::from_secs(2));
+        }
         let request = {
             let mut s = control.state.lock().unwrap();
             s.pending_seek.take().map(|target| {
@@ -212,6 +240,8 @@ pub(super) fn play_track(
             epoch = clock.invalidate();
             clock.paused.store(s.paused, Release);
             s.epoch = epoch;
+            s.awaiting_pull = true;
+            last_prediction = None;
             s.anchor_ms = landed;
             s.decoded_ms = landed;
             count = landed * u64::from(rate) / 1000 * u64::from(channels);

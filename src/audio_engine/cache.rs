@@ -14,6 +14,8 @@ pub(super) struct Cache {
     full: [u64; 3],
     pages: Vec<Page>,
     tick: u64,
+    pinned: Option<u64>,
+    lazy_track: bool,
 }
 struct Page {
     id: u64,
@@ -32,12 +34,37 @@ impl Drop for Cache {
     }
 }
 impl Cache {
+    pub fn pin(&mut self, at: u64) {
+        self.pinned = Some(at / PAGE as u64);
+    }
+    pub fn ordinary(&self) -> bool {
+        self.lazy_track || !self.slab.is_empty()
+    }
+    pub fn through(&self, mut at: u64) -> u64 {
+        for _ in 0..LIMIT {
+            let Some(i) = self.find(at / PAGE as u64) else {
+                break;
+            };
+            let page = &self.pages[i];
+            let offset = (at % PAGE as u64) as usize;
+            let Some((_, end)) = page.spans.iter().find(|&&(a, b)| a <= offset && offset < b)
+            else {
+                break;
+            };
+            at += (*end - offset) as u64;
+        }
+        at
+    }
     pub fn initialized(&self) -> bool {
-        !self.pages.is_empty()
+        self.lazy_track || !self.pages.is_empty()
     }
     pub fn init(&mut self, len: u64) {
         let n = len.div_ceil(PAGE as u64);
-        if n <= LIMIT as u64 && reserve(n as usize) {
+        // Avoid committing the entire slab for a long track abandoned
+        // after the first range. Ordinary recordings can grow to 160 pages.
+        if (33..=LIMIT as u64).contains(&n) {
+            self.lazy_track = true;
+        } else if n <= 32 && reserve(n as usize) {
             self.slab = vec![0; len as usize];
             self.pages = (0..n)
                 .map(|id| Page {
@@ -63,8 +90,10 @@ impl Cache {
         if !self.slab.is_empty() {
             return None;
         }
-        // Keep at least 1 MiB available to a second reader during transitions.
-        if self.pages.len() < 128 && reserve(1) {
+        // Sparse podcasts leave 1 MiB free. A predicted prefix uses a
+        // separate 64 KiB staging block until foreground promotion.
+        let limit = if self.lazy_track { LIMIT } else { 128 };
+        if self.pages.len() < limit && reserve(1) {
             self.pages.push(Page {
                 id,
                 stamp: 0,
@@ -77,7 +106,11 @@ impl Cache {
             .pages
             .iter()
             .enumerate()
-            .filter(|(_, p)| p.id > 1 && p.id.abs_diff(active) > 1)
+            .filter(|(_, p)| {
+                p.id > 1
+                    && p.id.abs_diff(active) > 1
+                    && self.pinned.is_none_or(|id| p.id < id || p.id > id + 2)
+            })
             .min_by_key(|(_, p)| p.stamp)?
             .0;
         let p = &mut self.pages[i];
@@ -167,7 +200,7 @@ mod tests {
     use super::*;
     #[test]
     fn arbitrary_holes_evictions_and_overlaps() {
-        for len in [PAGE * 5 + 117, PAGE * 350] {
+        for len in [PAGE * 5 + 117, PAGE * 154, PAGE * 350] {
             let mut c = Cache::default();
             c.init(len as u64);
             let mut model = vec![0u8; len];

@@ -66,6 +66,8 @@ struct State {
     decoded_ms: u64,
     epoch: u64,
     anchor_ms: u64,
+    preview: Option<u64>,
+    awaiting_pull: bool,
     pending_seek: Option<u64>,
     indexed_ready: bool,
     seek_failed: bool,
@@ -216,6 +218,7 @@ impl Control {
             state.seek_failed = false;
             state.seek_trace = Trace::current().or_start("seek_command");
             state.seek_trace.value("seek_requested_ms", ms);
+            state.preview = None;
             state.pending_seek = Some(state.duration_ms.map_or(ms, |d| ms.min(d)));
             self.changed.notify_all();
         }
@@ -923,6 +926,16 @@ impl GuiPlayback {
     pub fn set_skip_failed(&self, enabled: bool) {
         self.queue.lock().unwrap().skip_failed = enabled;
     }
+    pub fn preview(&self, target: u64) {
+        let mut s = self.control.state.lock().unwrap();
+        if s.action == Action::Run
+            && s.track != 0
+            && s.pending_seek.is_none()
+            && s.phase == Phase::Playing
+        {
+            s.preview = Some(target);
+        }
+    }
     pub fn snapshot(&self) -> PlaybackSnapshot {
         let queue = self.queue.lock().unwrap();
         let state = self.control.state.lock().unwrap();
@@ -960,7 +973,10 @@ impl GuiPlayback {
             #[cfg(studio_frontend)]
             seek_pending: queue.deferred_seek.is_some()
                 || state.pending_seek.is_some()
-                || state.phase == Phase::Seeking,
+                || state.phase == Phase::Seeking
+                || (state.awaiting_pull
+                    && !state.paused
+                    && self.control.clock.position(state.epoch).is_none()),
             #[cfg(studio_frontend)]
             seek_failed: state.seek_failed,
         }
@@ -1555,6 +1571,7 @@ pub fn queue_probe(entries: Vec<Entry>, script: &str, headless: bool) -> crate::
                 }
                 startup::measure("paced_position_ms", s.decoded_ms);
             }
+            _ if step.starts_with("preview=") => queue.preview(step[8..].parse()?),
             _ if step.starts_with("seek=") => {
                 queue.command(PlaybackCommand::Seek(step[5..].parse()?))
             }
