@@ -40,7 +40,7 @@ jobs:
         foreach ($key in 'aac','opus','opus-tail') {
           $data = Get-Content "$key.json" -Raw | ConvertFrom-Json -AsHashtable
           if ($data.sha256[0] -ne '2ad2f0ac7d03e10333982ae352bb6637676120c7b7ebad88d8b8e37b090ab92b' -or $data.sha256[1] -ne $env:EXPECTED -or $data[$key].v2.repeat.seek_submitted.n -ne 100) { throw 'Incomplete or incorrect comparison' }
-          if ($data.sha256[2] -ne $proof.sha256[1] -or $data[$key].experimental2.cold.seek_mixer_pull.n -ne 100) { throw 'Missing previous release' }
+          if ($data.sha256[2] -ne $proof.sha256[1] -or $data[$key].experimental4.cold.seek_mixer_pull.n -ne 100) { throw 'Missing previous release' }
           $report[$key] = $data[$key]
         }
         $report | ConvertTo-Json -Depth 24 | Set-Content comparison.json -Encoding utf8
@@ -83,9 +83,10 @@ jobs:
         if ((Get-FileHash dist/Sondle-Audio-V2-Experimental.exe).Hash -ne $env:EXPECTED) { throw 'Artifact mismatch' }
         $head = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/heads/experimental/audio-engine-v2" --jq .object.sha
         if ($head -ne $env:GITHUB_SHA) { throw 'Candidate superseded' }
-        $tag = "audio-v2-experimental-$env:GITHUB_RUN_NUMBER"
+        $phase = 5
+        $tag = "audio-v2-experimental-$phase"
         $files = (Get-ChildItem dist -File).FullName
-        gh release create $tag @files --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --prerelease --latest=false --title "Sondle Audio Engine V2 Experimental #$env:GITHUB_RUN_NUMBER" --notes-file dist/AUDIO-V2-REPORT.md
+        gh release create $tag @files --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --prerelease --latest=false --title "Sondle Audio Engine V2 Experimental #$phase" --notes-file dist/AUDIO-V2-REPORT.md
 
         if ($LASTEXITCODE) { throw 'Release creation failed' }
         foreach ($file in Get-ChildItem dist -File) {

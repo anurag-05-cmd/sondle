@@ -111,19 +111,19 @@ def main():
     p=argparse.ArgumentParser()
     p.add_argument("baseline",type=Path)
     p.add_argument("candidate",type=Path)
-    p.add_argument("--experimental2", type=Path)
+    p.add_argument("--experimental4", type=Path)
     p.add_argument("--layout", choices=["aac", "opus", "opus-tail"])
     p.add_argument("--count",type=int,default=100)
     p.add_argument("--packets",default="packets.bin")
     p.add_argument("--report",default="comparison.json")
     args=p.parse_args()
     apps=[args.baseline.resolve(),args.candidate.resolve()]
-    if args.experimental2:
-        apps.append(args.experimental2.resolve())
+    if args.experimental4:
+        apps.append(args.experimental4.resolve())
     digests=[hashlib.sha256(a.read_bytes()).hexdigest() for a in apps]
     assert digests[0]==BASE
-    if args.experimental2:
-        assert digests[2]=="4098beaf6f0f04d4451cfb93643bb4f98bfc5e065e88428664323b7a17853452"
+    if args.experimental4:
+        assert digests[2]=="f0b59b275a21447830909a7d47cb0e86d31e96082e1cd52e8cc372ce74d4aefb"
     report={"sha256":digests,"method":"Synthetic loopback. Times are cumulative milliseconds from dispatch. "
             "Cold seeks use 22–38 ms jitter and 1 MiB/s. Memory peaks cover 5 s paced playback. "
             "CPU is sampled process time over accelerated audio including HTTP. No physical or live claim."}
@@ -135,7 +135,7 @@ def main():
                 if args.layout and args.layout != kind:
                     continue
                 report[kind]={}
-                for i,name in enumerate(["baseline","v2","experimental2"][:len(apps)]):
+                for i,name in enumerate(["baseline","v2","experimental4"][:len(apps)]):
                     print(kind,name,flush=True)
                     report[kind][name]=compare(apps[i],server,kind,*pair,args.count,i==1)
                     Path(args.report).write_text(json.dumps(report,indent=2),encoding="utf8")

@@ -15,7 +15,7 @@ jobs:
   diagnostic:
     if: inputs.mode != 'historical'
     runs-on: windows-2025
-    timeout-minutes: 35
+    timeout-minutes: 220
     steps:
     - uses: actions/checkout@v7
       with:
@@ -42,14 +42,14 @@ jobs:
         $hash = (Get-FileHash candidate/Sondle-Audio-V2-Experimental.exe).Hash
         if ("commit=$env:COMMIT" -notin (Get-Content candidate/provenance.txt) -or
             "sha256=$hash" -notin (Get-Content candidate/provenance.txt)) { throw 'Provenance mismatch' }
-    - run: python ci/soak_ranges.py candidate/Sondle-Audio-V2-Experimental.exe paced.jsonl --fragments 540
-      if: inputs.mode == 'endurance'
+    - run: python ci/soak_ranges.py candidate/Sondle-Audio-V2-Experimental.exe paced.jsonl --fragments ${{ inputs.mode == 'two-hours' && 3240 || 540 }}
+      if: inputs.mode == 'endurance' || inputs.mode == 'two-hours'
     - uses: actions/upload-artifact@v7.0.2
       with:
         name: paced-results
         path: paced.jsonl
         retention-days: 30
-      if: inputs.mode == 'endurance'
+      if: inputs.mode == 'endurance' || inputs.mode == 'two-hours'
     - if: inputs.mode == 'live'
       env:
         AUTHORIZED_ID: ${{ vars.VELOCE_AUTHORIZED_YOUTUBE_ID }}
@@ -65,6 +65,7 @@ jobs:
         type: choice
         options:
         - endurance
+        - two-hours
         - historical
         - live
         required: true

@@ -389,9 +389,9 @@ jobs:
         if ((Get-FileHash veloce.exe).Hash -ne $env:EXPECTED) { throw 'Candidate mismatch' }
         gh release download v0.2.4 --pattern veloce.exe --dir baseline
         if ($LASTEXITCODE -or (Get-FileHash baseline/veloce.exe).Hash -ne '2ad2f0ac7d03e10333982ae352bb6637676120c7b7ebad88d8b8e37b090ab92b') { throw 'Baseline mismatch' }
-        gh release download audio-v2-experimental-2 --pattern Sondle-Audio-V2-Experimental.exe --dir baseline
-        if ($LASTEXITCODE -or (Get-FileHash baseline/Sondle-Audio-V2-Experimental.exe).Hash -ne '4098beaf6f0f04d4451cfb93643bb4f98bfc5e065e88428664323b7a17853452') { throw 'Experimental 2 mismatch' }
-    - run: python -u ci/audio_v2.py baseline/veloce.exe veloce.exe --experimental2 baseline/Sondle-Audio-V2-Experimental.exe --layout ${{ matrix.layout }} --report ${{ matrix.layout }}.json
+        gh release download audio-v2-experimental-4 --pattern Sondle-Audio-V2-Experimental.exe --dir baseline
+        if ($LASTEXITCODE -or (Get-FileHash baseline/Sondle-Audio-V2-Experimental.exe).Hash -ne 'f0b59b275a21447830909a7d47cb0e86d31e96082e1cd52e8cc372ce74d4aefb') { throw 'Experimental 4 mismatch' }
+    - run: python -u ci/audio_v2.py baseline/veloce.exe veloce.exe --experimental4 baseline/Sondle-Audio-V2-Experimental.exe --layout ${{ matrix.layout }} --report ${{ matrix.layout }}.json
     - uses: actions/upload-artifact@v7.0.2
       with:
         name: v2-comparison-${{ matrix.layout }}
@@ -422,8 +422,8 @@ jobs:
         if ((Get-FileHash veloce.exe).Hash -ne $env:EXPECTED) { throw 'Candidate mismatch' }
         gh release download v0.2.4 --pattern veloce.exe --dir baseline
         if ($LASTEXITCODE -or (Get-FileHash baseline/veloce.exe).Hash -ne '2ad2f0ac7d03e10333982ae352bb6637676120c7b7ebad88d8b8e37b090ab92b') { throw 'Baseline mismatch' }
-        gh release download audio-v2-experimental-2 --pattern Sondle-Audio-V2-Experimental.exe --dir baseline
-        if ($LASTEXITCODE -or (Get-FileHash baseline/Sondle-Audio-V2-Experimental.exe).Hash -ne '4098beaf6f0f04d4451cfb93643bb4f98bfc5e065e88428664323b7a17853452') { throw 'Experimental 2 mismatch' }
+        gh release download audio-v2-experimental-4 --pattern Sondle-Audio-V2-Experimental.exe --dir baseline
+        if ($LASTEXITCODE -or (Get-FileHash baseline/Sondle-Audio-V2-Experimental.exe).Hash -ne 'f0b59b275a21447830909a7d47cb0e86d31e96082e1cd52e8cc372ce74d4aefb') { throw 'Experimental 4 mismatch' }
     - run: python -u ci/reliability.py veloce.exe baseline/veloce.exe baseline/Sondle-Audio-V2-Experimental.exe
     - uses: actions/upload-artifact@v7.0.2
       with:

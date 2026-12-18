@@ -10,7 +10,7 @@ import json
 import subprocess
 import time
 import hashlib
-from audio_v2 import BASE
+from audio_v2 import BASE, stats
 
 from fragmented_fixture import box, full, u32, children, child, fragmented_aac
 from bench_ranges import Handler
@@ -182,6 +182,48 @@ def proof(app, server, addr):
     return summary
 
 
+def faults(app,server,addr):
+    import re
+    data,seconds=dash("absolute")
+    server.policy="private, max-age=300, must-revalidate"
+    server.case=(data,0,0)
+    hits=operations(app,server,addr,[91000,210000,91000])
+    assert hits[-1]["ranges"]==0 and hits[-1]["position"]==91000,hits[-1]
+    server.policy="max-age=1"
+    r=run(app,["queue-probe","ready,seek=91000,ready,seek=210000,ready,1150,seek=91000,ready,50",addr])
+    ops=[o for o in r["operations"] if "seek_submitted" in o]
+    assert not r["code"] and len(ops)==3 and ops[-1]["ranges"]>0 and ops[-1]["position"]==91000,ops
+    server.policy="no-store"
+    cases={}
+    for t in [45,59,60,61,65,90,120]:
+        # Corrupt a complete fragment header at or after the requested time.
+        i=round(t*108/seconds) + int(t==61)
+        at=list(re.finditer(b"moof",data))[i].start()-4
+        server.case=(data[:at]+u32(4)+data[at+4:],.005,0)
+        target=round(i*seconds*1000/108)-650
+        r=run(app,["queue-probe",f"ready,seek={target},ready,failed",addr,addr+"/never"],timeout=12)
+        assert r["code"]==0 and not r["completed"],(t,r["code"],r["error"])
+        reports=Path(os.environ["LOCALAPPDATA"])/"SondleAudioV2"/"diagnostics"
+        latest=max(reports.glob("audio-*.json"))
+        events=json.loads(latest.read_bytes())["events"]
+        reasons={e[2]:e[3] for e in events}
+        assert "decoder_failure" in reasons and "queue_natural" not in reasons,reasons
+        assert abs(reasons["last_consumed_ms"]-target-650)<40,reasons
+        cases[t]=reasons["last_consumed_ms"]
+    server.policy=""
+    server.case=(data,.100,0)
+    cancellations=[]
+    for _ in range(5):
+        r=run(app,["queue-probe","20,next,"*24+"ready,100",*[addr+str(i) for i in range(25)]])
+        assert not r["code"],r["error"]
+        cancellations.extend(o["cancel_done"]-o["cancel_start"] for o in r["operations"]
+                             if "cancel_start" in o and "cancel_done" in o)
+    assert len(cancellations)>=100,len(cancellations)
+    result=dict(failures_preserved_ms=cases,cancel_ms=stats(cancellations),fresh_repeat=hits[-1]["ranges"],expired_repeat=ops[-1]["ranges"])
+    print("Freshness, shutdown and malformed fragment checks",result,flush=True)
+    return result
+
+
 def paced(app, server, addr):
     data,seconds=dash("absolute")
     server.case=(data,.075,512*1024)
@@ -224,14 +266,16 @@ if __name__ == "__main__":
     exe=Path(sys.argv[1]).resolve()
     if len(sys.argv)==2:
         serve(exe,proof)
+        serve(exe,faults)
     else:
         stable,previous=[Path(f).resolve() for f in sys.argv[2:4]]
         digests=[hashlib.sha256(f.read_bytes()).hexdigest() for f in [stable,previous,exe]]
-        assert digests[:2]==[BASE,"4098beaf6f0f04d4451cfb93643bb4f98bfc5e065e88428664323b7a17853452"]
+        assert digests[:2]==[BASE,"f0b59b275a21447830909a7d47cb0e86d31e96082e1cd52e8cc372ce74d4aefb"]
         summary={"sha256":digests,"layouts":serve(exe,proof)}
-        for label,file in zip(["stable","experimental2","candidate"],[stable,previous,exe]):
+        for label,file in zip(["stable","experimental4","candidate"],[stable,previous,exe]):
             summary[label]=serve(file,history)
         for target,op in zip((91000,120000,209000),summary["candidate"]):
             assert "sidx_jump" in op and op["ranges"]<=2 and op["verified_bytes"]<=131072 and abs(op["position"]-target)<35,op
+        summary["faults"]=serve(exe,faults)
         summary["paced"]=serve(exe,paced)
         Path("reliability.json").write_text(json.dumps(summary,indent=2),encoding="utf8")

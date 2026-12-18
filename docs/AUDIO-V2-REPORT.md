@@ -4,7 +4,11 @@ This unsigned Windows x64 experiment uses a separate profile. Run the EXE
 directly or extract the portable ZIP. The optional per-user installer has a separate application ID.
 There is no automatic update. See AUDIO-V2.md for opt-in import. Keep the stable installation.
 
-## Playback reliability
+## Experimental 5
+
+Positive private freshness now permits reuse within one validated reader. A conservative earliest deadline covers all ranges. Expiry disables historical replay for that reader. Explicit no-store and no-cache permit only forward playback buffering. Ticket renewal requires matching representation, scope headers and pinned format metadata. Cancellation no longer joins a discarded blocking preparation. Run `python ci/loopback_v2.py --measure path/to/player.exe` on Windows with other output quiet for an optional render-loopback check. It plays generated codes and briefly processes the default endpoint mix in memory. No capture is saved. This is a command probe, excluding UI, provider and physical speaker latency. Stages run from dispatch through worker, source, decode, submission, CPAL and loopback. QPC maps WASAPI packet timestamps to the engine monotonic clock. See [Microsoft loopback capture](https://learn.microsoft.com/en-us/windows/win32/coreaudio/loopback-recording) and [HTTP freshness](https://www.rfc-editor.org/rfc/rfc9111.html#section-4.2).
+
+## Experimental 4 playback reliability
 
 This build keeps the native player and the 5 MiB encoded page limit. It
 uses the original file coordinates for indexed AAC seeks. The reader checks
@@ -68,7 +72,7 @@ The stable reference is the 0.2.4 executable published as veloce.exe,
 SHA-256 `2ad2f0ac7d03e10333982ae352bb6637676120c7b7ebad88d8b8e37b090ab92b`.
 Its digest matches the locally archived candidate. The base main commit is
 `50aba5f5f751144caf7c8a246965febde3db5158ed2eab194f62e24172e2143c`.
-The release job attaches comparison.json with hashes in stable, candidate and Experimental 2 order,
+The release job attaches comparison.json with hashes in stable, candidate and Experimental 4 order,
 100 samples per layout and operation, p50/p95/p99 latency, range counts,
 verified payload bytes, cumulative phase timings, accelerated process CPU,
 and short active memory samples. The stable and V2 consumer paths differ.
