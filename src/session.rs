@@ -379,6 +379,7 @@ impl PlaybackDecoder {
         match self {
             Self::Native(s) => {
                 s.try_seek(Duration::from_millis(ms))?;
+                startup::mark("seek_bytes_available");
                 Ok(ms)
             }
             Self::Indexed(s) => s.seek(ms),
@@ -990,9 +991,10 @@ impl Drop for Preparation {
     fn drop(&mut self) {
         if let Some(handle) = self.handle.take() {
             self.stop.cancel();
-            if let Ok(rt) = veloce::transport::runtime() {
-                let _ = rt.block_on(handle);
-            }
+            // Abort queued work. A running blocking closure holds its own
+            // permit until its cancellable provider call actually returns.
+            handle.abort();
+            startup::mark("prepare_cancel");
         }
     }
 }
@@ -1008,12 +1010,18 @@ impl Preparation {
         if media::local_only() {
             return None;
         }
+        static SPEC: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+        static ACTIVE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+        let permit = if foreground.is_none() { &SPEC } else { &ACTIVE }
+            .try_acquire()
+            .ok()?;
         let stop = Cancel::default();
         stop.set_background(foreground.is_none());
         let worker = stop.clone();
         let id = id.clone();
         let started = Instant::now();
         let handle = veloce::transport::runtime().ok()?.spawn_blocking(move || {
+            let _permit = permit;
             let _scope = foreground
                 .unwrap_or_else(|| Trace::start("prefetch"))
                 .enter();
@@ -1048,8 +1056,12 @@ impl Preparation {
         // original network call, and dropping this wrapper leaves its reader live.
         self.stop.set_background(false);
         control.attach_cancel(self.stop.clone());
-        let handle = self.handle.take().expect("owned preparation");
-        let ready = handle.is_finished();
+        let ready = self.handle.as_ref().unwrap().is_finished();
+        while !self.handle.as_ref().unwrap().is_finished() {
+            self.stop.check()?;
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let handle = self.handle.take().unwrap();
         let result = veloce::transport::runtime()?
             .block_on(handle)
             .map_err(|_| ProviderError::ResolverFailed)?;
@@ -1295,6 +1307,26 @@ fn run_gui_queue(
 
 /// Reproduce desktop queue changes without a renderer or profile.
 pub fn queue_probe(entries: Vec<Entry>, script: &str, headless: bool) -> crate::Result<()> {
+    #[cfg(windows)]
+    if !headless && startup::tracing() {
+        // WASAPI timestamps use QPC scaled to 100-ns units. Calibrate
+        // outside the callback once for the explicit device probe.
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn QueryPerformanceCounter(value: *mut i64) -> i32;
+            fn QueryPerformanceFrequency(value: *mut i64) -> i32;
+        }
+        let mut ticks = 0;
+        let mut freq = 0;
+        let op = Trace::start("device_probe");
+        // SAFETY: each pointer refers to a distinct live i64 output.
+        if unsafe {
+            QueryPerformanceFrequency(&mut freq) != 0 && QueryPerformanceCounter(&mut ticks) != 0
+        } && freq > 0
+        {
+            op.value("qpc_us", (ticks as u128 * 1_000_000 / freq as u128) as u64);
+        }
+    }
     // Time the same decoder and mixer after a verified prefix has arrived.
     if headless && script == "prepared" {
         let [Entry::Http(url)] = entries.as_slice() else {
@@ -1441,6 +1473,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn stalled_preparation_never_joins_on_drop() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let job = preparation(Entry::External("AAAAAAAAAAA".into()), move |stop| {
+            tx.send(()).unwrap();
+            let _ = wait.recv_timeout(Duration::from_secs(2));
+            assert!(stop.check().is_err());
+            Err(ProviderError::ResolverFailed)
+        });
+        rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let token = job.stop.clone();
+        let start = Instant::now();
+        drop(job);
+        assert!(start.elapsed() < Duration::from_millis(100));
+        assert!(token.check().is_err());
+        release.send(()).unwrap();
+    }
     #[test]
     fn in_flight_denial_is_propagated_without_a_second_resolve() {
         let control = Control::default();

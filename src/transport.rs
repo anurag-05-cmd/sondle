@@ -3,6 +3,9 @@
 //! rewriting, authorization refresh, disk staging, or retry of denied requests.
 #[path = "audio_engine/cache.rs"]
 mod cache;
+#[path = "audio_engine/freshness.rs"]
+mod freshness;
+use freshness::Policy;
 #[path = "audio_engine/scheduler.rs"]
 mod scheduler;
 use crate::providers::ProviderError;
@@ -195,6 +198,7 @@ pub struct ResumableReader {
     seek_started: Option<std::time::Instant>,
     pub index_range: Option<(u64, u64)>,
     retain: bool,
+    deadline: Option<std::time::Instant>,
     bytes_per_second: u64,
     response_ms: u64,
     throughput: u64,
@@ -303,6 +307,7 @@ impl ResumableReader {
             seek_started: None,
             index_range: None,
             retain: true,
+            deadline: None,
             bytes_per_second: 16 * 1024,
             response_ms: 0,
             throughput: 0,
@@ -338,6 +343,9 @@ impl ResumableReader {
 
     pub fn signed_range_fresh(&self) -> bool {
         self.retain
+            && self
+                .deadline
+                .is_none_or(|until| std::time::Instant::now() < until)
             && self.denial.get().is_none()
             && self.renewal.as_ref().is_some_and(|(expiry, _)| {
                 std::time::SystemTime::now()
@@ -404,7 +412,23 @@ impl ResumableReader {
         self.streaming = true;
         self.replenish();
     }
+    fn expire_history(&mut self) {
+        if self.retain
+            && (self
+                .deadline
+                .is_some_and(|until| std::time::Instant::now() >= until)
+                || self.renewal.as_ref().is_some_and(|(exp, _)| {
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(true, |n| n.as_secs() >= *exp)
+                }))
+        {
+            crate::startup::mark("history_expired");
+            self.disable_history();
+        }
+    }
     pub fn start_seek(&mut self) {
+        self.expire_history();
         if !self.retain {
             // A committed navigation cannot replay bytes held for the prior read.
             self.ahead = None;
@@ -444,8 +468,13 @@ impl ResumableReader {
             return Err(protocol("representation changed"));
         }
         self.identity = reply.identity;
-        if !cacheable && self.retain {
-            self.disable_history()
+        if self.retain {
+            if let Policy::Fresh(until) = cacheable {
+                self.deadline = Some(self.deadline.map_or(until, |old| old.min(until)));
+                self.expire_history();
+            } else {
+                self.disable_history()
+            }
         }
         crate::startup::measure("retain_history", u64::from(self.retain));
         self.block_start = start;
@@ -512,6 +541,7 @@ impl ResumableReader {
         // A refused later range stops new reads at the boundary. Do not
         // interrupt the already verified active block or retry the refusal.
         if self.pending.position() as usize >= self.pending.get_ref().len() {
+            self.expire_history();
             self.archive();
             if let Some(reason) = self.denial() {
                 return Err(io::Error::new(io::ErrorKind::PermissionDenied, reason));
@@ -553,6 +583,7 @@ impl ResumableReader {
             if !self.retain {
                 self.ahead = None;
             }
+            self.expire_history();
             let hit = self.cache.get(self.offset, out);
             if hit != 0 {
                 self.metrics.cache_hits += 1;
@@ -591,6 +622,7 @@ impl ResumableReader {
             crate::startup::measure("ticket_remaining_s", expiry.saturating_sub(now));
             if *expiry <= now.saturating_add(30) {
                 self.cancel.check()?;
+                crate::startup::mark("ticket_renew");
                 let (next, until, denial) = renew(&self.cancel).inspect_err(|error| {
                     if let Some(reason) = error
                         .get_ref()
@@ -608,6 +640,7 @@ impl ResumableReader {
                 {
                     return Err(protocol("invalid renewed media ticket"));
                 }
+                crate::startup::mark("ticket_renewed");
                 self.url = next;
                 *expiry = until;
             }
@@ -675,7 +708,7 @@ async fn fetch_block(
     identity: &mut Option<(u64, reqwest::header::HeaderValue)>,
     bytes: &mut Vec<u8>,
     metrics: &mut Metrics,
-) -> io::Result<bool> {
+) -> io::Result<Policy> {
     bytes.clear();
     let mut request = client
         .get(url.clone())
@@ -688,6 +721,7 @@ async fn fetch_block(
     crate::startup::measure("range_start", start);
     crate::startup::measure("range_end", end);
     crate::startup::measure("received_bytes", metrics.received_bytes);
+    let sent = std::time::Instant::now();
     let mut response = request.send().await.map_err(|error| {
         if error.is_timeout() || error.is_connect() || error.is_request() {
             crate::startup::mark(if error.is_timeout() {
@@ -753,30 +787,26 @@ async fn fetch_block(
     crate::startup::measure("representation_bytes", total);
     crate::startup::measure("returned_start", actual_start);
     crate::startup::measure("returned_end", actual_end);
-    let mut cacheable = !headers.contains_key(reqwest::header::EXPIRES);
-    if !cacheable {
-        crate::startup::mark("policy_expires");
-    }
-    for header in headers.get_all(reqwest::header::CACHE_CONTROL) {
-        for token in header.to_str().unwrap_or("invalid").split(',') {
-            let directive = token.split('=').next().unwrap_or("").trim();
-            let stage = match directive.to_ascii_lowercase().as_str() {
-                "no-store" => "policy_no_store",
-                "no-cache" => "policy_no_cache",
-                "max-age" => "policy_max_age",
-                "must-revalidate" => "policy_revalidate",
-                "invalid" => "policy_invalid",
-                _ => continue,
-            };
-            cacheable = false;
-            crate::startup::mark(stage);
-        }
-    }
-    crate::startup::mark(if cacheable {
-        "policy_reusable"
-    } else {
-        "policy_transient_only"
+    crate::startup::mark(match response.version() {
+        reqwest::Version::HTTP_2 => "http_2",
+        reqwest::Version::HTTP_11 => "http_11",
+        _ => "http_other",
     });
+    let cacheable = freshness::evaluate(
+        headers,
+        std::time::SystemTime::now(),
+        std::time::Instant::now(),
+        sent.elapsed(),
+    );
+    crate::startup::mark(cacheable.label());
+    if let Policy::Fresh(until) = cacheable {
+        crate::startup::measure(
+            "fresh_ms",
+            until
+                .saturating_duration_since(std::time::Instant::now())
+                .as_millis() as u64,
+        )
+    }
     let expected = actual_end - start + 1;
     if headers
         .get(CONTENT_LENGTH)
@@ -879,6 +909,7 @@ impl Read for ResumableReader {
 impl Seek for ResumableReader {
     fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
         self.cancel.check()?;
+        self.expire_history();
         let length = self.identity.as_ref().expect("validated identity").0;
         let next = match position {
             SeekFrom::Start(offset) => Some(offset),

@@ -76,6 +76,7 @@ impl Output {
     }
     pub fn check(&self) -> crate::Result<()> {
         if self.lost.load(Acquire) {
+            veloce::startup::mark("device_invalidated");
             return Err(cpal::DefaultStreamConfigError::DeviceNotAvailable.into());
         }
         Ok(())

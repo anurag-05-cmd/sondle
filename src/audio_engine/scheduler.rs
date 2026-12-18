@@ -45,7 +45,7 @@ pub struct Reply {
     pub identity: Option<Identity>,
     pub metrics: Metrics,
     pub elapsed: Duration,
-    pub result: io::Result<bool>,
+    pub result: io::Result<Policy>,
 }
 pub struct Flight {
     pub start: u64,

@@ -47,6 +47,8 @@ impl Recording {
             && self.song.id == other.song.id
             && self.song.duration_ms == other.song.duration_ms
             && self.ticket.bitrate == other.ticket.bitrate
+            && self.version.is_some()
+            && self.ticket.headers == other.ticket.headers
             && self.version == other.version
     }
 

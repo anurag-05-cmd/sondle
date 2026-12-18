@@ -71,6 +71,7 @@ pub(super) fn play_track(
         Some("m4a") => "mp4_aac",
         _ => "native_media",
     });
+    startup::mark("bytes_available");
     startup::mark("decoder_start");
     control.state.lock().unwrap().phase = Phase::Preparing;
     let mut source = PlaybackDecoder::open(reader, byte_len, hint, completion)?;
@@ -132,6 +133,7 @@ pub(super) fn play_track(
             let t: Trace = t;
             t.value("consumed_epoch", epoch);
             t.value("consumed_us", clock.position(epoch).unwrap_or_default());
+            t.value("first_pull_us", clock.first_pull_us.load(Acquire));
             t.mark("output_pull");
             pull = None;
         }
@@ -258,6 +260,7 @@ pub(super) fn play_track(
                 starves.pop_front();
             }
             starves.push_back(now);
+            startup::measure("starvation_frames", clock.starved_frames.load(Relaxed));
             startup::measure("underrun_total", underruns);
             startup::measure("queued_at_starvation", output.depth() as u64);
             if starves.len() >= 3 || underruns - dry >= 3 {

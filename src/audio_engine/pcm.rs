@@ -32,6 +32,8 @@ pub struct Clock {
     pub paused: AtomicBool,
     pub running: AtomicBool,
     pub underruns: AtomicU64,
+    pub first_pull_us: AtomicU64,
+    pub starved_frames: AtomicU64,
     pub queued: AtomicU64,
     seq: AtomicU64,
     audible: AtomicU64,
@@ -56,6 +58,7 @@ pub struct Reader {
     pos: usize,
 }
 pub fn ring(clock: Arc<Clock>) -> (Producer<Block>, Reader) {
+    veloce::startup::micros(); // initialize the monotonic origin outside CPAL
     let (tx, rx) = RingBuffer::new(CAPACITY);
     (
         tx,
@@ -83,6 +86,7 @@ impl Reader {
             let Some(b) = &self.block else {
                 if c.running.load(Acquire) && !c.paused.load(Acquire) {
                     c.underruns.fetch_add(1, Relaxed);
+                    c.starved_frames.fetch_add((frames - done) as u64, Relaxed);
                 }
                 break;
             };
@@ -94,6 +98,7 @@ impl Reader {
             if !c.running.load(Acquire) || c.paused.load(Acquire) {
                 break;
             }
+            let before = done;
             let n = (b.len - self.pos).min(frames - done);
             for frame in &b.data[self.pos..self.pos + n] {
                 if c.epoch.load(Acquire) != b.epoch
@@ -106,8 +111,14 @@ impl Reader {
                 done += 1;
                 self.pos += 1;
             }
+            if done == before {
+                break;
+            }
             let t = b.start_us + (b.end_us - b.start_us) * self.pos as u64 / b.len as u64;
             c.seq.fetch_add(1, SeqCst);
+            if c.audible.load(Relaxed) != b.epoch {
+                c.first_pull_us.store(veloce::startup::micros(), Release);
+            }
             c.audible.store(b.epoch, SeqCst);
             c.time.store(t, SeqCst);
             c.seq.fetch_add(1, SeqCst);

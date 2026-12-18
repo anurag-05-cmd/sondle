@@ -431,6 +431,7 @@ impl IndexedAudio {
             25
         };
         let target = ms.saturating_sub(preroll);
+        veloce::startup::measure("preroll_ms", ms - target);
         let base = self.prepare_seek(target)?;
         let relative = (target as f64 / 1000.0 - base).max(0.);
         let time = Time::new(relative as u64, relative.fract());
@@ -451,6 +452,7 @@ impl IndexedAudio {
                     "mp4_seek_failed"
                 })
             })?;
+        veloce::startup::mark("seek_bytes_available");
         veloce::startup::mark("decoder_reset");
         match &mut self.decoder {
             AudioDecoder::Native(decoder) => decoder.reset(),

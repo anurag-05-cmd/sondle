@@ -81,12 +81,14 @@ impl Cache {
             .min_by_key(|(_, p)| p.stamp)?
             .0;
         let p = &mut self.pages[i];
+        crate::startup::mark("page_eviction");
         p.id = id;
         p.spans.clear();
         self.full[i / 64] &= !(1 << (i % 64));
         Some(i)
     }
     pub fn put(&mut self, mut at: u64, mut data: &[u8], active: u64) {
+        crate::startup::measure("reserved_pages", USED.load(Relaxed) as u64);
         while !data.is_empty() {
             let id = at / PAGE as u64;
             let a = at as usize % PAGE;
