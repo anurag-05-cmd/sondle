@@ -29,7 +29,9 @@ use veloce::providers::{MusicProvider, StreamResolver, direct::DirectProvider};
 mod windows;
 
 fn main() -> std::process::ExitCode {
-    match run() {
+    let result = run();
+    veloce::diagnostics::finish();
+    match result {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("sondle: {error}");
@@ -48,6 +50,8 @@ fn run() -> Result<()> {
         "\nUsage: sondle gui [file|authorized-https-url|yt:authorized-id ...]\n       sondle play <WAV or M4A path or HTTPS URL>\n       sondle play-queue <input1> [input2 ... input32]\n       sondle profile-queue <input1> [input2 ... input32]\n       sondle profile <input> [cycles]\n       sondle resilient-play <authorized-https-url>\n       sondle resilient-profile <authorized-https-url>\n       sondle transport-probe <authorized-https-url>\n       sondle device-smoke\n       sondle catalog-search <manifest.json> <query>\n       sondle play-catalog <manifest.json> <track-id> [track-id ...]\n       sondle profile-catalog <manifest.json> <track-id> [track-id ...]\n       sondle music-search <query>\n       sondle music-play <track-id> [track-id ...]\n       sondle music-profile <track-id> [track-id ...]\n       sondle yt-search <query>\n       sondle resolver-version\n       sondle songs-search <query>\n       sondle yt-resolve <video-id>\n       sondle yt-play <video-id-or-url> [video-id-or-url ...]\n       sondle yt-profile <video-id-or-url> [video-id-or-url ...]\n       sondle yt-bench <authorized-video-id-or-url> [more ...]\n       sondle yt-bench-headless <authorized-video-id-or-url> [more ...]\n       sondle engine <file|authorized-https-url|yt:authorized-id> [more ...]\n       sondle engine-headless <file|authorized-https-url|yt:authorized-id> [more ...]\n       sondle yt-session <authorized-video-id-or-url> [more ...]\n       sondle yt-session-headless <authorized-video-id-or-url> [more ...]\n       sondle yt-direct-play <video-id-or-url> [more ...]\n       sondle yt-direct-profile <video-id-or-url> [more ...]\n       sondle yt-search-play <query> <result-number>\n       sondle yt-search-profile <query> <result-number>"
     );
     let command = args.next();
+    let desktop = command.is_none() || command.as_deref() == Some(OsStr::new("gui"));
+    veloce::diagnostics::init(env!("CARGO_PKG_VERSION"), desktop);
     #[cfg(windows)]
     if let Some(mode @ ("queue-probe" | "queue-device-probe")) =
         command.as_deref().and_then(OsStr::to_str)

@@ -195,6 +195,10 @@ pub struct ResumableReader {
     seek_started: Option<std::time::Instant>,
     pub index_range: Option<(u64, u64)>,
     retain: bool,
+    bytes_per_second: u64,
+    response_ms: u64,
+    throughput: u64,
+    last_decision: &'static str,
     metrics: Metrics,
 }
 
@@ -299,6 +303,10 @@ impl ResumableReader {
             seek_started: None,
             index_range: None,
             retain: true,
+            bytes_per_second: 16 * 1024,
+            response_ms: 0,
+            throughput: 0,
+            last_decision: "",
             metrics: Metrics::default(),
         };
         crate::startup::mark("client_ready");
@@ -387,10 +395,21 @@ impl ResumableReader {
         }
     }
 
+    pub fn set_bitrate(&mut self, rate: u64) {
+        if rate > 0 {
+            self.bytes_per_second = rate.div_ceil(8).clamp(1024, 2 * 1024 * 1024);
+        }
+    }
     pub fn stream(&mut self) {
         self.streaming = true;
+        self.replenish();
     }
     pub fn start_seek(&mut self) {
+        if !self.retain {
+            // A committed navigation cannot replay bytes held for the prior read.
+            self.ahead = None;
+            self.pending = io::Cursor::default();
+        }
         self.seek_requests = 0;
         self.seek_started = Some(std::time::Instant::now());
     }
@@ -407,58 +426,106 @@ impl ResumableReader {
         self.metrics.verified_blocks += m.verified_blocks;
         self.metrics.discarded_bytes += m.discarded_bytes;
         self.metrics.peak_block_bytes = self.metrics.peak_block_bytes.max(m.peak_block_bytes);
-        let cacheable = reply.result?;
+        let cacheable = reply.result.inspect_err(|e| {
+            crate::startup::mark(match e.kind() {
+                io::ErrorKind::TimedOut => "transfer_transient",
+                io::ErrorKind::PermissionDenied => "transfer_denied",
+                io::ErrorKind::WouldBlock => "transfer_rate_limit",
+                io::ErrorKind::InvalidData => "transfer_invalid",
+                io::ErrorKind::ConnectionAborted => "transfer_cancelled",
+                _ => "transfer_failed",
+            })
+        })?;
+        self.response_ms = reply.elapsed.as_millis().max(1) as u64;
+        self.throughput = reply.data.len() as u64 * 1000 / self.response_ms;
+        crate::startup::measure("transfer_ms", self.response_ms);
+        crate::startup::measure("transfer_bytes_per_s", self.throughput);
         if self.identity.is_some() && reply.identity != self.identity {
             return Err(protocol("representation changed"));
         }
         self.identity = reply.identity;
-        if !cacheable {
+        if !cacheable && self.retain {
             self.disable_history()
         }
+        crate::startup::measure("retain_history", u64::from(self.retain));
         self.block_start = start;
         self.pending = io::Cursor::new(reply.data);
         Ok(())
     }
     fn replenish(&mut self) {
-        if self.pending.get_ref().is_empty() {
-            return;
-        }
-        if !self.streaming
-            || !self.retain
-            || self.ahead.is_some()
-            || self.cancel.background()
-            || self.cancel.0.seeking.load(Ordering::Acquire)
-            || self.cancel.superseded()
-            || commons(&self.url)
-            || self.denial().is_some()
-            || self.renewal.is_some() && !self.signed_range_fresh()
-        {
+        if self.pending.get_ref().is_empty() || self.ahead.is_some() {
             return;
         }
         let end = self.block_start + self.pending.get_ref().len() as u64;
-        if self.offset >= self.block_start
-            && self.offset <= end
-            && end - self.offset <= 64 * 1024
-            && end < self.byte_len()
-            && self.cache.next(end) != Some(end)
+        let remaining = end.saturating_sub(self.offset);
+        // One forward transfer only. Allow at least four seconds of lead
+        // or two recent transfer times, including admission and body latency.
+        let lead = self
+            .response_ms
+            .max(262_144_000 / self.throughput.max(1))
+            .saturating_mul(2)
+            .clamp(4000, 12000);
+        let watermark = (self.bytes_per_second * lead / 1000).clamp(BLOCK, 256 * 1024);
+        let decision = if !self.streaming {
+            "ahead_not_playing"
+        } else if self.cancel.background() {
+            "ahead_background"
+        } else if self.cancel.0.seeking.load(Ordering::Acquire) || self.cancel.superseded() {
+            "ahead_seeking"
+        } else if commons(&self.url) {
+            "ahead_host_pacing"
+        } else if self.denial().is_some() {
+            "ahead_denied"
+        } else if self.renewal.as_ref().is_some_and(|(expiry, _)| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(true, |now| *expiry <= now.as_secs().saturating_add(30))
+        }) {
+            "ahead_renewal"
+        } else if end >= self.byte_len() {
+            "ahead_end"
+        } else if self.offset < self.block_start || self.offset > end || remaining > watermark {
+            "ahead_buffered"
+        } else if self.cache.next(end) == Some(end) {
+            "ahead_cached"
+        } else if self.retain {
+            "ahead_playback"
+        } else {
+            "ahead_transient_only"
+        };
+        if self.last_decision != decision {
+            crate::startup::measure(decision, remaining);
+            self.last_decision = decision;
+        }
+        if matches!(decision, "ahead_playback" | "ahead_transient_only")
             && let Ok(job) = self.schedule(end, true)
         {
+            crate::startup::measure(
+                "buffered_ms_estimate",
+                remaining * 1000 / self.bytes_per_second,
+            );
             self.metrics.requests += 1;
             self.ahead = Some(job);
         }
     }
     fn get_bytes(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        if let Some(reason) = self.denial() {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, reason));
-        }
+        // A refused later range stops new reads at the boundary. Do not
+        // interrupt the already verified active block or retry the refusal.
         if self.pending.position() as usize >= self.pending.get_ref().len() {
             self.archive();
-            if self
-                .ahead
-                .as_ref()
-                .is_some_and(|j| j.ready() || j.start <= self.offset && self.offset < j.end)
-            {
+            if let Some(reason) = self.denial() {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, reason));
+            }
+            if self.ahead.as_ref().is_some_and(|j| {
+                (self.retain && j.ready()) || j.start <= self.offset && self.offset < j.end
+            }) {
                 let mut job = self.ahead.take().unwrap();
+                let relevant = (job.start..job.end).contains(&self.offset);
+                crate::startup::mark(if job.ready() {
+                    "ahead_ready"
+                } else {
+                    "ahead_wait"
+                });
                 let reply = job.wait(&self.cancel)?;
                 match self.accept(reply, job.start) {
                     Ok(()) => {
@@ -469,15 +536,22 @@ impl ResumableReader {
                         }
                         self.archive();
                     }
+                    Err(e) if !relevant && e.kind() == io::ErrorKind::TimedOut => {
+                        crate::startup::mark("obsolete_ahead_timeout");
+                    }
                     Err(e)
                         if e.kind() == io::ErrorKind::TimedOut
                             && self.metrics.retries < TOTAL_RETRIES =>
                     {
                         self.metrics.retries += 1;
+                        crate::startup::measure("transfer_retry", self.metrics.retries);
                         self.cancel.0.constrained.store(true, Ordering::Release);
                     }
                     Err(e) => return Err(e),
                 }
+            }
+            if !self.retain {
+                self.ahead = None;
             }
             let hit = self.cache.get(self.offset, out);
             if hit != 0 {
@@ -500,6 +574,7 @@ impl ResumableReader {
                 }
                 self.seek_requests += 1;
             }
+            crate::startup::measure("cache_miss", self.offset);
             self.fetch()?;
         }
         self.pending.read(out)
@@ -568,6 +643,7 @@ impl ResumableReader {
                     self.cancel.0.constrained.store(true, Ordering::Release);
                     self.cancel.0.recovering.store(true, Ordering::Release);
                     self.metrics.retries += 1;
+                    crate::startup::measure("transfer_retry", self.metrics.retries);
                     runtime()?.block_on(cancel.poll_transfer(
                         async {
                             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -614,6 +690,11 @@ async fn fetch_block(
     crate::startup::measure("received_bytes", metrics.received_bytes);
     let mut response = request.send().await.map_err(|error| {
         if error.is_timeout() || error.is_connect() || error.is_request() {
+            crate::startup::mark(if error.is_timeout() {
+                "request_timeout"
+            } else {
+                "request_interrupted"
+            });
             transient("transient media request failure")
         } else {
             protocol("media request failed")
@@ -669,25 +750,33 @@ async fn fetch_block(
     {
         return Err(protocol("range offset or length mismatch"));
     }
-    let cacheable = !headers
-        .get_all(reqwest::header::CACHE_CONTROL)
-        .iter()
-        .any(|v| {
-            v.to_str().map_or(true, |s| {
-                s.split(',').any(|p| {
-                    matches!(
-                        p.trim()
-                            .split('=')
-                            .next()
-                            .unwrap_or("")
-                            .trim()
-                            .to_ascii_lowercase()
-                            .as_str(),
-                        "no-store" | "no-cache" | "max-age" | "must-revalidate"
-                    )
-                })
-            })
-        });
+    crate::startup::measure("representation_bytes", total);
+    crate::startup::measure("returned_start", actual_start);
+    crate::startup::measure("returned_end", actual_end);
+    let mut cacheable = !headers.contains_key(reqwest::header::EXPIRES);
+    if !cacheable {
+        crate::startup::mark("policy_expires");
+    }
+    for header in headers.get_all(reqwest::header::CACHE_CONTROL) {
+        for token in header.to_str().unwrap_or("invalid").split(',') {
+            let directive = token.split('=').next().unwrap_or("").trim();
+            let stage = match directive.to_ascii_lowercase().as_str() {
+                "no-store" => "policy_no_store",
+                "no-cache" => "policy_no_cache",
+                "max-age" => "policy_max_age",
+                "must-revalidate" => "policy_revalidate",
+                "invalid" => "policy_invalid",
+                _ => continue,
+            };
+            cacheable = false;
+            crate::startup::mark(stage);
+        }
+    }
+    crate::startup::mark(if cacheable {
+        "policy_reusable"
+    } else {
+        "policy_transient_only"
+    });
     let expected = actual_end - start + 1;
     if headers
         .get(CONTENT_LENGTH)
@@ -723,6 +812,7 @@ async fn fetch_block(
         Err(_) => {
             metrics.discarded_bytes += bytes.len() as u64;
             bytes.clear();
+            crate::startup::mark("body_interrupted");
             return Err(transient("range body interrupted"));
         }
     } {
@@ -739,6 +829,7 @@ async fn fetch_block(
     if bytes.len() as u64 != expected {
         metrics.discarded_bytes += bytes.len() as u64;
         bytes.clear();
+        crate::startup::mark("body_short");
         return Err(transient("short range body"));
     }
     metrics.verified_blocks += 1;

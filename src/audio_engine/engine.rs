@@ -63,6 +63,14 @@ pub(super) fn play_track(
     let started = Instant::now();
     let clock = &control.clock;
 
+    let recording = Trace::current().id();
+    startup::measure("output_rate", output.rate.into());
+    startup::measure("software_output", output.headless().into());
+    startup::mark(match hint {
+        Some("webm") => "webm_opus",
+        Some("m4a") => "mp4_aac",
+        _ => "native_media",
+    });
     startup::mark("decoder_start");
     control.state.lock().unwrap().phase = Phase::Preparing;
     let mut source = PlaybackDecoder::open(reader, byte_len, hint, completion)?;
@@ -81,6 +89,10 @@ pub(super) fn play_track(
     if !(1..=8).contains(&channels) || !(8000..=192000).contains(&rate) {
         return Err("unsupported PCM layout".into());
     }
+    startup::measure("source_rate", rate.into());
+    startup::measure("channels", channels.into());
+    startup::measure("duration_ms", duration.unwrap_or(0));
+    startup::measure("generation", clock.epoch.load(Acquire));
     let ch = channels as usize;
     let per_sec = u64::from(rate) * u64::from(channels);
     let micros = |count: u64| count.saturating_mul(1_000_000) / per_sec;
@@ -105,12 +117,21 @@ pub(super) fn play_track(
     let mut trace = None;
     let mut pull = None;
     let mut deadline = None;
+    let mut rollback = false;
+    let mut starves = std::collections::VecDeque::with_capacity(3);
+    let mut next_sample = 0;
+    let mut next_context = 0;
+    let mut last_request = 0;
+    #[cfg(studio_frontend)]
+    let mut last_profile = None;
     let mut dry = clock.underruns.load(Relaxed);
     'produce: loop {
         if let Some(t) = pull
             && clock.position(epoch).is_some()
         {
             let t: Trace = t;
+            t.value("consumed_epoch", epoch);
+            t.value("consumed_us", clock.position(epoch).unwrap_or_default());
             t.mark("output_pull");
             pull = None;
         }
@@ -135,6 +156,11 @@ pub(super) fn play_track(
         if let Some((target, op, prior)) = request {
             let _scope = op.enter();
             startup::mark("seek_start");
+            startup::measure("recording", recording);
+            startup::measure("target_ms", target);
+            startup::measure("previous_ms", prior);
+            last_request = op.id();
+            rollback = false;
             if let media::Completion::Http(source, _) = completion {
                 source.lock().unwrap().start_seek();
             }
@@ -147,10 +173,13 @@ pub(super) fn play_track(
                         return Ok(None);
                     }
                     if s.pending_seek.is_some() {
+                        startup::mark("seek_superseded");
                         continue;
                     }
                     startup::mark("seek_failed");
                     s.seek_failed = true;
+                    rollback = true;
+                    diagnostics::trigger(Fault::Seek);
                     drop(s);
                     if let media::Completion::Http(r, _) = completion {
                         {
@@ -168,6 +197,7 @@ pub(super) fn play_track(
             };
             let mut s = control.state.lock().unwrap();
             if s.pending_seek.is_some() || s.action != Action::Run {
+                startup::mark("seek_superseded");
                 continue;
             }
             // seek() has already decoded the target packet and discarded preroll.
@@ -185,7 +215,9 @@ pub(super) fn play_track(
             } else {
                 Phase::Seeking
             };
-            startup::measure("landed_ms", landed);
+            startup::measure(if rollback { "rollback_ms" } else { "landed_ms" }, landed);
+            startup::measure("seek_paused", s.paused.into());
+            next_sample = 0;
             startup::measure("prepared_epoch", epoch);
             trace = Some(op);
             deadline = None;
@@ -202,6 +234,15 @@ pub(super) fn play_track(
         let profile = *control.audio.lock().unwrap();
         #[cfg(studio_frontend)]
         let (speed, limit) = (profile.speed(), profile.blocks() * 5);
+        #[cfg(studio_frontend)]
+        if last_profile != Some(profile) {
+            startup::measure("speed_percent", profile.speed.into());
+            startup::measure("buffer_blocks", limit as u64);
+            startup::measure("normalization", profile.normalize.into());
+            startup::measure("limiter", profile.limiter.into());
+            startup::measure("mono", profile.mono.into());
+            last_profile = Some(profile);
+        }
         #[cfg(not(studio_frontend))]
         let (speed, limit) = (1.0f32, 20);
         if !wait_for_space(control, output, limit)? {
@@ -209,6 +250,20 @@ pub(super) fn play_track(
         }
         let underruns = clock.underruns.load(Relaxed);
         if dry != underruns {
+            let now = startup::micros();
+            while starves
+                .front()
+                .is_some_and(|&at| now.saturating_sub(at) > 60_000_000)
+            {
+                starves.pop_front();
+            }
+            starves.push_back(now);
+            startup::measure("underrun_total", underruns);
+            startup::measure("queued_at_starvation", output.depth() as u64);
+            if starves.len() >= 3 || underruns - dry >= 3 {
+                diagnostics::trigger(Fault::Starvation);
+                starves.clear();
+            }
             dry = underruns;
             startup::mark("sink_starved");
             control.state.lock().unwrap().phase = Phase::Buffering;
@@ -222,6 +277,7 @@ pub(super) fn play_track(
             if control.state.lock().unwrap().pending_seek.is_some() {
                 continue;
             }
+            startup::mark("decoder_packet_failure");
             return Err(fault.into());
         }
         if input.is_empty() {
@@ -285,7 +341,11 @@ pub(super) fn play_track(
             s.decoded_ms = b.end_us / 1000;
             s.phase = Phase::Playing;
             if let Some(op) = trace {
-                op.mark("seek_submitted")
+                op.mark(if rollback {
+                    "rollback_submitted"
+                } else {
+                    "seek_submitted"
+                })
             }
             if first {
                 startup::mark("submitted")
@@ -298,7 +358,11 @@ pub(super) fn play_track(
                     let us = clock.position(epoch).ok_or("missing consumer timestamp")?;
                     startup::measure("pcm_epoch", epoch);
                     startup::measure("pcm_end_us", us);
-                    op.mark("seek_mixer_pull")
+                    op.mark(if rollback {
+                        "rollback_pull"
+                    } else {
+                        "seek_mixer_pull"
+                    })
                 } else {
                     pull = Some(op)
                 }
@@ -323,6 +387,34 @@ pub(super) fn play_track(
                     "session_first_pcm=pass".into(),
                     json!({"event":"first_pcm","track":s.track,"rate":rate,"channels":channels}),
                 );
+            }
+        }
+        if micros(count) >= next_sample {
+            next_sample = micros(count) + 1_000_000;
+            startup::measure("recording", recording);
+            let now = startup::micros();
+            if now >= next_context {
+                next_context = now + 15_000_000;
+                startup::measure("duration_ms", duration.unwrap_or_default());
+                startup::measure("output_rate", output.rate.into());
+                startup::measure("source_rate", rate.into());
+                startup::measure("channels", channels.into());
+                startup::mark(match hint {
+                    Some("webm") => "webm_opus",
+                    Some("m4a") => "mp4_aac",
+                    _ => "native_media",
+                });
+                #[cfg(studio_frontend)]
+                {
+                    last_profile = None;
+                }
+            }
+            startup::measure("last_seek_op", last_request);
+            startup::measure("epoch", epoch);
+            startup::measure("pcm_blocks", output.depth() as u64);
+            startup::measure("decoded_ms", micros(count) / 1000);
+            if let Some(us) = clock.position(epoch) {
+                startup::measure("consumed_ms", us / 1000);
             }
         }
         progress(micros(count) / 1000, duration);

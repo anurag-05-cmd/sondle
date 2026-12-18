@@ -450,6 +450,7 @@ pub(crate) fn open_recording(record: Recording, stop: Cancellation) -> crate::Re
         })
     })?;
     source.index_range = record.index;
+    source.set_bitrate(record.ticket.bitrate);
     let duration = record.song.duration_ms;
     if let Some(expiry) = record.ticket.expires_at {
         let id = record.song.id.clone();

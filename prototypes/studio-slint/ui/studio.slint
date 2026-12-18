@@ -372,6 +372,11 @@ export component Studio inherits Window {
     in property <string> lyric-status: "Choose a song first";
     callback lyric-action(int);
     callback preferences(int);
+    callback diagnostics-action(int);
+    in property <bool> diagnostics-enabled: true;
+    in property <string> diagnostics-status: "Reports stay on this PC. Nothing is uploaded.";
+    property <bool> diagnostics-open;
+    property <bool> confirm-diagnostics-clear;
     in property <string> device-code;
     in property <bool> session-saved: true;
     in property <string> transfer-help;
@@ -1298,6 +1303,37 @@ export component Studio inherits Window {
                     if filter.text == "" || root.setting-matches(filter.text,"updates software release notes version about"): Nav { glyph: @image-url("assets/down.svg"); label: root.has-update ? "Software updates  ·  Update available" : "Software updates and release notes"; clicked => { root.settings-open = false; root.show-lyrics = false; root.navigate(14); } }
                     if filter.text == "" || root.setting-matches(filter.text,"keyboard shortcuts controls"): Nav {
                         label: "Keyboard shortcuts"; glyph: @image-url("assets/panel.svg"); clicked => { root.shortcuts-open = true; }
+                    }
+                    if root.live && (filter.text == "" || root.setting-matches(filter.text,"playback diagnostics reports export clear privacy automatic logs")): VerticalLayout {
+                        spacing: 5px * Theme.ui-scale;
+                        Nav {
+                            label: "Playback diagnostics"; active: root.diagnostics-open; glyph: @image-url("assets/history.svg");
+                            clicked => { root.diagnostics-open = !root.diagnostics-open; root.confirm-diagnostics-clear = false; }
+                        }
+                        if root.diagnostics-open: Label {
+                            text: root.diagnostics-status; color: Theme.muted; wrap: word-wrap;
+                            height: 40px * Theme.ui-scale; font-size: 13px * Theme.ui-scale;
+                        }
+                        if root.diagnostics-open: Nav {
+                            label: root.diagnostics-enabled ? "Automatic reports   ·   On" : "Automatic reports   ·   Off";
+                            glyph: @image-url("assets/settings.svg"); clicked => { root.diagnostics-action(0); }
+                        }
+                        if root.diagnostics-open: Nav {
+                            label: "Open diagnostics folder"; glyph: @image-url("assets/folder.svg");
+                            clicked => { root.diagnostics-action(1); }
+                        }
+                        if root.diagnostics-open: Nav {
+                            label: "Export latest report"; glyph: @image-url("assets/down.svg");
+                            clicked => { root.diagnostics-action(2); }
+                        }
+                        if root.diagnostics-open: Nav {
+                            label: root.confirm-diagnostics-clear ? "Confirm clearing reports" : "Clear diagnostic reports";
+                            glyph: @image-url("assets/close.svg");
+                            clicked => {
+                                if root.confirm-diagnostics-clear { root.diagnostics-action(3); }
+                                root.confirm-diagnostics-clear = !root.confirm-diagnostics-clear;
+                            }
+                        }
                     }
                     if root.can-hide && (filter.text == "" || root.setting-matches(filter.text,"hide mixes recommendations personalisation")): Nav {
                         glyph: @image-url("assets/disc.svg"); label: root.hidden-track ? "Include this track in mixes" : "Hide this track from mixes"; clicked => { root.preferences(4); }

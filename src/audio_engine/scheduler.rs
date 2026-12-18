@@ -44,6 +44,7 @@ pub struct Reply {
     pub data: Vec<u8>,
     pub identity: Option<Identity>,
     pub metrics: Metrics,
+    pub elapsed: Duration,
     pub result: io::Result<bool>,
 }
 pub struct Flight {
@@ -76,7 +77,8 @@ impl ResumableReader {
         static ALL: Semaphore = Semaphore::const_new(3);
         static BACKGROUND: Semaphore = Semaphore::const_new(2);
         let cancel = self.cancel.clone();
-        let background = ahead || cancel.background();
+        // The next range for current playback is foreground too.
+        let background = cancel.background();
         let client = self.client.clone();
         let url = self.url.clone();
         let headers = self.headers.clone();
@@ -104,6 +106,17 @@ impl ResumableReader {
         }
         let denial = self.denial.clone();
         let trace = crate::startup::Trace::current();
+        trace.value(
+            if background {
+                "schedule_background"
+            } else if ahead {
+                "schedule_ahead"
+            } else {
+                "schedule_foreground"
+            },
+            start,
+        );
+        let queued = std::time::Instant::now();
         let task = runtime()?.spawn(async move {
             let mut metrics = Metrics::default();
             let mut data = Vec::new();
@@ -143,6 +156,7 @@ impl ResumableReader {
             }
             Reply {
                 data,
+                elapsed: queued.elapsed(),
                 identity,
                 metrics,
                 result,

@@ -1,4 +1,4 @@
-//! Opt-in timing across the UI, playback worker and its current-thread runtimes.
+//! Numeric playback events for the flight recorder and optional stderr trace.
 //! No provider data or user input is included.
 use std::{
     cell::Cell,
@@ -24,13 +24,18 @@ impl Drop for Scope {
 pub fn micros() -> u64 {
     CLOCK.get_or_init(Instant::now).elapsed().as_micros() as u64
 }
+pub fn tracing() -> bool {
+    *ENABLED.get_or_init(|| std::env::var_os("SONDLE_PLAYBACK_TRACE").is_some_and(|v| v == "1"))
+}
 impl Trace {
+    pub fn id(self) -> u64 {
+        self.0
+    }
+    pub fn value(self, stage: &'static str, value: u64) {
+        self.write(stage, micros(), value)
+    }
+
     pub fn start(stage: &'static str) -> Self {
-        if !*ENABLED
-            .get_or_init(|| std::env::var_os("SONDLE_PLAYBACK_TRACE").is_some_and(|v| v == "1"))
-        {
-            return Self::default();
-        }
         let op = Self(NEXT.fetch_add(1, Ordering::Relaxed));
         op.mark(stage);
         op
@@ -55,6 +60,10 @@ impl Trace {
         }
     }
     fn write(self, stage: &'static str, us: u64, value: u64) {
+        crate::diagnostics::record(self.0, stage, us, value);
+        if !tracing() {
+            return;
+        }
         eprintln!(
             r#"playback_trace={{"op":{},"us":{us},"stage":"{stage}","value":{value}}}"#,
             self.0

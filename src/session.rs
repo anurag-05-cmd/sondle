@@ -16,6 +16,7 @@ use std::io::{self, Read};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
+use veloce::diagnostics::{self, Fault};
 use veloce::providers::ProviderError;
 use veloce::startup::{self, Trace};
 
@@ -117,6 +118,7 @@ impl Control {
         let op = std::mem::take(&mut *self.next_trace.lock().unwrap()).or_start("automatic");
         let scope = op.enter();
         startup::mark("worker");
+        startup::measure("recording", op.id());
         scope
     }
     fn attach_cancel(&self, cancel: Cancel) {
@@ -151,6 +153,11 @@ impl Control {
         match command {
             "quit" | "skip" => {
                 let trace = Trace::current().or_start("command");
+                trace.mark(if command == "quit" {
+                    "user_stop"
+                } else {
+                    "user_selection"
+                });
                 trace.mark("cancel_start");
                 *self.next_trace.lock().unwrap() = trace;
                 if command == "quit" {
@@ -165,6 +172,13 @@ impl Control {
                 }
             }
             "pause" | "resume" if state.track != 0 && state.action == Action::Run => {
+                Trace::current()
+                    .or_start("control")
+                    .mark(if command == "pause" {
+                        "pause"
+                    } else {
+                        "resume"
+                    });
                 state.paused = command == "pause";
                 if !state.paused && state.phase == Phase::Paused {
                     state.phase = Phase::Seeking;
@@ -201,6 +215,7 @@ impl Control {
             state.phase = Phase::Seeking;
             state.seek_failed = false;
             state.seek_trace = Trace::current().or_start("seek_command");
+            state.seek_trace.value("seek_requested_ms", ms);
             state.pending_seek = Some(state.duration_ms.map_or(ms, |d| ms.min(d)));
             self.changed.notify_all();
         }
@@ -242,6 +257,11 @@ impl Control {
         let mut state = self.state.lock().unwrap();
         state.cancel = None;
         self.clock.running.store(false, Ordering::Release);
+        if let Some(us) = self.clock.position(state.epoch) {
+            state.anchor_ms = us / 1000;
+        }
+        startup::measure("last_consumed_ms", state.anchor_ms);
+        startup::measure("last_decoded_ms", state.decoded_ms);
         state.track = 0;
         // Preserve the last confirmed position and duration for failures.
         // begin() resets both when switching to a different recording.
@@ -489,6 +509,7 @@ fn run_track_with(
         );
         let finished = completion.finish();
         if finished.is_err() {
+            startup::mark("transport_failure");
             control.state.lock().unwrap().phase = Phase::Recoverable;
         }
         // Only try the same recording's already selected alternate before any PCM.
@@ -496,7 +517,10 @@ fn run_track_with(
         if decoded.is_err()
             && first_submission.is_none()
             && finished.is_ok()
-            && !control.state.lock().unwrap().seek_failed
+            && {
+                let state = control.state.lock().unwrap();
+                !state.seek_failed && state.phase != Phase::Seeking && state.pending_seek.is_none()
+            }
             && let (Some(other), Some(cancel)) = (alternative, foreground)
         {
             cancel.check()?;
@@ -509,17 +533,22 @@ fn run_track_with(
             return Ok(None);
         };
         if matches!(completion, media::Completion::Http(..))
-            && hint == Some("m4a")
+            && matches!(hint, Some("m4a" | "webm"))
             && finished.expected_duration.is_none()
             && decoded.declared_duration.is_none()
             && finished.metrics["at_end"] != true
         {
             return Err(PlaybackFault::PrematureEnd.into());
         }
-        if let Some(duration) = finished.expected_duration.or(decoded.declared_duration) {
-            crate::validate_duration(duration, decoded.seconds)
-                .map_err(|_| PlaybackFault::PrematureEnd)?;
+        if let Some(duration) = finished.expected_duration.or(decoded.declared_duration)
+            && crate::validate_duration(duration, decoded.seconds).is_err()
+        {
+            startup::measure("expected_ms", (duration * 1000.) as u64);
+            startup::measure("observed_ms", (decoded.seconds * 1000.) as u64);
+            diagnostics::trigger(Fault::Duration);
+            return Err(PlaybackFault::PrematureEnd.into());
         }
+        startup::mark("natural_end");
         return Ok(Some((decoded, finished)));
     }
 }
@@ -618,6 +647,8 @@ fn run_mode(
                             None if kind.is_some() => "transport_error",
                             None => "playback_failed",
                         };
+                        startup::mark(reason);
+                        diagnostics::trigger(Fault::Stopped);
                         control.emit(format!("session_track_error={track}"), json!({"event":"track_error","track":track,"source":entry.kind(),"io_kind":kind,"provider_error":provider,"reason":reason}));
                         return if structured {
                             Err("engine track failed".into())
@@ -788,7 +819,7 @@ impl GuiPlayback {
                     } else {
                         "Could not decode the audio stream".to_owned()
                     };
-                    if std::env::var_os("SONDLE_PLAYBACK_TRACE").is_some() {
+                    if startup::tracing() {
                         eprintln!("playback_failure={reason}");
                     }
                     PlaybackPhase::Failed(reason)
@@ -796,6 +827,7 @@ impl GuiPlayback {
             };
             if matches!(phase, PlaybackPhase::Failed(_)) {
                 c.state.lock().unwrap().phase = Phase::Terminal;
+                diagnostics::trigger(Fault::Stopped);
             }
             *o.lock().unwrap() = Some(phase);
         });
@@ -1168,11 +1200,12 @@ fn run_gui_queue(
         let result = run_track_with(control, &entry, device, Some((queue, &mut lookahead)));
         startup::mark("track_end");
         let mut q = queue.lock().unwrap();
-        let (during_seek, pending) = {
+        let (during_seek, pending, started_playback) = {
             let state = control.state.lock().unwrap();
             (
                 state.phase == Phase::Seeking || state.pending_seek.is_some() || state.seek_failed,
                 state.pending_seek,
+                state.decoded_ms > 0,
             )
         };
         match control.end() {
@@ -1188,6 +1221,7 @@ fn run_gui_queue(
                         q.deferred_seek = Some((entry, target));
                         continue;
                     }
+                    startup::mark("queue_natural");
                     Arc::make_mut(&mut q.list).advance(true);
                 }
                 failure => {
@@ -1212,7 +1246,21 @@ fn run_gui_queue(
                             || e.is::<PlaybackFault>()
                             || e.is::<cpal::DefaultStreamConfigError>()
                     });
-                    if transport_failure
+                    let reason = match failure
+                        .as_ref()
+                        .err()
+                        .and_then(|e| e.downcast_ref::<PlaybackFault>())
+                    {
+                        Some(PlaybackFault::Decode(_)) => "decoder_failure",
+                        Some(PlaybackFault::PrematureEnd) => "premature_eof",
+                        Some(PlaybackFault::Seek) => "seek_terminal",
+                        _ if service_failure => "provider_failure",
+                        _ if transport_failure => "media_failure",
+                        _ => "open_failure",
+                    };
+                    startup::mark(reason);
+                    if started_playback
+                        || transport_failure
                         || !q.skip_failed
                         || during_seek
                         || service_failure
@@ -1224,6 +1272,8 @@ fn run_gui_queue(
                         q.accepting = false;
                         return failure.and_then(|_| Err("track ended without PCM".into()));
                     }
+                    startup::mark("queue_failure_skip");
+                    diagnostics::trigger(Fault::Skipped);
                     q.skipped += 1;
                     Arc::make_mut(&mut q.list).discard_failed();
                 }

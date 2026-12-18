@@ -4189,9 +4189,53 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
     }
 }
 
+fn bind_diagnostics(ui: &Studio) {
+    use veloce::diagnostics as reports;
+    ui.set_diagnostics_enabled(reports::enabled());
+    let weak = ui.as_weak();
+    ui.on_diagnostics_action(move |action| {
+        let Some(window) = weak.upgrade() else { return };
+        let result = (|| -> std::io::Result<&'static str> {
+            match action {
+                0 => {
+                    reports::set_enabled(!reports::enabled())?;
+                    window.set_diagnostics_enabled(reports::enabled());
+                    Ok(if reports::enabled() {
+                        "Automatic reports enabled. Nothing is uploaded."
+                    } else {
+                        "Automatic reports disabled. Saved reports are unchanged."
+                    })
+                }
+                1 => {
+                    std::process::Command::new("explorer.exe").arg(reports::folder()?).spawn()?;
+                    Ok("Opened the diagnostics folder.")
+                }
+                2 => {
+                    let Some(source) = reports::latest()? else { return Ok("No saved reports yet.") };
+                    let Some(dest) = rfd::FileDialog::new()
+                        .set_file_name("Sondle-playback-report.json")
+                        .add_filter("Playback report", &["json"])
+                        .save_file() else { return Ok("Export cancelled.") };
+                    let mut file = std::fs::File::create_new(dest)?;
+                    use std::io::Write;
+                    file.write_all(&source)?;
+                    Ok("Report exported. Review it before sharing.")
+                }
+                3 => {
+                    reports::clear()?;
+                    Ok("Saved diagnostic reports cleared.")
+                }
+                _ => Ok("Unknown action."),
+            }
+        })();
+        window.set_diagnostics_status(result.unwrap_or("Could not complete this action. Check the folder or choose a new filename.").into());
+    });
+}
+
 fn setup(entries: Vec<Entry>, fixture: bool) -> crate::Result<(Studio, Rc<RefCell<State>>)> {
     let ui = Studio::new()?;
     ui.set_live(true);
+    bind_diagnostics(&ui);
     ui.set_update_configured(updates::KEY.is_some());
     ui.set_update_status(concat!("Sondle ", env!("CARGO_PKG_VERSION")).into());
     ui.set_cloud_configured(true);
