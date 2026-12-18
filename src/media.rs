@@ -186,12 +186,14 @@ pub(crate) fn available_offline(entry: &Entry) -> bool {
 }
 
 pub fn open(entry: &Entry, attach: impl Fn(Cancel)) -> crate::Result<Prepared> {
-    let token = Cancel::default();
-    attach(token.clone());
-    open_with(entry, token)
+    open_attached(entry, Cancel::default(), &attach)
 }
 
 pub fn open_with(entry: &Entry, token: Cancel) -> crate::Result<Prepared> {
+    open_attached(entry, token, &|_| {})
+}
+
+fn open_attached(entry: &Entry, token: Cancel, attach: &dyn Fn(Cancel)) -> crate::Result<Prepared> {
     #[cfg(studio_frontend)]
     if let Entry::External(id) = entry {
         let saved = SAVED.read().ok().and_then(|index| index.get(id).cloned());
@@ -199,7 +201,7 @@ pub fn open_with(entry: &Entry, token: Cancel) -> crate::Result<Prepared> {
             && std::fs::symlink_metadata(&copy.path)
                 .is_ok_and(|m| m.is_file() && m.len() == copy.bytes)
         {
-            let mut local = open_with(&Entry::File(copy.path.into_os_string()), token)?;
+            let mut local = open_attached(&Entry::File(copy.path.into_os_string()), token, attach)?;
             local.hint = Some(if copy.webm { "webm" } else { "m4a" });
             if let Completion::File(_, duration) = &mut local.completion {
                 *duration = Some(copy.seconds);
@@ -211,6 +213,8 @@ pub fn open_with(entry: &Entry, token: Cancel) -> crate::Result<Prepared> {
     if !matches!(entry, Entry::File(_)) && local_only() {
         return Err("Play a download or local file in this mode".into());
     }
+    // A prohibited remote open must never publish an active transport.
+    attach(token.clone());
     token.check()?;
     match entry {
         Entry::File(path) => {
