@@ -148,6 +148,18 @@ def proof(app, server, addr):
         assert r.returncode==0 and b"failure_preserved" in r.stdout,(r.returncode,r.stdout[-200:])
         assert sum(int(span[6:].split("-")[0])>=1048576 for span in server.ranges)==1,server.ranges
     server.refuse=False
+    # Close the pipe before launch, independent of which thread runs first.
+    # Legacy progress messages and optional traces share this destination.
+    for trace in ("0","1"):
+        reader,writer=os.pipe()
+        os.close(reader)
+        try:
+            r=subprocess.run([app,"queue-probe","ready,seek=91000,ready,100",addr],
+                             env=dict(os.environ,SONDLE_PLAYBACK_TRACE=trace),
+                             stdout=subprocess.PIPE,stderr=writer,timeout=12)
+        finally:
+            os.close(writer)
+        assert r.returncode==0 and b"queue_probe=complete" in r.stdout,r.returncode
     records=list(reports.glob("audio-*.json"))
     assert len(records)==4,records
     for item in records:

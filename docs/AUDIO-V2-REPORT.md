@@ -33,7 +33,16 @@ The intermittent one-minute stop remains unexplained. The supplied traces
 showed 204 successful 206 responses. There is no evidence in those sessions
 of a 1 MiB cutoff or 403 cause. Simulated refusal was terminal with tracing
 off or on and with stderr discarded or redirected. Tracing adds stderr I/O.
-The experiment cannot exclude scheduling, profile, process or network effects.
+A different test closed the stderr reader before launch. Experimental 2
+timed out with tracing off and exited with code 101 with tracing on. The
+patched build completed both. Progress and trace writes now tolerate a
+closed pipe. This reproduces a launch-specific failure. It does not explain
+the original stop or establish whether tracing helped in a normal shell.
+
+With a local 75–95 ms delay and 512 KiB/s limit, Experimental 2 requested
+its second range 0.29 s after launch with ordinary caching and 7.14 s with
+no-store. The patched development build under no-store requested it after
+0.246 s with tracing and 0.247 s without. All four runs passed 61 s.
 
 ## How to share a failure report
 

@@ -46,10 +46,12 @@ def summarize(lines):
 
 
 def run(binary, args, timeout=90, interval=.05):
-    with tempfile.TemporaryFile(mode="w+b") as out:
+    # Playback and Tokio can write concurrently. Give the JSON protocol and
+    # diagnostic stderr independent handles so records cannot interleave.
+    with tempfile.TemporaryFile(mode="w+b") as out, tempfile.TemporaryFile(mode="w+b") as err:
         start = time.monotonic()
         proc = subprocess.Popen([binary, *args], env=dict(os.environ, SONDLE_PLAYBACK_TRACE="1"),
-                                stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
+                                stdin=subprocess.DEVNULL, stdout=out, stderr=err)
         samples = []
         expired = False
         try:
@@ -73,7 +75,10 @@ def run(binary, args, timeout=90, interval=.05):
             proc.wait()
         out.seek(0)
         lines = out.read().decode(errors="replace").splitlines()
-    rows = summarize(lines)
+        err.seek(0)
+        diagnostics = err.read().decode(errors="replace").splitlines()
+    rows = summarize(diagnostics)
+    lines.extend(diagnostics)
     return dict(fallback=[s for s in lines if s.startswith("fallback_fixture")],code=proc.returncode, timeout=expired, operations=rows,
                 completed=[json.loads(s) for s in lines if s.startswith("{") and '"track_complete"' in s],
                 samples=samples, peak_ws=max((s[2] for s in samples), default=None),

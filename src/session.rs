@@ -473,7 +473,10 @@ fn run_track_with(
         let foreground = control.state.lock().unwrap().cancel.clone();
         let may_prefetch = matches!(entry, Entry::External(_) | Entry::File(_));
         if control.gui {
-            eprintln!("audio_source_open_ms={}", started.elapsed().as_millis());
+            veloce::startup::stderr_line(format_args!(
+                "audio_source_open_ms={}",
+                started.elapsed().as_millis()
+            ));
         }
         let mut first_submission = None;
         let decoded = play_track(
@@ -485,7 +488,10 @@ fn run_track_with(
             device,
             |position, duration| {
                 if (control.gui || control.structured) && first_submission.is_none() {
-                    eprintln!("audio_track_first_pcm_ms={}", started.elapsed().as_millis());
+                    veloce::startup::stderr_line(format_args!(
+                        "audio_track_first_pcm_ms={}",
+                        started.elapsed().as_millis()
+                    ));
                 }
                 let elapsed = first_submission.get_or_insert_with(Instant::now).elapsed();
                 if let Some((queue, next)) = lookahead.as_mut() {
@@ -820,7 +826,7 @@ impl GuiPlayback {
                         "Could not decode the audio stream".to_owned()
                     };
                     if startup::tracing() {
-                        eprintln!("playback_failure={reason}");
+                        veloce::startup::stderr_line(format_args!("playback_failure={reason}"));
                     }
                     PlaybackPhase::Failed(reason)
                 }

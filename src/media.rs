@@ -377,10 +377,10 @@ fn resolve(id: &str, stop: Cancellation) -> Answer {
     let answer = provider.recording(id, stop);
     veloce::startup::mark("resolver_done");
     let (total, size) = provider.metrics();
-    eprintln!(
+    veloce::startup::stderr_line(format_args!(
         "resolver_result={}",
         serde_json::json!({"provider":"innertube","ms":start.elapsed().as_secs_f64()*1000.0,"requests":total-requests,"bytes":size-bytes,"cache_hit":total==requests && answer.is_ok(),"error":answer.as_ref().err().map(|e|e.to_string())})
-    );
+    ));
     answer
 }
 
@@ -391,7 +391,7 @@ impl Prepared {
 }
 
 pub(crate) fn native_open(id: &str, stop: Cancellation) -> crate::Result<Prepared> {
-    eprintln!("playback_provider=innertube");
+    veloce::startup::stderr_line(format_args!("playback_provider=innertube"));
     let record = recording(id, stop.clone())?;
     let backup = record.alternative();
     let first = open_recording(record, stop.clone());

@@ -378,10 +378,10 @@ pub(super) fn play_track(
                     pull = Some(Trace::current())
                 }
                 if control.gui {
-                    eprintln!(
+                    veloce::startup::stderr_line(format_args!(
                         "audio_decoder_first_pcm_ms={}",
                         started.elapsed().as_millis()
-                    );
+                    ));
                 }
                 control.emit(
                     "session_first_pcm=pass".into(),

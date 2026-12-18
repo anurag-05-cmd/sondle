@@ -135,7 +135,7 @@ def gestures(root,app,server,kind,duration_ms=190000):
     env=dict(os.environ,SLINT_SCALE_FACTOR="1",SLINT_BACKEND="winit-software",SONDLE_PLAYBACK_TRACE="1",LOCALAPPDATA=str(root))
     with tempfile.TemporaryFile() as log,ThreadPoolExecutor(max_workers=1) as pool:
         proc=subprocess.Popen([app,"studio-keyboard-probe","loopback:"+str(server.server_port),report],
-                             stdout=log,stderr=subprocess.STDOUT,env=env)
+                             stdout=subprocess.DEVNULL,stderr=log,env=env)
         try:
             hwnd=until(lambda:window_for(proc.pid),"player not visible")
             user.SetWindowPos(hwnd,W.HWND(-1),15,15,0,0,0x41)

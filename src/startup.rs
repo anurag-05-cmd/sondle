@@ -64,10 +64,13 @@ impl Trace {
         if !tracing() {
             return;
         }
-        eprintln!(
+        // Only opt-in stderr tracing pays formatting costs. A broken or
+        // closed diagnostic pipe must never panic a media worker. Write the
+        // complete line together, including on shutdown with tasks in flight.
+        stderr_line(format_args!(
             r#"playback_trace={{"op":{},"us":{us},"stage":"{stage}","value":{value}}}"#,
             self.0
-        );
+        ));
     }
 }
 pub fn mark(stage: &'static str) {
@@ -87,4 +90,13 @@ pub fn at(stage: &'static str, us: u64) {
     if op.0 != 0 {
         op.write(stage, us, 0)
     }
+}
+
+/// Observational output cannot be allowed to terminate playback when its
+/// reader exits. This path is never called by the audio callback.
+pub fn stderr_line(args: std::fmt::Arguments<'_>) {
+    use std::io::Write;
+    let mut line = args.to_string();
+    line.push('\n');
+    let _ = std::io::stderr().write_all(line.as_bytes());
 }
