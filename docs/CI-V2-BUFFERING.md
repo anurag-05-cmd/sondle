@@ -93,3 +93,14 @@ Software consumer, milliseconds p50 / p95 / p99 with 100 repeated and uncached s
 | opus | Final | 101.95 / 109.49 / 111.42 | 0.66 / 0.84 / 0.88 | 98.30 / 105.75 / 107.11 | 1.01 / 1.22 / 1.46 | 8.42 |
 
 The [validated Windows artifact](https://github.com/anurag-05-cmd/sondle/actions/runs/50362779128/artifacts/17257955133) includes the executable, installer, archive and CI data. The early player, packaged executable and portable ZIP entry were hash-identical. This is an experimental candidate. Stable distribution, profiles and update manifests remain unchanged.
+
+## Experimental 11 release diagnostic
+
+An additional production-path Windows run on the exact packaged build reproduced the near-minute interruption after the eight sessions above. The independent session used a fresh isolated profile and the Blender open film Glass Half. It failed the sustained playback check. Across all nine live sessions, six scripts completed and three encountered access refusals.
+
+* At startup, HTTP 206 delivered a 40 KiB prefix. Pause and resume worked. The three completed seeks landed at 28.319, 43.000 and 24.100 seconds. Requests at 22 and 34 seconds were superseded by the 43-second request. Matched callback times from the three commands were 38.168, 5.315 and 79.051 ms.
+* Eight HTTP 206 responses delivered 1,026,073 verified bytes. A sequential read-ahead for bytes 1,049,320–1,311,463 received HTTP 403 at 43.333 seconds of process time. The earlier 206 for bytes 787,176–1,049,319 had already crossed the 1 MiB offset. The latest recorded ticket lifetime was 21,590 seconds at the preceding seek.
+* The active epoch continued for about two more wall-clock seconds. The player recorded a decoder packet failure, transport failure and provider failure. The last confirmed PCM position was 58.499 seconds and the last decoded position was 58.604 seconds. No subsequent media request, in-track starvation marker or natural advance occurred. The later stop command was test cleanup.
+* The automatic local `playback_failed` report contained 725 events and captured the 403 before the downstream failure. It was checked locally for URLs, authorization headers, cookies and the recording ID. No raw report is published.
+
+The refused response is confirmed. The server's authorization decision remains unexplained. Earlier playback of the same film passed this position. Neither a universal byte limit nor a particular resolver or header defect follows from this evidence. This build remains experimental.
