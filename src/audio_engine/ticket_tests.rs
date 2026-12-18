@@ -143,6 +143,27 @@ fn signed_low_lead_uses_short_verified_steps_even_without_history() {
     }
 }
 
+#[test]
+fn healthy_forward_transfer_escapes_the_small_range_loop() {
+    let (mut r, server) = origin_for(FRESH, "", 3, Some(131072));
+    r.read_exact(&mut vec![0; 7168]).unwrap();
+    r.stream();
+    wait(r.ahead.as_ref().unwrap());
+    // Consume the remaining prefix, then one decoder read. Model
+    // the measured 2,981 ms of lead with a fast first reply.
+    r.read_exact(&mut vec![0; 40960 - 7168]).unwrap();
+    r.streaming = false;
+    r.set_bitrate(131892);
+    r.read_exact(&mut vec![0; 16384]).unwrap();
+    r.throughput = 1_000_000;
+    r.stream();
+    wait(r.ahead.as_ref().unwrap());
+    assert_eq!(
+        server.join().unwrap(),
+        [(0, 40959), (40960, 106495), (106496, 368639)]
+    );
+}
+
 fn wait(job: &scheduler::Flight) {
     let now = Instant::now();
     while !job.ready() {

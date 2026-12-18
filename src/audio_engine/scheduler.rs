@@ -112,11 +112,19 @@ impl ResumableReader {
             // Use independent short ranges until the reader has enough lead.
             let lead_ms =
                 start.saturating_sub(self.offset).saturating_mul(1000) / self.bytes_per_second;
-            match lead_ms {
-                0..=1199 => 32 * 1024,
-                1200..=2999 => BLOCK,
-                3000..=3599 => 2 * BLOCK,
-                _ => 4 * BLOCK,
+            // A 16 KiB decoder read from a fresh 64 KiB response
+            // leaves just under 3s at 132 kbps. Avoid a permanent small
+            // request loop when even a full range has ample time to land.
+            let full_ms = (4 * BLOCK * 1000).div_ceil(self.throughput.max(1));
+            if self.metrics.verified_blocks > 1 && lead_ms >= 2000 && 2 * full_ms < lead_ms {
+                4 * BLOCK
+            } else {
+                match lead_ms {
+                    0..=1199 => BLOCK / 2,
+                    1200..=2999 => BLOCK,
+                    3000..=5999 => 2 * BLOCK,
+                    _ => 4 * BLOCK,
+                }
             }
         } else if (ahead || version.is_some()) && start != 0 && self.metrics.retries == 0 {
             256 * 1024

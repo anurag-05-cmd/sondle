@@ -379,6 +379,11 @@ pub(super) fn play_track(
         }
         #[cfg(not(studio_frontend))]
         let (speed, limit) = (1.0f32, 20);
+        // All queued blocks before the first staged batch belong to
+        // invalid epochs. Use free physical slots for that batch instead
+        // of sleeping for the callback to retire stale blocks. Only the
+        // consumer advances its cursor. Restore the profile limit after it.
+        let limit = if staged { pcm::CAPACITY } else { limit };
         if !wait_for_space(control, output, limit)? {
             continue;
         }
