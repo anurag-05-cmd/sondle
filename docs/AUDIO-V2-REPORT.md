@@ -4,6 +4,23 @@ This unsigned Windows x64 experiment uses a separate profile. Run the EXE
 directly or extract the portable ZIP. The optional per-user installer has a separate application ID.
 There is no automatic update. See AUDIO-V2.md for opt-in import. Keep the stable installation.
 
+## Experimental 12 · streaming diagnostics
+
+**YouTube HTTP 403 failures remain unresolved.** This diagnostic prerelease
+includes the changes from the [V11 investigation](https://github.com/anurag-05-cmd/sondle/tree/audio-v2-experimental-12/docs/stream-lab).
+It rejects conflicting response metadata, corrects the first consumer event
+when a seek overlaps startup and adjusts read-ahead after a measured latency
+bottleneck. Explicit access refusals remain terminal for the affected ticket.
+
+Failure reports include bounded session history, process age and resource
+samples. Use the experimental diagnostics controls to copy a report or open
+%LOCALAPPDATA%\SondleAudioV2\diagnostics. Reports stay local unless you share them.
+
+Windows tests use controlled fixtures. Live YouTube streaming and physical
+audio output are unverified for this build. The six-hour local transport
+test was stopped after 45 minutes and 91 reader lifetimes. Keep your working
+installation available. Earlier sections describe historical experiments.
+
 ## Experimental 9 · playback reliability
 
 This is a diagnostic prerelease. **Live reliability remains unverified.** Keep your working E6 build available. Native signed playback uses demand reads and one forward transfer. E7 drag, metadata and automatic fill requests are disabled for those tickets. On other sources, malformed optional replies and obsolete read-ahead no longer fail unrelated reads. Changed representations and access refusals still fail closed. Expiry clears old history. A newly validated fresh range can restart history. Explicit no-store remains transient.

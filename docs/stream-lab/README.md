@@ -1,5 +1,7 @@
 # V11 streaming investigation
 
+**Release update.** Experimental 12 is a diagnostic prerelease. The hold below applies to claiming a verified YouTube reliability fix. The underlying refusal remains unresolved. The [resource trial](soak.md) was stopped early.
+
 **Decision D for direct YouTube audio under the present contract. Hold V12.** Sondle can deliver validated compressed bytes in native Rust. The available public YouTube interfaces and the project's library grant do not establish an approved way to supply this player with sustained, isolated audio. No new YouTube request was made. The reason a particular CDN edge said 403 remains undisclosed.
 
 Read the [hypothesis decisions](decision.md), [upstream source review](upstream.md), [experiment instructions](reproduction.md) and [numeric results](evidence/numeric-summary.json). All changes are on an investigation branch based on experimental/audio-engine-v2. No channel, UI, application identity or stable release changed.
