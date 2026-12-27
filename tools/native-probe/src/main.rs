@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 #[path = "../../../src/diagnostics.rs"]
 mod diagnostics;
+mod lab;
 #[path = "../../../src/providers/mod.rs"]
 mod providers;
 #[path = "../../../src/startup.rs"]
@@ -42,7 +43,7 @@ fn transfer(provider: &mut LeanProvider, id: &str, mode: &str) -> Result<(), Pro
         "format":if record.webm {"opus"}else{"aac"},"bitrate":record.ticket.bitrate,
         "remaining_s":record.ticket.expires_at.map(|v|v.saturating_sub(std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_secs()))})
     );
-    let mut r = record.open_audio(token.clone()).map_err(|e| {
+    let mut r = record.open_playback(token.clone()).map_err(|e| {
         println!(
             "{}",
             json!({"step":"prefix_error","kind":format!("{:?}",e.kind())})
@@ -85,6 +86,7 @@ fn transfer(provider: &mut LeanProvider, id: &str, mode: &str) -> Result<(), Pro
                 .map_err(|_| ProviderError::InvalidResponse)?;
             read(&mut r, at, 16384)?;
             token.end_seek();
+            r.resume_after_seek();
             report("jump", &r, at, t);
         }
         return Ok(());
@@ -118,14 +120,31 @@ fn transfer(provider: &mut LeanProvider, id: &str, mode: &str) -> Result<(), Pro
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let mode = args.next().unwrap_or_default();
-    let ids: Vec<_> = args.take(11).collect();
+    println!(
+        "{}",
+        json!({"revision":option_env!("GITHUB_SHA").unwrap_or("local"),"build":option_env!("GITHUB_RUN_ID").unwrap_or("local"),"mode":"compressed_only"})
+    );
+    let ids: Vec<_> = args.take(21).collect();
+    if mode == "matrix" && ids.is_empty() {
+        lab::run("matrix", 0, 0);
+        return ExitCode::SUCCESS;
+    }
+    if mode == "soak" && ids.len() == 2 {
+        if let (Ok(count @ 1..=10000), Ok(seconds @ 0..=86400)) =
+            (ids[0].parse::<u64>(), ids[1].parse::<u64>())
+        {
+            lab::run("soak", count, seconds);
+            return ExitCode::SUCCESS;
+        }
+        return ExitCode::from(2);
+    }
     if !matches!(mode.as_str(), "drain" | "paced" | "jump")
         || ids.is_empty()
-        || ids.len() > 10
+        || ids.len() > 20
         || !ids.iter().all(|s| providers::catalog::valid_id(s))
     {
         eprintln!(
-            "UNVERIFIED. Usage: sondle-native-probe <paced|drain|jump> <authorized-video-id> [up to 9 more]"
+            "UNVERIFIED. Usage: sondle-native-probe matrix | soak <count> <seconds> | <paced|drain|jump> <authorized-video-id> [up to 19 more]"
         );
         return ExitCode::from(2);
     }

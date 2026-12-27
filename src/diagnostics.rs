@@ -13,6 +13,47 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+#[cfg(windows)]
+pub fn process_sample() -> serde_json::Value {
+    use windows_sys::Win32::{
+        Foundation::FILETIME,
+        System::{
+            ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX},
+            Threading::{GetCurrentProcess, GetProcessHandleCount, GetProcessTimes},
+        },
+    };
+    let mut memory = PROCESS_MEMORY_COUNTERS_EX::default();
+    let size = std::mem::size_of_val(&memory) as u32;
+    memory.cb = size;
+    let mut handles = 0;
+    let [mut creation, mut exit, mut kernel, mut user] = [FILETIME::default(); 4];
+    // SAFETY: current process pseudo-handle and correctly sized, live output buffers.
+    let ok = unsafe {
+        let p = GetCurrentProcess();
+        K32GetProcessMemoryInfo(p, (&raw mut memory).cast(), size) != 0
+            && GetProcessHandleCount(p, &mut handles) != 0
+            && GetProcessTimes(p, &mut creation, &mut exit, &mut kernel, &mut user) != 0
+    };
+    if !ok {
+        return serde_json::Value::Null;
+    }
+    let ticks = |v: FILETIME| (u64::from(v.dwHighDateTime) << 32) | u64::from(v.dwLowDateTime);
+    let uptime = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|now| {
+            (now.as_millis() as u64 + 11_644_473_600_000).checked_sub(ticks(creation) / 10_000)
+        });
+    serde_json::json!({"process_age_wall_ms":uptime, "cpu_us":(ticks(kernel)+ticks(user))/10,
+        "handles":handles, "working_set":memory.WorkingSetSize, "peak_working_set":memory.PeakWorkingSetSize,
+        "private_commit":memory.PrivateUsage})
+}
+
+#[cfg(not(windows))]
+pub fn process_sample() -> serde_json::Value {
+    serde_json::Value::Null
+}
+
 const LIMIT: usize = 1536;
 const AGE: u64 = 60_000_000;
 const MAX_FILES: usize = 10;
@@ -23,6 +64,57 @@ static SERIAL: AtomicU64 = AtomicU64::new(0);
 static ROOT: OnceLock<PathBuf> = OnceLock::new();
 static MODE: OnceLock<(&'static str, &'static str)> = OnceLock::new();
 static LOG: Mutex<VecDeque<Event>> = Mutex::new(VecDeque::new());
+// Updated under LOG's existing try_lock. No timer, sampler thread or continuous IO.
+static HISTORY: Mutex<VecDeque<Bucket>> = Mutex::new(VecDeque::new());
+const WINDOW: u64 = 900_000_000;
+#[derive(Default, Clone, Copy)]
+struct Bucket {
+    quarter: u64,
+    last_op: u64,
+    tracks: u64,
+    resolves: u64,
+    requests: u64,
+    partial: u64,
+    denied: u64,
+    bytes: u64,
+    starves: u64,
+    max_wait: u64,
+    pages: u64,
+}
+fn observe(history: &mut VecDeque<Bucket>, event: Event) {
+    let quarter = event.us / WINDOW;
+    if history.back().is_none_or(|b| b.quarter < quarter) {
+        if history.len() == 25 {
+            history.pop_front();
+        }
+        history.push_back(Bucket {
+            quarter,
+            ..Default::default()
+        });
+    }
+    let Some(b) = history.back_mut() else { return };
+    b.last_op = b.last_op.max(event.op);
+    match event.kind {
+        "recording" => b.tracks += 1,
+        "resolver_request" => b.resolves += 1,
+        "range_start" => b.requests += 1,
+        "range_headers" if event.value == 206 => b.partial += 1,
+        "range_headers" if event.value == 403 => b.denied += 1,
+        "range_ready" => b.bytes += event.value,
+        "sink_starved" => b.starves += 1,
+        "scheduler_wait_us" => b.max_wait = b.max_wait.max(event.value),
+        "reserved_pages" => b.pages = b.pages.max(event.value),
+        _ => (),
+    }
+}
+impl Bucket {
+    fn json(self) -> serde_json::Value {
+        serde_json::json!({"start_us":self.quarter*WINDOW,"last_operation":self.last_op,"tracks":self.tracks,
+          "resolver_requests":self.resolves,"media_requests":self.requests,"http206":self.partial,
+          "http403":self.denied,"verified_bytes":self.bytes,"starvation_marks":self.starves,
+          "peak_wait_us":self.max_wait,"peak_reserved_pages":self.pages})
+    }
+}
 static DISK: Mutex<()> = Mutex::new(());
 static WRITER: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 static LAST: AtomicU64 = AtomicU64::new(0);
@@ -72,6 +164,7 @@ pub fn set_enabled(on: bool) -> io::Result<()> {
 fn reset() {
     SERIAL.fetch_add(1, AcqRel);
     LOG.lock().unwrap().clear();
+    HISTORY.lock().unwrap().clear();
     LAST.store(0, Release);
     LAST_STARVE.store(0, Release);
 }
@@ -84,15 +177,16 @@ pub(crate) fn record(op: u64, kind: &'static str, us: u64, value: u64) {
         if !enabled() {
             return;
         }
-        append(
-            &mut events,
-            Event {
-                op,
-                kind,
-                us,
-                value,
-            },
-        );
+        let event = Event {
+            op,
+            kind,
+            us,
+            value,
+        };
+        if let Ok(mut history) = HISTORY.try_lock() {
+            observe(&mut history, event);
+        }
+        append(&mut events, event);
     }
 }
 fn append(events: &mut VecDeque<Event>, event: Event) {
@@ -163,8 +257,13 @@ fn publish(reason: &'static str, at: u64, serial: u64) -> io::Result<()> {
     }
     events.sort_unstable_by_key(|e| e.us);
     let (version, mode) = MODE.get().copied().unwrap_or(("unknown", "unknown"));
+    let history = HISTORY.lock().unwrap().clone();
+    let (queued, active, pages) = crate::transport::resource_counts();
     let mut bytes = serde_json::to_vec(&serde_json::json!({
         "schema":1,"engine":"audio-v2","version":version,
+        "build":option_env!("GITHUB_RUN_ID").unwrap_or("local"),
+        "process":process_sample(),"pending":queued,"active":active,"reserved_pages":pages,
+        "history":history.into_iter().map(Bucket::json).collect::<Vec<_>>(),
         "commit":option_env!("GITHUB_SHA").unwrap_or("local"),
         "trace":crate::startup::tracing(),"launch":mode,"failure_us":at,"trigger":reason,
         "columns":["monotonic_us","operation","event","value"]
@@ -271,6 +370,28 @@ pub fn finish() {
     if let Some(writer) = WRITER.lock().unwrap().take() {
         let _ = writer.join();
     }
+}
+
+#[test]
+fn six_hour_history_is_bounded_and_distinguishes_refusals() {
+    let mut h = VecDeque::new();
+    for i in 0..100 {
+        for v in [206, 206, 403] {
+            observe(
+                &mut h,
+                Event {
+                    us: i * WINDOW,
+                    op: i,
+                    kind: "range_headers",
+                    value: v,
+                },
+            );
+        }
+    }
+    assert_eq!(h.len(), 25);
+    assert_eq!(h[0].quarter, 75);
+    assert_eq!(h[24].partial, 2);
+    assert_eq!(h[24].denied, 1);
 }
 
 #[cfg(test)]

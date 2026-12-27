@@ -26,7 +26,10 @@ foreach ($label in "AD","BC") {
     git archive --format=zip --output="$dir/source.zip" $revision src assets/open-music.json
     if ($LASTEXITCODE) {throw "archive failed"}
     Expand-Archive -Force -LiteralPath "$dir/source.zip" -DestinationPath $dir
-    Copy-Item -LiteralPath "tools/native-probe/src","tools/native-probe/Cargo.toml","tools/native-probe/Cargo.lock" -Destination "$dir/tools/native-probe" -Recurse -Force
+    # E6/E9 predate open_playback. Freeze the corresponding historical harness too.
+    git archive --format=zip --output="$dir/probe.zip" 72bf7f7e1e01d7b6c945a7167b2b64d46e7007cc4195ed9184a480b6678e52ed tools/native-probe
+    if ($LASTEXITCODE) {throw "historical probe unavailable"}
+    Expand-Archive -Force -LiteralPath "$dir/probe.zip" -DestinationPath $dir
     $env:SONDLE_VARIANT = $label
     # Distinct package paths can share target output. Recompile the main crate.
     (Get-Item -LiteralPath "$dir/tools/native-probe/src/main.rs").LastWriteTime = Get-Date

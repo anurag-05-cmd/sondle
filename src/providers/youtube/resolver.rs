@@ -75,7 +75,7 @@ pub(crate) fn media_redirect(from: &reqwest::Url, location: &str) -> Option<reqw
 
 // YouTube supplies a microsecond revision per audio representation. Keep the
 // full value for renewal even though HTTP dates have only second precision.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct AudioVersion {
     itag: u64,
     pub(super) length: u64,

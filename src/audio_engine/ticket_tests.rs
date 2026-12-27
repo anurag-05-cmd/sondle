@@ -89,7 +89,9 @@ fn origin_for(
             } else {
                 STAMP
             };
-            let range = if spans.len() == 2 && fault == "malformed" {
+            let range = if spans.len() == 2 && fault == "duplicate" {
+                format!("bytes {a}-{b}/{SIZE}\r\nContent-Range: bytes 0-9/10")
+            } else if spans.len() == 2 && fault == "malformed" {
                 "invalid".to_owned()
             } else {
                 format!("bytes {a}-{b}/{SIZE}")
@@ -110,6 +112,18 @@ fn origin_for(
     )
     .unwrap();
     (reader, server)
+}
+
+#[test]
+fn conflicting_range_headers_must_not_publish_a_block() {
+    let (mut reader, server) = origin(FRESH, "duplicate", 2);
+    reader.seek(SeekFrom::Start(100_000)).unwrap();
+    let mut data = [42u8; 8];
+    let response = reader.read(&mut data);
+    assert_eq!(server.join().unwrap().len(), 2);
+    assert_eq!(response.unwrap_err().kind(), io::ErrorKind::InvalidData);
+    assert_eq!(reader.metrics().verified_blocks, 1);
+    assert_eq!(data, [42; 8]);
 }
 
 #[test]

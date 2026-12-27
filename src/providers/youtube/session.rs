@@ -46,6 +46,7 @@ fn visitor_data(reply: &Value) -> Result<String> {
 const HOME: &str = "https://music.youtube.com/";
 
 pub(super) struct Session {
+    generation: u64,
     runtime: &'static tokio::runtime::Runtime,
     client: Client,
     pub requests: u64,
@@ -76,7 +77,9 @@ impl Session {
                     .map_err(|_| ProviderError::Network)
             })
             .clone()?;
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Ok(Self {
+            generation: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             runtime: crate::transport::runtime().map_err(|_| ProviderError::Network)?,
             requests: 0,
             bytes: 0,
@@ -229,7 +232,13 @@ impl Session {
 
     pub(super) fn player(&mut self, id: &str) -> Result<Value> {
         let mut context = player_context();
+        crate::startup::measure("resolver_generation", self.generation);
+        // HTTP is an immutable singleton even across new resolver sessions.
+        crate::startup::measure("resolver_pool_generation", 1);
         self.ensure_visitor()?;
+        if let Some(at) = self.visitor_start() {
+            crate::startup::measure("visitor_age_ms", at.elapsed().as_millis() as u64);
+        }
         let (visitor, _) = self
             .visitor
             .as_ref()
@@ -264,4 +273,18 @@ impl Session {
         let bytes = self.fetch(request, MAX_RESPONSE)?;
         serde_json::from_slice(&bytes).map_err(|_| ProviderError::InvalidResponse)
     }
+}
+
+#[test]
+fn session_age_and_cancel_are_local_to_the_owner() {
+    let mut a = Session::new().unwrap();
+    let mut b = Session::new().unwrap();
+    assert_ne!(a.generation, b.generation);
+    a.visitor = Some(("fixture".into(), Instant::now() - Duration::from_secs(1801)));
+    b.fixture_visitor();
+    a.stop.cancel();
+    assert!(a.visitor_start().is_none());
+    assert!(a.ensure_visitor().is_err());
+    assert!(b.ensure_visitor().is_ok());
+    assert_eq!((a.requests, b.requests), (0, 0));
 }

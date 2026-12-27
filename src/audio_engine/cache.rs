@@ -4,6 +4,9 @@ use std::sync::atomic::{AtomicUsize, Ordering::*};
 const PAGE: usize = 32 * 1024;
 const LIMIT: usize = 160; // 5 MiB, leaving room for verified prefix and transfer staging
 static USED: AtomicUsize = AtomicUsize::new(0);
+pub(super) fn reserved() -> usize {
+    USED.load(Relaxed)
+}
 fn reserve(used: &AtomicUsize, n: usize) -> bool {
     used.try_update(AcqRel, Acquire, |v| (v + n <= LIMIT).then_some(v + n))
         .is_ok()

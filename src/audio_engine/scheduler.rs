@@ -1,7 +1,28 @@
 //! One process runtime, two pooled clients (loopback never uses a proxy).
 //! A ByteSource can own one read-ahead and one urgent request at most.
 use super::*;
+use std::sync::atomic::AtomicUsize;
 use tokio::{runtime::Runtime, sync::Semaphore, task::JoinHandle};
+static QUEUED: AtomicUsize = AtomicUsize::new(0);
+static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+pub(super) fn counts() -> (usize, usize) {
+    (
+        QUEUED.load(Ordering::Relaxed),
+        ACTIVE.load(Ordering::Relaxed),
+    )
+}
+struct Count(&'static AtomicUsize);
+impl Count {
+    fn enter(gauge: &'static AtomicUsize) -> Self {
+        gauge.fetch_add(1, Ordering::Relaxed);
+        Self(gauge)
+    }
+}
+impl Drop for Count {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
 pub fn runtime() -> io::Result<&'static Runtime> {
     static RT: OnceLock<io::Result<Runtime>> = OnceLock::new();
     RT.get_or_init(|| {
@@ -157,6 +178,7 @@ impl ResumableReader {
             start,
         );
         let queued = std::time::Instant::now();
+        let waiting = Count::enter(&QUEUED);
         let task = runtime()?.spawn(async move {
             let mut metrics = Metrics::default();
             let mut data = Vec::new();
@@ -168,6 +190,11 @@ impl ResumableReader {
                         None
                     };
                     let _slot = ALL.acquire().await.unwrap();
+                    drop(waiting);
+                    let _active = Count::enter(&ACTIVE);
+                    let (pending, active) = counts();
+                    trace.value("pending_transfers", pending as u64);
+                    trace.value("active_transfers", active as u64);
                     trace.value("scheduler_wait_us", queued.elapsed().as_micros() as u64);
                     if let Some(error) = denial.get() {
                         return Err(io::Error::new(io::ErrorKind::PermissionDenied, *error));

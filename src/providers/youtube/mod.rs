@@ -17,6 +17,7 @@ use std::{
 };
 #[derive(Clone)]
 pub struct Recording {
+    created: Instant,
     pub song: super::catalog::Song,
     pub ticket: StreamTicket,
     version: Option<resolver::AudioVersion>,
@@ -72,7 +73,19 @@ impl Recording {
         stop: Cancellation,
         rate: Option<u64>,
     ) -> std::io::Result<crate::transport::ResumableReader> {
+        crate::startup::measure("ticket_age_ms", self.created.elapsed().as_millis() as u64);
         let expected = self.version.map(|v| {
+            // Process-local equality only. No reusable identifier, URL, header or visitor.
+            use std::hash::{BuildHasher, RandomState};
+            static SALT: std::sync::OnceLock<RandomState> = std::sync::OnceLock::new();
+            if crate::startup::active() {
+                let key = SALT.get_or_init(RandomState::new).hash_one((
+                    self.song.id.as_str(),
+                    v,
+                    self.ticket.bitrate,
+                ));
+                crate::startup::measure("representation_local", key);
+            }
             let date = std::time::UNIX_EPOCH + Duration::from_micros(v.modified_us);
             (v.length, httpdate::fmt_http_date(date))
         });
@@ -98,7 +111,7 @@ impl Cached {
     }
 }
 
-fn parse_recording(id: &str, value: &serde_json::Value) -> Result<Recording> {
+pub(crate) fn parse_recording(id: &str, value: &serde_json::Value) -> Result<Recording> {
     let (selected, backup) = select_direct_audio(value)?;
     let meta = &value["videoDetails"];
     if meta["videoId"].as_str() != Some(id) {
@@ -164,6 +177,7 @@ fn parse_recording(id: &str, value: &serde_json::Value) -> Result<Recording> {
         }
     }
     Ok(Recording {
+        created: Instant::now(),
         denial: Default::default(),
         ticket: selected.ticket,
         version: selected.version,

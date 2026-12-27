@@ -20,6 +20,12 @@ use reqwest::header::{
 };
 pub use scheduler::runtime;
 
+/// Process-wide counts. Gauges include queued and active reads from every ticket.
+pub fn resource_counts() -> (usize, usize, usize) {
+    let (queued, active) = scheduler::counts();
+    (queued, active, cache::reserved())
+}
+
 pub fn warm_client() {
     let _ = scheduler::client(false);
 }
@@ -156,9 +162,11 @@ impl Cancellation {
         let mut tick = std::pin::pin!(tokio::time::sleep(Duration::from_millis(10)));
         poll_fn(|cx| {
             if let Err(error) = self.check() {
+                crate::startup::mark("cancel_track");
                 return Poll::Ready(Err(error));
             }
             if range && self.superseded() {
+                crate::startup::mark("cancel_superseded");
                 return Poll::Ready(Err(io::Error::other("superseded media read")));
             }
             if tick.as_mut().poll(cx).is_ready() {
@@ -345,6 +353,8 @@ impl ResumableReader {
         }
         crate::startup::mark("client_start");
         let client = scheduler::client(local)?;
+        // Two OnceLock clients. Never infer connection reuse from a pool ID.
+        crate::startup::measure("media_pool_id",1+u64::from(local));
         let mut reader = Self {
             renewal: None,
             denial,
@@ -1195,6 +1205,13 @@ async fn fetch_block(
         _ => return Err(protocol("expected HTTP 206")),
     }
     let headers = response.headers();
+    // HeaderMap::get returns only the first value. Never admit an ambiguous
+    // representation or range even if its first field looks plausible.
+    for name in [CONTENT_RANGE, ETAG, LAST_MODIFIED, CONTENT_ENCODING] {
+        if headers.get_all(name).iter().nth(1).is_some() {
+            return Err(protocol("ambiguous range response metadata"));
+        }
+    }
     if headers
         .get(CONTENT_ENCODING)
         .is_some_and(|value| value != "identity")
