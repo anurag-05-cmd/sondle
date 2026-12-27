@@ -54,6 +54,23 @@ fn wait_for_space(control: &Control, output: &Output, limit: usize) -> crate::Re
     Ok(true)
 }
 
+// One callback can acknowledge both startup and an early seek. Keep one
+// pull event per epoch and associate it with the submitted seek if present.
+fn pull_owner(first: bool, seek: Option<Trace>) -> Option<Trace> {
+    seek.or_else(|| first.then(Trace::current))
+}
+
+#[test]
+fn early_seek_keeps_its_own_consumer_acknowledgement() {
+    let worker = Trace::start("worker");
+    let _scope = worker.enter();
+    let seek = Trace::start("seek_command");
+    assert_eq!(pull_owner(true, Some(seek)).unwrap().id(), seek.id());
+    assert_eq!(pull_owner(false, Some(seek)).unwrap().id(), seek.id());
+    assert_eq!(pull_owner(true, None).unwrap().id(), worker.id());
+    assert!(pull_owner(false, None).is_none());
+}
+
 pub(super) fn play_track(
     control: &Control,
     input: Input,
@@ -171,11 +188,11 @@ pub(super) fn play_track(
     let mut last_prediction: Option<u64> = None;
     'produce: loop {
         if let Some(t) = pull
-            && clock.position(epoch).is_some()
+            && let Some(position) = clock.position(epoch)
         {
             let t: Trace = t;
             t.value("consumed_epoch", epoch);
-            t.value("consumed_us", clock.position(epoch).unwrap_or_default());
+            t.value("consumed_us", position);
             t.value("first_pull_us", clock.first_pull_us.load(Acquire));
             t.mark("output_pull");
             pull = None;
@@ -329,6 +346,7 @@ pub(super) fn play_track(
             // seek() has already decoded the target packet and discarded preroll.
             decoder_aligned = true;
             epoch = clock.invalidate();
+            pull = None;
             clock.paused.store(s.paused, Release);
             s.epoch = epoch;
             s.awaiting_pull = true;
@@ -528,20 +546,26 @@ pub(super) fn play_track(
                     .value("pcm_submitted_frames", batch.len() as u64);
             }
             submitted = true;
-            if let Some(op) = trace.take() {
-                if output.headless() {
-                    let _scope = op.enter();
-                    let us = clock.position(epoch).ok_or("missing consumer timestamp")?;
-                    startup::measure("pcm_epoch", epoch);
-                    startup::measure("pcm_end_us", us);
-                    op.mark(if rollback {
-                        "rollback_pull"
-                    } else {
-                        "seek_mixer_pull"
-                    })
-                } else {
-                    pull = Some(op)
+            if !output.headless()
+                && let Some(owner) = pull_owner(first, trace)
+            {
+                if first && trace.is_some() {
+                    startup::measure("startup_seek_op", owner.id());
                 }
+                pull = Some(owner);
+            }
+            if let Some(op) = trace.take()
+                && output.headless()
+            {
+                let _scope = op.enter();
+                let us = clock.position(epoch).ok_or("missing consumer timestamp")?;
+                startup::measure("pcm_epoch", epoch);
+                startup::measure("pcm_end_us", us);
+                op.mark(if rollback {
+                    "rollback_pull"
+                } else {
+                    "seek_mixer_pull"
+                })
             }
             if first {
                 first = false;
@@ -550,8 +574,6 @@ pub(super) fn play_track(
                 }
                 if output.headless() {
                     startup::mark("first_mixer_pull")
-                } else {
-                    pull = Some(Trace::current())
                 }
                 if control.gui {
                     veloce::startup::stderr_line(format_args!(
