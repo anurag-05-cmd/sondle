@@ -5,6 +5,7 @@ mod diagnostics;
 mod lab;
 #[path = "../../../src/providers/mod.rs"]
 mod providers;
+mod speech;
 #[path = "../../../src/startup.rs"]
 mod startup;
 #[allow(unused_imports)]
@@ -154,8 +155,13 @@ fn main() -> ExitCode {
         json!({"revision":option_env!("GITHUB_SHA").unwrap_or("local"),"build":option_env!("GITHUB_RUN_ID").unwrap_or("local"),"mode":"compressed_only"})
     );
     let ids: Vec<_> = args.take(21).collect();
-    if mode == "commons" && ids.is_empty() {
-        return match public_reference() {
+    if matches!(mode.as_str(), "commons" | "speech") && ids.is_empty() {
+        let trial = if mode == "commons" {
+            public_reference()
+        } else {
+            speech::run()
+        };
+        return match trial {
             Ok(()) => {
                 println!(
                     "{}",
@@ -195,7 +201,7 @@ fn main() -> ExitCode {
         || !ids.iter().all(|s| providers::catalog::valid_id(s))
     {
         eprintln!(
-            "UNVERIFIED. Usage: sondle-native-probe matrix | commons | soak <count> <seconds> | <paced|drain|jump> <authorized-video-id> [up to 19 more]"
+            "UNVERIFIED. Usage: sondle-native-probe matrix | commons | speech | soak <count> <seconds> | <paced|drain|jump> <authorized-video-id> [up to 19 more]"
         );
         return ExitCode::from(2);
     }
