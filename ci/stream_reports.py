@@ -37,6 +37,8 @@ def summarize(group):
     counts = Counter(k for _, _, k, _ in events)
     headers = Counter()
     denied = []
+    crossings = []
+    unpaired_headers = 0
     pending = {}
     last = {}
     starts = {}
@@ -64,6 +66,10 @@ def summarize(group):
             span = outstanding[0] if len(outstanding) == 1 else None
             if outstanding:
                 outstanding.pop(0)
+            if span is None or span[1] is None:
+                unpaired_headers += 1
+            elif span[0] < 1_048_576 <= span[1]:
+                crossings.append(dict(op=op, span=span, status=v))
             if v == 403:
                 denied.append(dict(us=us, op=op, span=span, last_lane=info.get("lane"),
                                    last_ttl=info.get("ticket_remaining_s"),
@@ -76,6 +82,7 @@ def summarize(group):
                  "seek_start", "seek_requested_ms", "seek", "playback_failed", "track_end"):
             samples.append((us, op, k, v))
     return dict(**group, unique=len(events), to_pull_us=timelines, headers=dict(headers), refused=denied,
+                crossing_1mib=crossings, unpaired_headers=unpaired_headers,
                 counts={k: counts[k] for k in ("range_start", "range_ready", "ticket_miss",
                         "ticket_hit", "ticket_renew", "media_redirect", "sink_starved",
                         "decoder_packet_failure", "transport_failure", "seek_failed")},
@@ -88,4 +95,7 @@ if __name__ == "__main__":
     if not runs:
         raise SystemExit("No schema-1 reports found")
     for i, group in enumerate(runs, 1):
-        print(json.dumps(dict(run=i, **summarize(group)), separators=(",", ":")))
+        report = summarize(group)
+        if "--include-events" not in sys.argv[2:]:
+            report.pop("samples")
+        print(json.dumps(dict(run=i, **report), separators=(",", ":")))

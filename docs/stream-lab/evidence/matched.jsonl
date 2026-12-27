@@ -1,0 +1,17 @@
+{"build":"windows-gnu-lab","mode":"compressed_only","revision":"10651faaa0ec9220dc2689438e9c1e7391156e99163609e8f50fa53fda930f6b"}
+{"fixture":"priority","foreground_before_queued_background":true}
+{"delay_ms":2200,"fixture":"feedback","initial_headroom_ms":562,"read_wait_ms":[1638,0,199,0,0,0,0],"requests":4,"small_requests":1,"verified":4}
+{"delay_ms":2200,"fixture":"feedback","initial_headroom_ms":2250,"read_wait_ms":[0,0,0,0,0,0,0],"requests":4,"small_requests":0,"verified":3}
+{"discarded":0,"fixture":"403","requests":2,"retries":0,"us":787,"verified":1}
+{"discarded":0,"fixture":"429","requests":2,"retries":0,"us":569,"verified":1}
+{"discarded":0,"fixture":"range","requests":2,"retries":0,"us":372,"verified":1}
+{"discarded":0,"fixture":"changed","requests":2,"retries":0,"us":617,"verified":1}
+{"discarded":8192,"fixture":"short","requests":3,"retries":1,"us":113183,"verified":2}
+{"discarded":0,"fixture":"reset","requests":3,"retries":1,"us":107499,"verified":2}
+{"discarded":0,"fixture":"503","requests":3,"retries":1,"us":106488,"verified":2}
+{"discarded":0,"fixture":"cancel","requests":2,"retries":0,"us":25714,"verified":1}
+{"bytes":1192138,"connections_total":1,"drain_us":16191,"fixture":"normal","iteration":1,"max_read_us":2926,"prefix_us":3902,"queued_active_pages":[0,0,0],"requests":7,"resources":{"cpu_us":171875,"handles":97,"peak_working_set":12316672,"private_commit":3555328,"process_age_wall_ms":20162,"working_set":10944512},"seek_us":[59,20,15,23],"tasks":2}
+{"bytes":1192138,"connections_total":1,"drain_us":1348261,"fixture":"rtt","iteration":1,"max_read_us":192387,"prefix_us":195198,"queued_active_pages":[0,0,0],"requests":7,"resources":{"cpu_us":187500,"handles":97,"peak_working_set":12337152,"private_commit":3018752,"process_age_wall_ms":21767,"working_set":10940416},"seek_us":[69,31,28,31],"tasks":2}
+{"bytes":1192138,"connections_total":1,"drain_us":6686439,"fixture":"bandwidth","iteration":1,"max_read_us":1461845,"prefix_us":243828,"queued_active_pages":[0,0,0],"requests":7,"resources":{"cpu_us":359375,"handles":97,"peak_working_set":12337152,"private_commit":3198976,"process_age_wall_ms":28713,"working_set":10809344},"seek_us":[92,26,21,27],"tasks":2}
+{"bytes":1192138,"connections_total":1,"drain_us":465152,"fixture":"jitter","iteration":1,"max_read_us":161756,"prefix_us":9013,"queued_active_pages":[0,0,0],"requests":7,"resources":{"cpu_us":421875,"handles":97,"peak_working_set":12337152,"private_commit":2621440,"process_age_wall_ms":29433,"working_set":10817536},"seek_us":[30,24,21,23],"tasks":2}
+{"scope":"synthetic_transport_only","status":"PASS"}

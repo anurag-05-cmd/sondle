@@ -1,0 +1,3 @@
+{"build":"windows-gnu-recovery-disabled","mode":"compressed_only","revision":"10651faaa0ec9220dc2689438e9c1e7391156e99163609e8f50fa53fda930f6b"}
+{"fixture":"priority","foreground_before_queued_background":true}
+{"delay_ms":2200,"fixture":"feedback","initial_headroom_ms":562,"read_wait_ms":[1638,0,201,0,200,0,200],"requests":5,"small_requests":4,"verified":5}

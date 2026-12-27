@@ -1,0 +1,181 @@
+{
+  "burst-final": {
+    "complete": true,
+    "revision": "436aed835aa6c0475f72d43e7d1e4f468d6037e4f6d13348b77e3dac74f5471b",
+    "prefix_us": {
+      "n": 500,
+      "p50": 820,
+      "p95": 1332,
+      "p99": 2351
+    },
+    "requests": 3500,
+    "bytes": 596069000,
+    "drain_us": {
+      "n": 500,
+      "p50": 11579,
+      "p95": 14054,
+      "p99": 17023
+    },
+    "seek_read_us": {
+      "n": 2000,
+      "p50": 42,
+      "p95": 65,
+      "p99": 113
+    },
+    "max_connections": 1,
+    "max_tasks": 2,
+    "unclean": 0,
+    "handles": {
+      "first": 97,
+      "last": 97,
+      "low": 97,
+      "high": 97,
+      "medians_by_fifth": [
+        97,
+        97,
+        97,
+        97,
+        97
+      ]
+    },
+    "working_set": {
+      "first": 8351744,
+      "last": 10244096,
+      "low": 8351744,
+      "high": 10543104,
+      "medians_by_fifth": [
+        8691712,
+        8716288,
+        8736768,
+        10305536,
+        10297344
+      ]
+    },
+    "private_commit": {
+      "first": 2166784,
+      "last": 3932160,
+      "low": 1945600,
+      "high": 3956736,
+      "medians_by_fifth": [
+        2527232,
+        2326528,
+        2777088,
+        3870720,
+        3874816
+      ]
+    },
+    "peak_working_set": {
+      "first": 9900032,
+      "last": 10543104,
+      "low": 9900032,
+      "high": 10543104,
+      "medians_by_fifth": [
+        10293248,
+        10432512,
+        10436608,
+        10473472,
+        10530816
+      ]
+    },
+    "cpu_us": 10375000,
+    "last_sample_ms": 6237
+  },
+  "extended": {
+    "complete": true,
+    "revision": "10651faaa0ec9220dc2689438e9c1e7391156e99163609e8f50fa53fda930f6b",
+    "prefix_us": {
+      "n": 3000,
+      "p50": 1255,
+      "p95": 2988,
+      "p99": 7607
+    },
+    "requests": 21000,
+    "bytes": 3576414000,
+    "drain_us": {
+      "n": 3000,
+      "p50": 12182,
+      "p95": 36109,
+      "p99": 70501
+    },
+    "seek_read_us": {
+      "n": 12000,
+      "p50": 34,
+      "p95": 63,
+      "p99": 112
+    },
+    "max_connections": 1,
+    "max_tasks": 2,
+    "unclean": 0,
+    "handles": {
+      "first": 97,
+      "last": 97,
+      "low": 97,
+      "high": 97,
+      "medians_by_fifth": [
+        97,
+        97,
+        97,
+        97,
+        97
+      ]
+    },
+    "working_set": {
+      "first": 8302592,
+      "last": 10063872,
+      "low": 8302592,
+      "high": 11108352,
+      "medians_by_fifth": [
+        8744960,
+        10211328,
+        10231808,
+        10231808,
+        10240000
+      ]
+    },
+    "private_commit": {
+      "first": 2002944,
+      "last": 4182016,
+      "low": 1884160,
+      "high": 4632576,
+      "medians_by_fifth": [
+        3035136,
+        4218880,
+        4210688,
+        3948544,
+        3993600
+      ]
+    },
+    "peak_working_set": {
+      "first": 9822208,
+      "last": 11108352,
+      "low": 9822208,
+      "high": 11108352,
+      "medians_by_fifth": [
+        10637312,
+        10878976,
+        10878976,
+        11108352,
+        11108352
+      ]
+    },
+    "cpu_us": 60718750,
+    "last_sample_ms": 150300
+  },
+  "speech": {
+    "complete": true,
+    "revision": "10651faaa0ec9220dc2689438e9c1e7391156e99163609e8f50fa53fda930f6b",
+    "prefix_us": {
+      "n": 21,
+      "p50": 395320,
+      "p95": 437306
+    },
+    "requests": 38,
+    "bytes": 1317541,
+    "wav_prefix_us": {
+      "n": 20,
+      "p50": 388782,
+      "p95": 428423
+    },
+    "retries": 0
+  }
+}
