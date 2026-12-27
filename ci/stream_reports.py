@@ -23,7 +23,8 @@ def sessions(folder):
         if group is None:
             group = groups[d["commit"], pid, origin] = dict(
                 rev=d["commit"][:8], snapshots=[], raw=0, events=Counter())
-        assert d["trigger"] in ("seek_failed", "playback_failed", "repeated_starvation")
+        assert d["trigger"] in ("seek_failed", "playback_failed", "repeated_starvation",
+                                "failure_skip", "duration_mismatch")
         group["snapshots"].append((at, d["trigger"]))
         group["raw"] += len(d["events"])
         # Multiset union retains same-microsecond repetitions within one snapshot.
@@ -38,11 +39,21 @@ def summarize(group):
     denied = []
     pending = {}
     last = {}
+    starts = {}
+    timelines = []
     samples = []
     for us, op, k, v in events:
         assert all(type(n) is int for n in (us, op, v))
         info = last.setdefault(op, {})
         info[k] = v
+        if k in ("worker", "seek_requested_ms", "dispatch"):
+            starts.setdefault(op, {})[k] = us
+        if k == "first_pull_us":
+            for origin, start in starts.get(op, {}).items():
+                if start <= v <= us:
+                    timelines.append((op, origin, v-start))
+        if k in ("schedule_ahead", "schedule_foreground", "schedule_background"):
+            info["lane"] = k
         if k == "range_start":
             pending.setdefault(op, []).append([v, None])
         if k == "range_end" and pending.get(op):
@@ -54,17 +65,17 @@ def summarize(group):
             if outstanding:
                 outstanding.pop(0)
             if v == 403:
-                denied.append(dict(us=us, op=op, span=span,
+                denied.append(dict(us=us, op=op, span=span, last_lane=info.get("lane"),
                                    last_ttl=info.get("ticket_remaining_s"),
-                                   same_op_verified=info.get("returned_end")))
+                                   last_returned_end=info.get("returned_end")))
         if k in ("last_consumed_ms", "last_decoded_ms", "range_total_us",
                  "first_pull_us", "resolver_total_us", "scheduler_wait_us",
                  "transfer_ms", "buffered_ms_estimate", "consumed_us", "seek_failed",
                  "ticket_miss", "ticket_hit", "transport_failure", "sink_starved",
                  "decoder_packet_failure", "range_ready", "range_headers",
-                 "seek_start", "seek", "playback_failed", "track_end"):
+                 "seek_start", "seek_requested_ms", "seek", "playback_failed", "track_end"):
             samples.append((us, op, k, v))
-    return dict(**group, unique=len(events), headers=dict(headers), refused=denied,
+    return dict(**group, unique=len(events), to_pull_us=timelines, headers=dict(headers), refused=denied,
                 counts={k: counts[k] for k in ("range_start", "range_ready", "ticket_miss",
                         "ticket_hit", "ticket_renew", "media_redirect", "sink_starved",
                         "decoder_packet_failure", "transport_failure", "seek_failed")},
@@ -73,5 +84,8 @@ def summarize(group):
 
 
 if __name__ == "__main__":
-    for i, group in enumerate(sessions(Path(sys.argv[1])), 1):
+    runs = list(sessions(Path(sys.argv[1])))
+    if not runs:
+        raise SystemExit("No schema-1 reports found")
+    for i, group in enumerate(runs, 1):
         print(json.dumps(dict(run=i, **summarize(group)), separators=(",", ":")))

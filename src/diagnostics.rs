@@ -95,7 +95,8 @@ fn observe(history: &mut VecDeque<Bucket>, event: Event) {
     let Some(b) = history.back_mut() else { return };
     b.last_op = b.last_op.max(event.op);
     match event.kind {
-        "recording" => b.tracks += 1,
+        // "recording" is also emitted by periodic progress snapshots.
+        "worker" => b.tracks += 1,
         "resolver_request" => b.resolves += 1,
         "range_start" => b.requests += 1,
         "range_headers" if event.value == 206 => b.partial += 1,
@@ -392,6 +393,18 @@ fn six_hour_history_is_bounded_and_distinguishes_refusals() {
     assert_eq!(h[0].quarter, 75);
     assert_eq!(h[24].partial, 2);
     assert_eq!(h[24].denied, 1);
+    for kind in ["worker", "recording", "recording"] {
+        observe(
+            &mut h,
+            Event {
+                us: 99 * WINDOW,
+                op: 99,
+                kind,
+                value: 99,
+            },
+        );
+    }
+    assert_eq!(h[24].tracks, 1);
 }
 
 #[cfg(test)]
