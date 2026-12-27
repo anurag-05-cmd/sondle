@@ -305,7 +305,7 @@ fn coalesce(
                 }
                 let f = Flight::default();
                 flights.insert(id.to_owned(), f.clone());
-                veloce::startup::measure("resolver_inflight",flights.len() as u64);
+                veloce::startup::measure("resolver_inflight", flights.len() as u64);
                 (true, f)
             }
         };
@@ -315,7 +315,7 @@ fn coalesce(
                 fn drop(&mut self) {
                     if let Ok(mut flights) = IN_FLIGHT.lock() {
                         flights.remove(self.0);
-                        veloce::startup::measure("resolver_inflight",flights.len() as u64);
+                        veloce::startup::measure("resolver_inflight", flights.len() as u64);
                     }
                     let _ = self.1.set(None);
                 }

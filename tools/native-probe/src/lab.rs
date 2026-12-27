@@ -34,6 +34,9 @@ impl Drop for Origin {
     }
 }
 fn serve(socket: TcpStream, stats: &Stats, case: &str) -> io::Result<()> {
+    // Windows accepted sockets inherit FIONBIO from the listening socket.
+    // An idle keep-alive connection must sleep on the read, never spin.
+    socket.set_nonblocking(false)?;
     socket.set_read_timeout(Some(Duration::from_millis(250)))?;
     socket.set_write_timeout(Some(Duration::from_secs(2)))?;
     socket.set_nodelay(true)?;
@@ -326,6 +329,11 @@ fn feedback(initial: usize) {
         "requests":server.stats.requests.load(Relaxed),"verified":r.metrics().verified_blocks})
     );
     assert!(r.denial().is_none());
+    assert_eq!(
+        small,
+        usize::from(initial == 31752),
+        "late 32 KiB responses should not repeat"
+    );
     drop(r);
     quiescent();
 }

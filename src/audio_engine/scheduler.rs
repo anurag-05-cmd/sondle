@@ -141,6 +141,10 @@ impl ResumableReader {
                 4 * BLOCK
             } else {
                 match lead_ms {
+                    0..=1199 if self.metrics.verified_blocks > 1 && self.latency_limited_small => {
+                        crate::startup::mark("ahead_latency_recovery");
+                        BLOCK
+                    }
                     0..=1199 => BLOCK / 2,
                     1200..=2999 => BLOCK,
                     3000..=5999 => 2 * BLOCK,

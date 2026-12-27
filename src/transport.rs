@@ -189,6 +189,7 @@ pub struct Metrics {
     pub received_bytes: u64,
     pub discarded_bytes: u64,
     pub peak_block_bytes: usize,
+    pub last_body_us: u64,
 }
 
 // Clones of one signed ticket share a revocation signal. Never invalidate a newer ticket by ID.
@@ -229,6 +230,7 @@ pub struct ResumableReader {
     bytes_per_second: u64,
     response_ms: u64,
     throughput: u64,
+    latency_limited_small: bool,
     last_decision: &'static str,
     metrics: Metrics,
 }
@@ -354,7 +356,7 @@ impl ResumableReader {
         crate::startup::mark("client_start");
         let client = scheduler::client(local)?;
         // Two OnceLock clients. Never infer connection reuse from a pool ID.
-        crate::startup::measure("media_pool_id",1+u64::from(local));
+        crate::startup::measure("media_pool_id", 1 + u64::from(local));
         let mut reader = Self {
             renewal: None,
             denial,
@@ -389,6 +391,7 @@ impl ResumableReader {
             bytes_per_second: 16 * 1024,
             response_ms: 0,
             throughput: 0,
+            latency_limited_small: false,
             last_decision: "",
             metrics: Metrics::default(),
         };
@@ -626,6 +629,14 @@ impl ResumableReader {
         })?;
         self.response_ms = reply.elapsed.as_millis().max(1) as u64;
         self.throughput = reply.data.len() as u64 * 1000 / self.response_ms;
+        self.metrics.last_body_us = m.last_body_us;
+        // A whole 32 KiB step took at least its playback duration, but the
+        // body arrived at >= 4x the media rate. Another such step cannot
+        // build headroom under the same fixed latency. Never infer this
+        // from slow body delivery alone.
+        self.latency_limited_small = reply.data.len() as u64 == BLOCK / 2
+            && self.throughput <= self.bytes_per_second
+            && m.last_body_us.saturating_mul(self.bytes_per_second) <= BLOCK / 2 * 250_000;
         crate::startup::measure("transfer_ms", self.response_ms);
         crate::startup::measure("transfer_bytes_per_s", self.throughput);
         if self.identity.is_some() && reply.identity != self.identity {
@@ -1269,7 +1280,14 @@ async fn fetch_block(
             .get(LAST_MODIFIED)
             .filter(|value| value.as_bytes() == date.as_bytes())
             .ok_or_else(|| changed("media revision mismatch"))?,
-        _ => return Err(protocol("strong ETag required for resumable transport")),
+        _ => {
+            crate::startup::mark(if headers.contains_key(ETAG) {
+                "etag_not_strong"
+            } else {
+                "etag_absent"
+            });
+            return Err(protocol("strong ETag required for resumable transport"));
+        }
     };
     if let Some((previous_total, previous_tag)) = identity.as_ref() {
         if *previous_total != total || previous_tag != tag {
@@ -1309,7 +1327,8 @@ async fn fetch_block(
         return Err(transient("short range body"));
     }
     metrics.verified_blocks += 1;
-    crate::startup::measure("body_us", body_start.elapsed().as_micros() as u64);
+    metrics.last_body_us = body_start.elapsed().as_micros() as u64;
+    crate::startup::measure("body_us", metrics.last_body_us);
     crate::startup::measure("range_total_us", sent.elapsed().as_micros() as u64);
     crate::startup::measure("range_ready", expected);
     Ok(cacheable)

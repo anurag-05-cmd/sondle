@@ -117,6 +117,35 @@ fn transfer(provider: &mut LeanProvider, id: &str, mode: &str) -> Result<(), Pro
     Ok(())
 }
 
+// Public-domain speech, not the private provider and not a playback test.
+// Use a fixed, public reference so tickets cannot enter argv or a report.
+fn public_reference() -> std::io::Result<()> {
+    let _scope = startup::Trace::start("commons").enter();
+    let start = Instant::now();
+    let mut r = ResumableReader::open(
+        "https://upload.wikimedia.org/wikipedia/commons/9/90/Eisenhower_farewell_address.ogg",
+        Cancellation::default(),
+    )?;
+    report("prefix", &r, 0, start);
+    let mut data = [0u8; 16384];
+    let mut pos = 0;
+    loop {
+        let n = r.read(&mut data)?;
+        if n == 0 {
+            break;
+        }
+        if pos == 0 && !data[..n].starts_with(b"OggS") {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        pos += n as u64;
+    }
+    if pos != r.byte_len() || !r.at_end() || r.denial().is_some() {
+        return Err(std::io::ErrorKind::UnexpectedEof.into());
+    }
+    report("eof", &r, pos, start);
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let mode = args.next().unwrap_or_default();
@@ -125,6 +154,28 @@ fn main() -> ExitCode {
         json!({"revision":option_env!("GITHUB_SHA").unwrap_or("local"),"build":option_env!("GITHUB_RUN_ID").unwrap_or("local"),"mode":"compressed_only"})
     );
     let ids: Vec<_> = args.take(21).collect();
+    if mode == "commons" && ids.is_empty() {
+        return match public_reference() {
+            Ok(()) => {
+                println!(
+                    "{}",
+                    json!({"scope":"public_speech_transport_only","status":"PASS"})
+                );
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                let provider = e
+                    .get_ref()
+                    .and_then(|v| v.downcast_ref::<ProviderError>())
+                    .map(|v| v.to_string());
+                println!(
+                    "{}",
+                    json!({"scope":"public_speech_transport_only","status":"INCOMPLETE","kind":format!("{:?}",e.kind()),"provider":provider})
+                );
+                ExitCode::FAILURE
+            }
+        };
+    }
     if mode == "matrix" && ids.is_empty() {
         lab::run("matrix", 0, 0);
         return ExitCode::SUCCESS;
@@ -144,7 +195,7 @@ fn main() -> ExitCode {
         || !ids.iter().all(|s| providers::catalog::valid_id(s))
     {
         eprintln!(
-            "UNVERIFIED. Usage: sondle-native-probe matrix | soak <count> <seconds> | <paced|drain|jump> <authorized-video-id> [up to 19 more]"
+            "UNVERIFIED. Usage: sondle-native-probe matrix | commons | soak <count> <seconds> | <paced|drain|jump> <authorized-video-id> [up to 19 more]"
         );
         return ExitCode::from(2);
     }

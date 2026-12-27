@@ -97,6 +97,45 @@ jobs:
     defaults:
       run:
         working-directory: prototypes/studio-slint
+  stream-investigation:
+    if: github.event_name == 'pull_request' && github.base_ref == 'experimental/audio-engine-v2' && github.head_ref == 'investigation/stream-lifecycle'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: tools/native-probe
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+    - uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: tools/native-probe
+        save-if: 'false'
+    - run: cargo fmt --check
+    - run: cargo test --release --locked
+    - run: cargo clippy --release --locked --all-targets -- -D warnings
+    - run: cargo build --release --locked
+    - name: Offline range, scheduling and lifecycle gates
+      run: |
+        $exe = "target/release/sondle-native-probe.exe"
+        & $exe matrix > matrix.jsonl
+        if ($LASTEXITCODE) { exit 1 }
+        & $exe soak 500 0 > burst.jsonl
+        if ($LASTEXITCODE) { exit 1 }
+        Get-FileHash $exe -Algorithm SHA256 | Select-Object -ExpandProperty Hash | Set-Content probe.sha256
+        "Synthetic only. Live provider and endpoint UNVERIFIED." >> $env:GITHUB_STEP_SUMMARY
+    - uses: actions/upload-artifact@v7.0.2
+      with:
+        name: transport-lab-synthetic-windows
+        path: |
+          tools/native-probe/target/release/sondle-native-probe.exe
+          tools/native-probe/*.jsonl
+          tools/native-probe/probe.sha256
+        retention-days: 14
+        if-no-files-found: error
   engine:
     runs-on: windows-2025
     timeout-minutes: 40
