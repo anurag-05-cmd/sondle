@@ -98,7 +98,7 @@ jobs:
       run:
         working-directory: prototypes/studio-slint
   stream-investigation:
-    if: github.event_name == 'pull_request' && github.base_ref == 'experimental/audio-engine-v2' && github.head_ref == 'investigation/stream-lifecycle'
+    if: github.event_name == 'pull_request' && github.base_ref == 'experimental/audio-engine-v2' && (github.head_ref == 'investigation/stream-lifecycle' || github.head_ref == 'experimental/library-streaming')
     runs-on: windows-2025
     timeout-minutes: 15
     permissions:
@@ -125,6 +125,14 @@ jobs:
         if ($LASTEXITCODE) { exit 1 }
         & $exe soak 500 0 > burst.jsonl
         if ($LASTEXITCODE) { exit 1 }
+        $env:SONDLE_PROBE_DIRECT='1'
+        foreach ($kind in 'native','library') {
+          $env:SONDLE_STREAM_BACKEND=$kind
+          & $exe matrix > "matrix-$kind.jsonl"
+          if ($LASTEXITCODE) { exit 1 }
+          & $exe soak 500 0 > "burst-$kind.jsonl"
+          if ($LASTEXITCODE) { exit 1 }
+        }
         Get-FileHash $exe -Algorithm SHA256 | Select-Object -ExpandProperty Hash | Set-Content probe.sha256
         "Synthetic only. Live provider and endpoint UNVERIFIED." >> $env:GITHUB_STEP_SUMMARY
     - uses: actions/upload-artifact@v7.0.2
@@ -350,7 +358,7 @@ jobs:
     needs: player
     env:
       EXPECTED: ${{ needs.player.outputs.sha }}
-    if: ${{ !startsWith(github.ref, 'refs/heads/dev/') && inputs.fast != true && inputs.experimental == true }}
+    if: ${{ !startsWith(github.ref, 'refs/heads/dev/') && inputs.fast != true && (inputs.experimental == true || (github.event_name == 'pull_request' && github.base_ref == 'experimental/audio-engine-v2' && github.head_ref == 'experimental/library-streaming')) }}
   stable-package:
     runs-on: windows-2025
     timeout-minutes: 40
