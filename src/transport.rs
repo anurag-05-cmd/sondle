@@ -11,9 +11,12 @@ pub use cues::padding::Padding;
 #[path = "audio_engine/freshness.rs"]
 mod freshness;
 use freshness::Policy;
+#[path = "audio_engine/backend.rs"]
+mod backend;
 #[path = "audio_engine/scheduler.rs"]
 mod scheduler;
 use crate::providers::ProviderError;
+pub use backend::direct_backend;
 use reqwest::header::{
     ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, ETAG, IF_RANGE,
     LAST_MODIFIED, RANGE,
@@ -200,7 +203,7 @@ pub struct ResumableReader {
     renewal: Option<(u64, Renewal)>,
     denial: TicketDenial,
     headers: reqwest::header::HeaderMap,
-    client: reqwest::Client,
+    client: backend::Delivery,
     url: reqwest::Url,
     cancel: Cancellation,
     pub failure: Arc<OnceLock<io::ErrorKind>>,
@@ -315,9 +318,18 @@ fn strong_etag(value: &reqwest::header::HeaderValue) -> bool {
 
 impl ResumableReader {
     pub fn open(url: &str, cancel: Cancellation) -> io::Result<Self> {
-        Self::open_with_headers(url, cancel, Default::default(), None, Default::default())
+        Self::open_source(
+            url,
+            cancel,
+            Default::default(),
+            None,
+            Default::default(),
+            None,
+            true,
+        )
     }
 
+    #[cfg(test)]
     pub(crate) fn open_with_headers(
         url: &str,
         cancel: Cancellation,
@@ -335,6 +347,18 @@ impl ResumableReader {
         expected: Option<(u64, String)>,
         denial: TicketDenial,
         playback_rate: Option<u64>,
+    ) -> io::Result<Self> {
+        Self::open_source(url, cancel, headers, expected, denial, playback_rate, false)
+    }
+
+    fn open_source(
+        url: &str,
+        cancel: Cancellation,
+        headers: reqwest::header::HeaderMap,
+        expected: Option<(u64, String)>,
+        denial: TicketDenial,
+        playback_rate: Option<u64>,
+        direct: bool,
     ) -> io::Result<Self> {
         cancel.check()?;
         let raw = url;
@@ -354,9 +378,8 @@ impl ResumableReader {
             ));
         }
         crate::startup::mark("client_start");
-        let client = scheduler::client(local)?;
-        // Two OnceLock clients. Never infer connection reuse from a pool ID.
-        crate::startup::measure("media_pool_id", 1 + u64::from(local));
+
+        let client = backend::Delivery::open(&url, local, direct)?;
         let mut reader = Self {
             renewal: None,
             denial,
@@ -1102,7 +1125,7 @@ impl ResumableReader {
 }
 
 async fn fetch_block(
-    client: &reqwest::Client,
+    client: &backend::Delivery,
     (url, headers, denial): (&reqwest::Url, &reqwest::header::HeaderMap, &TicketDenial),
     (start, end): (u64, u64),
     expected_version: Option<&(u64, String)>,
@@ -1118,35 +1141,21 @@ async fn fetch_block(
         if let Some(reason) = denial.get() {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, *reason));
         }
-        let mut request = client
-            .get(target.clone())
-            .timeout(
-                REQUEST_TIMEOUT
-                    .checked_sub(sent.elapsed())
-                    .ok_or_else(|| transient("range deadline"))?,
-            )
-            .headers(headers.clone())
-            .header(RANGE, format!("bytes={start}-{end}"))
-            .header(ACCEPT_ENCODING, "identity");
-        if let Some((_, tag)) = identity.as_ref() {
-            request = request.header(IF_RANGE, tag.clone());
-        }
         crate::startup::measure("range_start", start);
         crate::startup::measure("range_end", end);
         crate::startup::measure("received_bytes", metrics.received_bytes);
         let hop = std::time::Instant::now();
-        let response = request.send().await.map_err(|error| {
-            if error.is_timeout() || error.is_connect() || error.is_request() {
-                crate::startup::mark(if error.is_timeout() {
-                    "request_timeout"
-                } else {
-                    "request_interrupted"
-                });
-                transient("transient media request failure")
-            } else {
-                protocol("media request failed")
-            }
-        })?;
+        let response = client
+            .range(
+                &target,
+                headers,
+                (start, end),
+                identity.as_ref().map(|(_, tag)| tag),
+                REQUEST_TIMEOUT
+                    .checked_sub(sent.elapsed())
+                    .ok_or_else(|| transient("range deadline"))?,
+            )
+            .await?;
         crate::startup::measure("hop_headers_us", hop.elapsed().as_micros() as u64);
         crate::startup::measure("range_headers", response.status().as_u16().into());
         if !matches!(response.status().as_u16(), 302 | 307 | 308) {
@@ -1300,15 +1309,23 @@ async fn fetch_block(
     // The validated span above bounds expected by the selected block size.
     let body_start = std::time::Instant::now();
     bytes.reserve_exact(expected as usize);
-    while let Some(chunk) = match response.chunk().await {
-        Ok(chunk) => chunk,
-        Err(_) => {
-            metrics.discarded_bytes += bytes.len() as u64;
-            bytes.clear();
-            crate::startup::mark("body_interrupted");
-            return Err(transient("range body interrupted"));
-        }
-    } {
+    loop {
+        let deadline = REQUEST_TIMEOUT
+            .saturating_sub(sent.elapsed())
+            .min(Duration::from_secs(4));
+        let chunk = match tokio::time::timeout(deadline, response.chunk()).await {
+            Ok(Ok(Some(chunk))) => chunk,
+            Ok(Ok(None)) => break,
+            other => {
+                if other.is_err() {
+                    crate::startup::mark("body_timeout");
+                }
+                metrics.discarded_bytes += bytes.len() as u64;
+                bytes.clear();
+                crate::startup::mark("body_interrupted");
+                return Err(transient("range body interrupted"));
+            }
+        };
         if bytes.is_empty() {
             crate::startup::measure("first_body_us", sent.elapsed().as_micros() as u64);
             crate::startup::mark("range_body");

@@ -4,12 +4,18 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+rss = { version = "=2.1.2", default-features = false }
+quick-xml = "=0.41.0"
+http = "=1.6.0"
+hyper-util = { version = "=0.1.22", features = ["client-legacy", "http1", "tokio"] }
+hyper-tls = "=0.6.0"
+native-tls = "=0.2.18"
 rtrb = "0.3"
 getrandom = "=0.3.4"
 httpdate = "=1.0.3"
 reqwest = { version = "=0.12.28", default-features = false, features = ["blocking", "native-tls"] }
 
-rodio = { version = "=0.21.1", default-features = false, features = ["wav","symphonia-aac","symphonia-isomp4"] }
+rodio = { version = "=0.21.1", default-features = false, features = ["wav","symphonia-aac","symphonia-isomp4","symphonia-flac"] }
 windows-sys = { version = "=0.61.2", features = ["Win32_System_ProcessStatus","Win32_System_Threading","Win32_System_JobObjects","Win32_Security"] }
 
 [target.'cfg(windows)'.dependencies]

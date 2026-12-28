@@ -262,6 +262,9 @@ fn publish(reason: &'static str, at: u64, serial: u64) -> io::Result<()> {
     let (queued, active, pages) = crate::transport::resource_counts();
     let mut bytes = serde_json::to_vec(&serde_json::json!({
         "schema":1,"engine":"audio-v2","version":version,
+        "direct_backend":crate::transport::direct_backend(),"provider_backend":"native",
+        "delivery_versions":{"library":"hyper-util 0.1.22","native":"reqwest 0.12.28"},
+        "js_runtime":"absent",
         "build":option_env!("GITHUB_RUN_ID").unwrap_or("local"),
         "process":process_sample(),"pending":queued,"active":active,"reserved_pages":pages,
         "history":history.into_iter().map(Bucket::json).collect::<Vec<_>>(),

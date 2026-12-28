@@ -30,6 +30,10 @@ impl std::fmt::Debug for Entry {
 impl Entry {
     pub fn parse(arg: OsString) -> crate::Result<Self> {
         if let Some(s) = arg.to_str() {
+            if s.starts_with("rss:") {
+                crate::streaming::StreamingBackend::remote(s)?;
+                return Ok(Self::Http(s.to_owned()));
+            }
             if let Some(id) = s.strip_prefix("yt:") {
                 return Ok(Self::External(crate::youtube_input::video_id(id)?));
             }
@@ -246,24 +250,25 @@ fn open_attached(entry: &Entry, token: Cancel, attach: &dyn Fn(Cancel)) -> crate
                 completion: Completion::File(failure, None),
             })
         }
-        Entry::Http(url) => {
-            let source = ResumableReader::open(url, token)?;
-            let byte_len = source.byte_len();
-            let hint = if source.webm() {
-                Some("webm")
-            } else {
-                source.fragmented_aac().then_some("m4a")
-            };
-            let reader = Arc::new(Mutex::new(source));
-            Ok(Prepared {
-                reader: Box::new(SharedRange(reader.clone())),
-                byte_len: Some(byte_len),
-                hint,
-                alternative: None,
-                completion: Completion::Http(reader, None),
-            })
-        }
-        Entry::External(id) => native_open(id, token),
+        Entry::Http(url) => crate::streaming::StreamingBackend::remote(url)?.open(token),
+        Entry::External(id) => crate::streaming::StreamingBackend::NativeYouTube(id).open(token),
+    }
+}
+
+pub(crate) fn http(source: ResumableReader) -> Prepared {
+    let byte_len = source.byte_len();
+    let hint = if source.webm() {
+        Some("webm")
+    } else {
+        source.fragmented_aac().then_some("m4a")
+    };
+    let reader = Arc::new(Mutex::new(source));
+    Prepared {
+        reader: Box::new(SharedRange(reader.clone())),
+        byte_len: Some(byte_len),
+        hint,
+        alternative: None,
+        completion: Completion::Http(reader, None),
     }
 }
 

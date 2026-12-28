@@ -25,6 +25,9 @@ impl From<Entry> for Item {
                     .into_owned(),
                 "Local audio".to_owned(),
             ),
+            Entry::Http(url) if url.starts_with("rss:") => {
+                ("Podcast".to_owned(), "RSS enclosure".to_owned())
+            }
             Entry::Http(_) => ("HTTPS audio".to_owned(), "Authorized stream".to_owned()),
             Entry::External(_) => (
                 "YouTube recording".to_owned(),

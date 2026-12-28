@@ -783,7 +783,11 @@ name = "sondle-native-probe"
 version = "0.1.0"
 dependencies = [
  "getrandom 0.3.4",
+ "http",
  "httpdate",
+ "hyper-tls",
+ "hyper-util",
+ "native-tls",
  "reqwest",
  "serde_json",
  "tokio",
