@@ -19,6 +19,8 @@ mod queue;
 mod range;
 #[cfg(windows)]
 mod session;
+#[cfg(windows)]
+mod streaming;
 #[cfg(any(windows, test))]
 mod youtube_input;
 

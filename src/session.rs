@@ -1595,11 +1595,22 @@ pub fn queue_probe(entries: Vec<Entry>, script: &str, headless: bool) -> crate::
         )?;
         return Ok(());
     }
+    // Only explicit local fixtures may cycle in the diagnostic harness.
+    let loopback = entries.iter().all(|entry| matches!(entry, Entry::Http(url)
+        if reqwest::Url::parse(url).is_ok_and(|u| u.scheme()=="http" && u.host_str()==Some("127.0.0.1"))));
     let selection = entries.first().cloned();
     let queued = entries.len().saturating_sub(1);
     let queue = GuiPlayback::start_at(Playlist::from_entries(entries), 0.02, headless, 0);
     for step in script.split(',') {
         match step {
+            "repeat-all" if headless && loopback => {
+                queue
+                    .edit(false, |list| {
+                        list.repeat = Repeat::All;
+                        true
+                    })
+                    .ok_or("queue already stopped")?;
+            }
             "next" => queue.command(PlaybackCommand::Next),
             "prev" => queue.command(PlaybackCommand::Previous),
             "pause" => queue.command(PlaybackCommand::Pause),

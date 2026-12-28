@@ -530,6 +530,11 @@ pub(super) fn play_track(
                 })
             }
             if first {
+                if let media::Completion::Http(source, _) = completion {
+                    let locked = source.lock().unwrap();
+                    startup::measure("body_bytes_at_first_pcm", locked.metrics().received_bytes);
+                    startup::measure("media_bytes_total", locked.byte_len());
+                }
                 startup::mark("submitted")
             }
             for (j, frames) in batch.chunks(FRAMES).enumerate() {

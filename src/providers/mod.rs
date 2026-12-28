@@ -49,6 +49,25 @@ pub enum ProviderError {
     ResolverProcessControl,
 }
 
+impl ProviderError {
+    /// A completed access decision must survive cancellation of the caller
+    /// that happened to own a shared lookup. Transport failures are local.
+    pub fn is_access_refusal(self) -> bool {
+        matches!(
+            self,
+            Self::HttpUnauthorized
+                | Self::HttpForbidden
+                | Self::MediaForbidden
+                | Self::LoginRequired
+                | Self::BotVerificationRequired
+                | Self::AgeVerificationRequired
+                | Self::RateLimited
+                | Self::ProtectedAudio
+                | Self::CipheredAudio
+        )
+    }
+}
+
 impl std::fmt::Display for ProviderError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{self:?}")

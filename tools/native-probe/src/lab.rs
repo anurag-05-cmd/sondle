@@ -22,6 +22,13 @@ struct Stats {
     small: AtomicUsize,
     large: AtomicUsize,
 }
+fn direct() -> bool {
+    std::env::var_os("SONDLE_PROBE_DIRECT").is_some()
+}
+fn expected_prefix() -> u64 {
+    if direct() { 65536 } else { 40960 }
+}
+
 struct Origin {
     url: String,
     stats: Arc<Stats>,
@@ -77,7 +84,8 @@ fn serve(socket: TcpStream, stats: &Stats, case: &str) -> io::Result<()> {
         if b < a || b - a >= 262144 {
             return Ok(());
         }
-        if a > 0 && !text.contains(&format!("if-range: {DATE}").to_ascii_lowercase()) {
+        let validator = if direct() { r#""fixture""# } else { DATE };
+        if a > 0 && !text.contains(&format!("if-range: {validator}").to_ascii_lowercase()) {
             return Ok(());
         }
         let n = stats.requests.fetch_add(1, Relaxed);
@@ -116,6 +124,13 @@ fn serve(socket: TcpStream, stats: &Stats, case: &str) -> io::Result<()> {
         } else {
             DATE
         };
+        let etag = if !direct() {
+            ""
+        } else if n == 1 && case == "changed" {
+            "ETag: \"changed\"\r\n"
+        } else {
+            "ETag: \"fixture\"\r\n"
+        };
         let policy = if case == "feedback" {
             "no-store"
         } else {
@@ -123,7 +138,7 @@ fn serve(socket: TcpStream, stats: &Stats, case: &str) -> io::Result<()> {
         };
         write!(
             out,
-            "HTTP/1.1 206 Partial Content\r\nLast-Modified: {date}\r\nCache-Control: {policy}\r\nContent-Range: bytes {returned}-{b}/{SIZE}\r\nContent-Length: {len}\r\n\r\n"
+            "HTTP/1.1 206 Partial Content\r\nLast-Modified: {date}\r\n{etag}Cache-Control: {policy}\r\nContent-Range: bytes {returned}-{b}/{SIZE}\r\nContent-Length: {len}\r\n\r\n"
         )?;
         for start in (a..=b).step_by(8192) {
             if case == "bandwidth" {
@@ -166,6 +181,9 @@ impl Origin {
         }
     }
     fn reader(&self, token: Cancellation, bitrate: u64) -> ResumableReader {
+        if direct() {
+            return ResumableReader::open(&self.url, token).expect("loopback public prefix");
+        }
         let id = "AAAAAAAAAAA";
         let reply = json!({"playabilityStatus":{"status":"OK"},
         "videoDetails":{"videoId":id,"lengthSeconds":"75","title":"Fixture","author":"Fixture"},
@@ -201,8 +219,8 @@ fn fault(case: &'static str) {
     let server = Origin::new(case);
     let token = Cancellation::default();
     let mut r = server.reader(token.clone(), 131072);
-    assert_eq!(r.metrics().received_bytes, 40960);
-    let mut prefix = [0; 40960];
+    assert_eq!(r.metrics().received_bytes, expected_prefix());
+    let mut prefix = vec![0; expected_prefix() as usize];
     verify(&mut r, 0, &mut prefix).unwrap();
     let timer = Instant::now();
     let cancel = (case == "cancel").then(|| {
@@ -217,7 +235,7 @@ fn fault(case: &'static str) {
         })
     });
     let mut data = [254; 4096];
-    let result = verify(&mut r, 40960, &mut data);
+    let result = verify(&mut r, prefix.len() as u64, &mut data);
     let elapsed = timer.elapsed().as_micros();
     if let Some(task) = cancel {
         task.join().unwrap()
@@ -262,7 +280,7 @@ fn drain(origin: &Origin, case: &str, iteration: u64) {
     let token = Cancellation::default();
     let mut r = origin.reader(token.clone(), 131072);
     let prefix = t.elapsed().as_micros();
-    assert_eq!(r.metrics().received_bytes, 40960);
+    assert_eq!(r.metrics().received_bytes, expected_prefix());
     let mut buf = [0; 16384];
     verify(&mut r, 0, &mut buf[..8192]).unwrap();
     r.stream();
@@ -353,7 +371,10 @@ fn priority() {
                 let token = Cancellation::default();
                 token.set_background(true);
                 let r = server.reader(token, 131072);
-                assert_eq!(r.metrics().received_bytes, 16384);
+                assert_eq!(
+                    r.metrics().received_bytes,
+                    if direct() { 65536 } else { 16384 }
+                );
             });
             while if i < 2 {
                 server.stats.requests.load(Relaxed) == 0
@@ -365,7 +386,7 @@ fn priority() {
             }
         }
         let r = fg.reader(Default::default(), 131072);
-        assert_eq!(r.metrics().received_bytes, 40960);
+        assert_eq!(r.metrics().received_bytes, expected_prefix());
         assert_eq!(c.stats.requests.load(Relaxed), 0);
         for s in [&a, &b, &c] {
             s.stats.release.store(true, Relaxed);
@@ -379,10 +400,18 @@ fn priority() {
 }
 
 pub fn run(case: &str, count: u64, seconds: u64) {
+    if direct() {
+        println!(
+            "{}",
+            json!({"scope":"public_ranges","backend":transport::direct_backend()})
+        );
+    }
     if case == "matrix" {
         priority();
-        for initial in [31752, 4096] {
-            feedback(initial);
+        if !direct() {
+            for initial in [31752, 4096] {
+                feedback(initial);
+            }
         }
         for name in [
             "403", "429", "range", "changed", "short", "reset", "503", "cancel",

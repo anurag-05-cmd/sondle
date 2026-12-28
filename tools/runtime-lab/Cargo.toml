@@ -1,0 +1,9 @@
+[package]
+name = "sondle-runtime-lab"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+rquickjs = { version = "=0.14.0", features = ["parallel"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_System_ProcessStatus", "Win32_System_Threading"] }
