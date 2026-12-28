@@ -1,0 +1,135 @@
+<rss version="2.0">
+  <channel>
+    <title>Public speech tests</title>
+    <link>https://github.com/anurag-05-cmd/sondle</link>
+    <description>OpenAI Whisper public speech sample. Free Spoken Digit Dataset, Jackson et al., CC BY-SA 4.0. Azure Samples speech SDK call center example. Public testing links only.</description>
+    <item>
+      <title>Speech 1</title>
+      <enclosure url="https://raw.githubusercontent.com/openai/whisper/86098128c0b4f24f0e2aa2994de830614b474227/tests/jfk.flac" length="1152693" type="audio/flac" />
+    </item>
+    <item>
+      <title>Speech 2</title>
+      <enclosure url="https://raw.githubusercontent.com/Jakobovski/free-spoken-digit-dataset/26eb9aaf76e81b692f806f9140c2d2777410d7a1/recordings/0_jackson_0.wav" length="10340" type="audio/wav" />
+    </item>
+    <item>
+      <title>Speech 3</title>
+      <enclosure url="https://raw.githubusercontent.com/Jakobovski/free-spoken-digit-dataset/26eb9aaf76e81b692f806f9140c2d2777410d7a1/recordings/0_jackson_1.wav" length="8566" type="audio/wav" />
+    </item>
+    <item>
+      <title>Speech 4</title>
+      <enclosure url="https://raw.githubusercontent.com/Jakobovski/free-spoken-digit-dataset/26eb9aaf76e81b692f806f9140c2d2777410d7a1/recordings/0_jackson_2.wav" length="8558" type="audio/wav" />
+    </item>
+    <item>
+      <title>Speech 5</title>
+      <enclosure url="https://raw.githubusercontent.com/Jakobovski/free-spoken-digit-dataset/26eb9aaf76e81b692f806f9140c2d2777410d7a1/recordings/1_jackson_0.wav" length="8320" type="audio/wav" />
+    </item>
+    <item>
+      <title>Speech 6</title>
+      <enclosure url="https://raw.githubusercontent.com/Jakobovski/free-spoken-digit-dataset/26eb9aaf76e81b692f806f9140c2d2777410d7a1/recordings/1_jackson_1.wav" length="8528" type="audio/wav" />
+    </item>
+    <item>
+      <title>Speech 7</title>
+      <enclosure url="https://raw.githubusercontent.com/Jakobovski/free-spoken-digit-dataset/26eb9aaf76e81b692f806f9140c2d2777410d7a1/recordings/1_jackson_2.wav" length="7722" type="audio/wav" />
+    </item>
+    <item>
+      <title>Speech 8</title>
+      <enclosure url="https://raw.githubusercontent.com/Jakobovski/free-spoken-digit-dataset/26eb9aaf76e81b692f806f9140c2d2777410d7a1/recordings/2_jackson_0.wav" length="8024" type="audio/wav" />
+    </item>
+    <item>
+      <title>Speech 9</title>
+      <enclosure url="https://raw.githubusercontent.com/Jakobovski/free-spoken-digit-dataset/26eb9aaf76e81b692f806f9140c2d2777410d7a1/recordings/2_jackson_1.wav" length="8892" type="audio/wav" />
+    </item>
+    <item>
+      <title>Speech 10</title>
+      <enclosure url="https://raw.githubusercontent.com/Jakobovski/free-spoken-digit-dataset/26eb9aaf76e81b692f806f9140c2d2777410d7a1/recordings/2_jackson_2.wav" length="7080" type="audio/wav" />
+    </item>
+    <item>
+      <title>Speech 11</title>
+      <enclosure url="https://raw.githubusercontent.com/Jakobovski/free-spoken-digit-dataset/26eb9aaf76e81b692f806f9140c2d2777410d7a1/recordings/3_jackson_0.wav" length="7816" type="audio/wav" />
+    </item>
+    <item>
+      <title>Speech 12</title>
+      <enclosure url="https://raw.githubusercontent.com/Jakobovski/free-spoken-digit-dataset/26eb9aaf76e81b692f806f9140c2d2777410d7a1/recordings/3_jackson_1.wav" length="7556" type="audio/wav" />
+    </item>
+    <item>
+      <title>Speech 13</title>
+      <enclosure url="https://raw.githubusercontent.com/Jakobovski/free-spoken-digit-dataset/26eb9aaf76e81b692f806f9140c2d2777410d7a1/recordings/3_jackson_2.wav" length="8198" type="audio/wav" />
+    </item>
+    <item>
+      <title>Speech 14</title>
+      <enclosure url="https://raw.githubusercontent.com/Jakobovski/free-spoken-digit-dataset/26eb9aaf76e81b692f806f9140c2d2777410d7a1/recordings/4_jackson_0.wav" length="7460" type="audio/wav" />
+    </item>
+    <item>
+      <title>Speech 15</title>
+      <enclosure url="https://raw.githubusercontent.com/Jakobovski/free-spoken-digit-dataset/26eb9aaf76e81b692f806f9140c2d2777410d7a1/recordings/4_jackson_1.wav" length="6742" type="audio/wav" />
+    </item>
+    <item>
+      <title>Speech 16</title>
+      <enclosure url="https://raw.githubusercontent.com/Jakobovski/free-spoken-digit-dataset/26eb9aaf76e81b692f806f9140c2d2777410d7a1/recordings/4_jackson_2.wav" length="6700" type="audio/wav" />
+    </item>
+    <item>
+      <title>Speech 17</title>
+      <enclosure url="https://raw.githubusercontent.com/Jakobovski/free-spoken-digit-dataset/26eb9aaf76e81b692f806f9140c2d2777410d7a1/recordings/5_jackson_0.wav" length="6832" type="audio/wav" />
+    </item>
+    <item>
+      <title>Speech 18</title>
+      <enclosure url="https://raw.githubusercontent.com/Jakobovski/free-spoken-digit-dataset/26eb9aaf76e81b692f806f9140c2d2777410d7a1/recordings/5_jackson_1.wav" length="6682" type="audio/wav" />
+    </item>
+    <item>
+      <title>Speech 19</title>
+      <enclosure url="https://raw.githubusercontent.com/Jakobovski/free-spoken-digit-dataset/26eb9aaf76e81b692f806f9140c2d2777410d7a1/recordings/5_jackson_2.wav" length="7314" type="audio/wav" />
+    </item>
+    <item>
+      <title>Speech 20</title>
+      <enclosure url="https://raw.githubusercontent.com/Jakobovski/free-spoken-digit-dataset/26eb9aaf76e81b692f806f9140c2d2777410d7a1/recordings/6_jackson_0.wav" length="13290" type="audio/wav" />
+    </item>
+    <item>
+      <title>Speech 21</title>
+      <enclosure url="https://raw.githubusercontent.com/Jakobovski/free-spoken-digit-dataset/26eb9aaf76e81b692f806f9140c2d2777410d7a1/recordings/6_jackson_1.wav" length="10334" type="audio/wav" />
+    </item>
+    <item>
+      <title>Speech 22</title>
+      <enclosure url="https://raw.githubusercontent.com/Jakobovski/free-spoken-digit-dataset/26eb9aaf76e81b692f806f9140c2d2777410d7a1/recordings/6_jackson_2.wav" length="10172" type="audio/wav" />
+    </item>
+    <item>
+      <title>Speech 23</title>
+      <enclosure url="https://raw.githubusercontent.com/Jakobovski/free-spoken-digit-dataset/26eb9aaf76e81b692f806f9140c2d2777410d7a1/recordings/7_jackson_0.wav" length="6958" type="audio/wav" />
+    </item>
+    <item>
+      <title>Speech 24</title>
+      <enclosure url="https://raw.githubusercontent.com/Jakobovski/free-spoken-digit-dataset/26eb9aaf76e81b692f806f9140c2d2777410d7a1/recordings/7_jackson_1.wav" length="7622" type="audio/wav" />
+    </item>
+    <item>
+      <title>Speech 25</title>
+      <enclosure url="https://raw.githubusercontent.com/Jakobovski/free-spoken-digit-dataset/26eb9aaf76e81b692f806f9140c2d2777410d7a1/recordings/7_jackson_2.wav" length="6198" type="audio/wav" />
+    </item>
+    <item>
+      <title>Speech 26</title>
+      <enclosure url="https://raw.githubusercontent.com/Jakobovski/free-spoken-digit-dataset/26eb9aaf76e81b692f806f9140c2d2777410d7a1/recordings/8_jackson_0.wav" length="5596" type="audio/wav" />
+    </item>
+    <item>
+      <title>Speech 27</title>
+      <enclosure url="https://raw.githubusercontent.com/Jakobovski/free-spoken-digit-dataset/26eb9aaf76e81b692f806f9140c2d2777410d7a1/recordings/8_jackson_1.wav" length="6502" type="audio/wav" />
+    </item>
+    <item>
+      <title>Speech 28</title>
+      <enclosure url="https://raw.githubusercontent.com/Jakobovski/free-spoken-digit-dataset/26eb9aaf76e81b692f806f9140c2d2777410d7a1/recordings/8_jackson_2.wav" length="6166" type="audio/wav" />
+    </item>
+    <item>
+      <title>Speech 29</title>
+      <enclosure url="https://raw.githubusercontent.com/Jakobovski/free-spoken-digit-dataset/26eb9aaf76e81b692f806f9140c2d2777410d7a1/recordings/9_jackson_0.wav" length="9698" type="audio/wav" />
+    </item>
+    <item>
+      <title>Speech 30</title>
+      <enclosure url="https://raw.githubusercontent.com/Jakobovski/free-spoken-digit-dataset/26eb9aaf76e81b692f806f9140c2d2777410d7a1/recordings/9_jackson_1.wav" length="9090" type="audio/wav" />
+    </item>
+    <item>
+      <title>Speech 31</title>
+      <enclosure url="https://raw.githubusercontent.com/Jakobovski/free-spoken-digit-dataset/26eb9aaf76e81b692f806f9140c2d2777410d7a1/recordings/9_jackson_2.wav" length="9308" type="audio/wav" />
+    </item>
+    <item>
+      <title>Speech 32</title>
+      <enclosure url="https://raw.githubusercontent.com/Azure-Samples/cognitive-services-speech-sdk/528cbfad1c14d5a546e5e9bc5a34e6a84478db7e/scenarios/call-center/sampledata/Call6_mono_16k_az_apply_loan.wav" length="5838098" type="audio/wav" />
+    </item>
+  </channel>
+</rss>

@@ -25,7 +25,7 @@ struct Stats {
 fn direct() -> bool {
     std::env::var_os("SONDLE_PROBE_DIRECT").is_some()
 }
-fn prefix() -> u64 {
+fn expected_prefix() -> u64 {
     if direct() { 65536 } else { 40960 }
 }
 
@@ -219,8 +219,8 @@ fn fault(case: &'static str) {
     let server = Origin::new(case);
     let token = Cancellation::default();
     let mut r = server.reader(token.clone(), 131072);
-    assert_eq!(r.metrics().received_bytes, prefix());
-    let mut prefix = vec![0; prefix() as usize];
+    assert_eq!(r.metrics().received_bytes, expected_prefix());
+    let mut prefix = vec![0; expected_prefix() as usize];
     verify(&mut r, 0, &mut prefix).unwrap();
     let timer = Instant::now();
     let cancel = (case == "cancel").then(|| {
@@ -280,7 +280,7 @@ fn drain(origin: &Origin, case: &str, iteration: u64) {
     let token = Cancellation::default();
     let mut r = origin.reader(token.clone(), 131072);
     let prefix = t.elapsed().as_micros();
-    assert_eq!(r.metrics().received_bytes, prefix());
+    assert_eq!(r.metrics().received_bytes, expected_prefix());
     let mut buf = [0; 16384];
     verify(&mut r, 0, &mut buf[..8192]).unwrap();
     r.stream();
@@ -386,7 +386,7 @@ fn priority() {
             }
         }
         let r = fg.reader(Default::default(), 131072);
-        assert_eq!(r.metrics().received_bytes, prefix());
+        assert_eq!(r.metrics().received_bytes, expected_prefix());
         assert_eq!(c.stats.requests.load(Relaxed), 0);
         for s in [&a, &b, &c] {
             s.stats.release.store(true, Relaxed);
