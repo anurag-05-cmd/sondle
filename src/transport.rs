@@ -1035,13 +1035,28 @@ impl ResumableReader {
             if *expiry <= now.saturating_add(30) {
                 self.cancel.check()?;
                 crate::startup::mark("ticket_renew");
-                let (next, until, denial) = renew(&self.cancel).inspect_err(|error| {
-                    if let Some(reason) = error
+                let (next, until, denial) = renew(&self.cancel).map_err(|error| {
+                    let Some(reason) = error
                         .get_ref()
                         .and_then(|e| e.downcast_ref::<ProviderError>())
-                    {
-                        let _ = self.denial.set(*reason);
+                        .copied()
+                    else {
+                        return error;
+                    };
+                    if reason.is_access_refusal() {
+                        let _ = self.denial.set(reason);
+                        return io::Error::new(io::ErrorKind::PermissionDenied, reason);
                     }
+                    // The expired URL remains unusable. A temporary failure
+                    // resolving its replacement is not a denial of other readers.
+                    if matches!(
+                        reason,
+                        ProviderError::TransientNetwork
+                            | ProviderError::Upstream(408 | 500 | 502 | 503 | 504)
+                    ) {
+                        return io::Error::new(io::ErrorKind::TimedOut, reason);
+                    }
+                    error
                 })?;
                 self.cancel.check()?;
                 if self.cancel.superseded() {

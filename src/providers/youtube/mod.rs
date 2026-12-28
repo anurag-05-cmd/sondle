@@ -266,12 +266,22 @@ impl LeanProvider {
         }
         crate::startup::mark("ticket_miss");
         self.session.stop = stop;
-        let response = self.session.player(id);
+        let result = self
+            .session
+            .player(id)
+            .and_then(|response| parse_recording(id, &response));
         let previous = std::mem::take(&mut self.session.stop);
+        // The caller may cancel just after a player or verification reply.
+        // Preserve that decision for listeners without caching cancelled work.
+        if let Err(reason) = result
+            && reason.is_access_refusal()
+        {
+            return Err(reason);
+        }
         previous
             .check()
             .map_err(|_| ProviderError::ResolverFailed)?;
-        let recording = parse_recording(id, &response?)?;
+        let recording = result?;
         self.remember(&recording);
         Ok(recording)
     }

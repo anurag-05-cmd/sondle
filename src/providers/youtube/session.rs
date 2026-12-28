@@ -222,7 +222,11 @@ impl Session {
             visitor_data(&reply)
         });
         let now = Instant::now();
-        if self.stop.check().is_ok() {
+        // Keep the existing refusal backoff even if the initiating player
+        // closes while the completed response is being published.
+        if self.stop.check().is_ok()
+            || matches!(response, Err(reason) if reason.is_access_refusal())
+        {
             *slot = Some((response.clone(), now));
         }
         self.visitor = Some((response?, now));

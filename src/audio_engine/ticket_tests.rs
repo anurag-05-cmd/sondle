@@ -369,6 +369,43 @@ fn expiry_drops_old_bytes_and_only_fresh_responses_restart_history() {
 }
 
 #[test]
+fn transient_renewal_failure_is_not_a_shared_access_refusal() {
+    for reason in [
+        ProviderError::TransientNetwork,
+        ProviderError::ResolverFailed,
+        ProviderError::Upstream(503),
+        ProviderError::HttpForbidden,
+        ProviderError::RateLimited,
+    ] {
+        let (mut reader, server) = origin(FRESH, "", 1);
+        let shared = reader.denial.clone();
+        reader.renew_ticket(1, move |_| Err(io::Error::other(reason)));
+        let error = reader.fetch().unwrap_err();
+        assert_eq!(
+            error.get_ref().unwrap().downcast_ref::<ProviderError>(),
+            Some(&reason)
+        );
+        let refused = matches!(
+            reason,
+            ProviderError::HttpForbidden | ProviderError::RateLimited
+        );
+        assert_eq!(shared.get().copied(), refused.then_some(reason));
+        assert_eq!(
+            error.kind(),
+            match reason {
+                ProviderError::ResolverFailed => io::ErrorKind::Other,
+                ProviderError::TransientNetwork | ProviderError::Upstream(503) => {
+                    io::ErrorKind::TimedOut
+                }
+                _ => io::ErrorKind::PermissionDenied,
+            }
+        );
+        assert_eq!(reader.metrics().requests, 1);
+        assert_eq!(server.join().unwrap(), [(0, 16383)]);
+    }
+}
+
+#[test]
 fn renewal_does_not_clear_denial_or_install_a_superseded_ticket() {
     for refused in [false, true] {
         let (mut r, server) = origin(FRESH, "", 1);

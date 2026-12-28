@@ -327,7 +327,12 @@ fn coalesce(
             }
             let _release = Release(id, flight.clone());
             let answer = work();
-            if stop.check().is_ok() || answer.is_ok() {
+            // An abandoned lookup with no reply may be taken over. A completed
+            // denial belongs to the shared lookup even when its owner leaves.
+            if stop.check().is_ok()
+                || answer.is_ok()
+                || matches!(answer, Err(reason) if reason.is_access_refusal())
+            {
                 let _ = flight.set(Some(answer.clone()));
             }
             stop.check()?;
@@ -548,6 +553,57 @@ pub(crate) fn open_recording(record: Recording, stop: Cancellation) -> crate::Re
         alternative: None,
         completion: Completion::Http(reader, duration.map(|ms| ms as f64 / 1000.0)),
     })
+}
+
+#[cfg(test)]
+#[test]
+fn cancelled_owner_does_not_replay_a_completed_refusal() {
+    for reason in [
+        ProviderError::HttpForbidden,
+        ProviderError::HttpUnauthorized,
+        ProviderError::RateLimited,
+        ProviderError::LoginRequired,
+        ProviderError::BotVerificationRequired,
+        ProviderError::AgeVerificationRequired,
+        ProviderError::ResolverFailed,
+    ] {
+        let id = "cancel-flight";
+        std::thread::scope(|scope| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let owner = scope.spawn(move || {
+                let stop = Cancellation::default();
+                let error = coalesce(id, &stop, || {
+                    tx.send(()).unwrap();
+                    let start = std::time::Instant::now();
+                    while Arc::strong_count(&IN_FLIGHT.lock().unwrap()[id]) < 4 {
+                        assert!(start.elapsed().as_secs() < 5);
+                        std::thread::yield_now();
+                    }
+                    // The response arrived, but the owner was superseded before publication.
+                    stop.cancel();
+                    Err(reason)
+                })
+                .err()
+                .unwrap();
+                assert_eq!(
+                    error.downcast_ref::<io::Error>().unwrap().kind(),
+                    io::ErrorKind::ConnectionAborted
+                );
+            });
+            rx.recv().unwrap();
+            let error = coalesce(id, &Cancellation::default(), || Err(ProviderError::Network))
+                .err()
+                .unwrap();
+            let expected = if reason == ProviderError::ResolverFailed {
+                ProviderError::Network // No provider reply. The listener can become owner.
+            } else {
+                reason
+            };
+            assert_eq!(error.downcast_ref::<ProviderError>(), Some(&expected));
+            owner.join().unwrap();
+        });
+        assert!(!IN_FLIGHT.lock().unwrap().contains_key(id));
+    }
 }
 
 #[cfg(test)]
